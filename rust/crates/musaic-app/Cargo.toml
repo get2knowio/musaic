@@ -28,7 +28,7 @@ sha2 = "0.11"
 semver = "1"
 # Deflate only, through the `flate2` already in the tree: the Claude Desktop bundle
 # and the skill archive are small deflated zips written with fixed timestamps.
-zip = { version = "=9.8.2", default-features = false, features = ["deflate-flate2"] }
+zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2"] }
 tempfile.workspace = true
 # Only `src/ops/record.rs` names it (the settings document keeps its stored key order).
 serde_json.workspace = true
