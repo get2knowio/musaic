@@ -145,6 +145,14 @@ The desktop's hidden-window boot test is `#[ignore]`d; run it after building the
 cargo test -p musaic-desktop --test boot -- --ignored --nocapture
 ```
 
+### Checks that need a Mac
+
+`scripts/validate_on_mac.sh` runs, at a Mac, what CI could not: the macOS CI steps (for
+when that job got no runner) and manual checks of the desktop app (packaged window,
+VoiceOver, input methods, keyboard). Each check is a line in `scripts/mac-checks/*.sh`
+(`auto`, `manual`); a change that leaves something verifiable only on a Mac adds its
+checks there, in a file named for the spec. `--list` shows them without running any.
+
 ## Tests and test data
 
 - Unit tests live in `src/` modules; integration tests in `rust/crates/<crate>/tests/`.
