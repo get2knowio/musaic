@@ -420,7 +420,10 @@ describe("Request research", () => {
   it("'Request research…' opens the hint dialog", async () => {
     renderPanel();
     fireEvent.click(footerButton("Request research…")!);
-    expect(await screen.findByRole("dialog", { name: /Suggest metadata fixes/ })).toBeInTheDocument();
+    const dialog = await screen.findByRole("dialog", { name: /Suggest metadata fixes/ });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Continue" }));
+    expect(dialog).toHaveTextContent("No file is changed");
+    expect(within(dialog).getByRole("button", { name: "Send to assistant" })).toBeEnabled();
   });
 
   it("the Cover menu offers cover research", async () => {
@@ -428,7 +431,10 @@ describe("Request research", () => {
     fireEvent.keyDown(within(panel()).getByRole("button", { name: "Change cover" }), { key: "Enter" });
     const menu = await screen.findByRole("menu");
     fireEvent.click(within(menu).getByRole("menuitem", { name: "Request cover research…" }));
-    expect(await screen.findByRole("dialog", { name: /Find cover art/ })).toBeInTheDocument();
+    const dialog = await screen.findByRole("dialog", { name: /Find cover art/ });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Continue" }));
+    expect(dialog).toHaveTextContent("No file is changed");
+    expect(within(dialog).getByRole("button", { name: "Send to assistant" })).toBeEnabled();
   });
 
   it("with a job under review, the button is disabled and says why", () => {

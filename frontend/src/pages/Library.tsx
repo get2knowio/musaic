@@ -22,6 +22,7 @@ import {
   clearFilterUrl,
   clearSearchUrl,
   collectionName,
+  withoutFinding,
 } from "@/lib/libraryLinks";
 import LibraryPathForm from "@/components/LibraryPathForm";
 import { hasNativeFolderPicker, libraryPathHelp } from "@/lib/desktop";
@@ -88,6 +89,8 @@ export default function LibraryPage() {
     ? (params.get("filter") as FilterKey)
     : null;
   const view: "tiles" | "list" = params.get("view") === "list" ? "list" : "tiles";
+  // A link to one finding opens the album's panel at it.
+  const findingId = Number(params.get("finding")) || null;
 
   // Albums needing attention (for the "Jobs to review" filter) — derived from
   // the live jobs cache.
@@ -157,7 +160,7 @@ export default function LibraryPage() {
       // cannot take focus, so lift it now rather than after the re-render.
       gridRef.current?.removeAttribute("inert");
       focusAlbumTileOrMain(albumId);
-      navigate(`/library${location.search}`);
+      navigate(`/library${withoutFinding(location.search)}`);
     }
   }, [albumId, location.key, location.search, navigate]);
 
@@ -295,6 +298,7 @@ export default function LibraryPage() {
           <AlbumPanel
             ref={panelRef}
             album={openAlbum}
+            focusFindingId={findingId}
             onClose={closePanel}
             returnLabel={returnLabel}
             onAlbumUpdated={onAlbumUpdated}

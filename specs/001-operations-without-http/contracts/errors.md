@@ -44,6 +44,8 @@ enqueue or retry conflict carries the existing job. They travel as the optional 
 
 - `Details::Refusal(Refusal { reason_code, user_message, blockers: Vec<Blocker { code, message }>, digest: Option<String> })`
 - `Details::ExistingJob { job_id, status }`
+- `Details::OpenFindings { open }`: a bulk fix confirmed for another number of findings than
+  the check has open now (`specs/008-scoped-cleanup-actions/contracts/bulk-fix-request.md`)
 
 The HTTP face renders them as the extra top-level body keys the route has today; that
 rendering is added by the slice that converts such a route.

@@ -24,7 +24,7 @@ use musaic_api::{AppState, Fingerprinting, Network, router};
 use musaic_app::ops::Listening;
 use musaic_app::ops::analyze::AnalysisKind;
 use musaic_app::ops::apply::ApplyChanges;
-use musaic_app::ops::fixes::ConvertEvent;
+use musaic_app::ops::fixes::{BulkRun, ConvertEvent};
 use musaic_events::Event;
 use musaic_services::fingerprint::{CancelToken, Fingerprinter};
 use musaic_services::fingerprint_pool::PoolSleeper;
@@ -432,7 +432,10 @@ async fn the_quick_fix_all_stream_is_the_rendering_of_the_quick_fix_events() {
         .fixes()
         .quick_fix_all(
             &ca,
-            false,
+            BulkRun {
+                research: false,
+                confirmed: order_a.len(),
+            },
             &mut collect_into(&mut ops, render::fixes::quick_fix_frame),
         )
         .expect("quick-fix-all through the operation");
@@ -440,7 +443,7 @@ async fn the_quick_fix_all_stream_is_the_rendering_of_the_quick_fix_events() {
     let got = call(
         &b.app,
         "POST",
-        &format!("/api/checks/{cb}/quick-fix-all"),
+        &format!("/api/checks/{cb}/quick-fix-all?confirmed={}", order_b.len()),
         None,
     )
     .await;
@@ -490,20 +493,27 @@ async fn the_quick_fix_all_stream_with_research_is_the_rendering_of_its_events()
     assert_eq!(ca, cb);
     let (ida, idb) = (a.first_album_id().await, b.first_album_id().await);
     let (ka, kb) = (a.finding_keys(&ca).await, b.finding_keys(&cb).await);
+    let order = a.findings(&ca).await;
 
     let mut ops = Vec::new();
     a.st.ops()
         .fixes()
         .quick_fix_all(
             &ca,
-            true,
+            BulkRun {
+                research: true,
+                confirmed: order.len(),
+            },
             &mut collect_into(&mut ops, render::fixes::quick_fix_frame),
         )
         .expect("quick-fix-all through the operation");
     let got = call(
         &b.app,
         "POST",
-        &format!("/api/checks/{cb}/quick-fix-all?research=1"),
+        &format!(
+            "/api/checks/{cb}/quick-fix-all?research=1&confirmed={}",
+            order.len()
+        ),
         None,
     )
     .await;

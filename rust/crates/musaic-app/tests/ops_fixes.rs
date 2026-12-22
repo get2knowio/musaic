@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use musaic_app::App;
 use musaic_app::ops::checks::{ConversionPreview, FindingsQuery, PlanPreview};
 use musaic_app::ops::fixes::{
-    ConvertEvent, Listening, PlanEntry, QuickFixEnd, QuickFixEvent, QuickFixOutcome,
+    BulkRun, ConvertEvent, Listening, PlanEntry, QuickFixEnd, QuickFixEvent, QuickFixOutcome,
 };
 use musaic_app::ops::{OpError, Subject};
 use musaic_services::error::Details;
@@ -185,10 +185,14 @@ fn quick_fix_all_reports_start_progress_and_done_and_publishes_one_batch() {
     let end = app
         .ops()
         .fixes()
-        .quick_fix_all("no-cover-art", false, &mut |e| {
-            seen.push(e);
-            Listening::Yes
-        })
+        .quick_fix_all(
+            "no-cover-art",
+            common::bulk_run(&app, "no-cover-art", false),
+            &mut |e| {
+                seen.push(e);
+                Listening::Yes
+            },
+        )
         .unwrap();
     assert!(
         matches!(seen[0], QuickFixEvent::Start { total: 1 }),
@@ -222,10 +226,14 @@ fn quick_fix_all_publishes_its_batch_even_when_the_sink_goes_away() {
     let end = app
         .ops()
         .fixes()
-        .quick_fix_all("unidentified-album", false, &mut |_| {
-            calls += 1;
-            Listening::Gone
-        })
+        .quick_fix_all(
+            "unidentified-album",
+            common::bulk_run(&app, "unidentified-album", false),
+            &mut |_| {
+                calls += 1;
+                Listening::Gone
+            },
+        )
         .unwrap();
     assert_eq!(calls, 1, "not called again once it answered Gone");
     assert_eq!(end, QuickFixEnd::Stopped);
@@ -242,10 +250,14 @@ fn quick_fix_all_treats_a_panicking_sink_as_gone() {
     let end = app
         .ops()
         .fixes()
-        .quick_fix_all("unidentified-album", false, &mut |_| {
-            calls += 1;
-            panic!("sink failed");
-        })
+        .quick_fix_all(
+            "unidentified-album",
+            common::bulk_run(&app, "unidentified-album", false),
+            &mut |_| {
+                calls += 1;
+                panic!("sink failed");
+            },
+        )
         .unwrap();
     assert_eq!((calls, end), (1, QuickFixEnd::Stopped));
     assert_eq!(count(&names(&feed), "BulkBatchCompleted"), 1);
@@ -255,13 +267,17 @@ fn quick_fix_all_treats_a_panicking_sink_as_gone() {
 fn an_unknown_check_is_not_found_before_any_event() {
     let (app, _s) = common::app();
     let mut calls = 0;
-    match app
-        .ops()
-        .fixes()
-        .quick_fix_all("no-such-check", false, &mut |_| {
+    match app.ops().fixes().quick_fix_all(
+        "no-such-check",
+        BulkRun {
+            research: false,
+            confirmed: 0,
+        },
+        &mut |_| {
             calls += 1;
             Listening::Yes
-        }) {
+        },
+    ) {
         Err(OpError::NotFound {
             what, id, message, ..
         }) => {
@@ -303,19 +319,22 @@ fn a_second_quick_fix_all_runs_beside_the_first() {
     let first = {
         let app = app.clone();
         std::thread::spawn(move || {
-            app.ops()
-                .fixes()
-                .quick_fix_all("unidentified-album", false, &mut |_| Listening::Yes)
+            app.ops().fixes().quick_fix_all(
+                "unidentified-album",
+                common::bulk_run(&app, "unidentified-album", false),
+                &mut |_| Listening::Yes,
+            )
         })
     };
     eventually("the first run between two findings", || {
         entered.load(Ordering::SeqCst) > 0
     });
     assert_eq!(app.gate().snapshot(), (1, false));
-    let second = app
-        .ops()
-        .fixes()
-        .quick_fix_all("no-cover-art", false, &mut |_| Listening::Yes);
+    let second = app.ops().fixes().quick_fix_all(
+        "no-cover-art",
+        common::bulk_run(&app, "no-cover-art", false),
+        &mut |_| Listening::Yes,
+    );
     assert!(matches!(second, Ok(QuickFixEnd::Finished(_))), "{second:?}");
     assert_eq!(app.gate().snapshot(), (1, false), "the first still runs");
     hold.store(false, Ordering::SeqCst);
@@ -531,19 +550,33 @@ fn every_fix_is_busy_during_a_restore_even_for_something_unknown() {
     busy(
         app.ops()
             .fixes()
-            .quick_fix_all("no-such-check", false, &mut |_| {
-                called = true;
-                Listening::Yes
-            })
+            .quick_fix_all(
+                "no-such-check",
+                BulkRun {
+                    research: false,
+                    confirmed: 0,
+                },
+                &mut |_| {
+                    called = true;
+                    Listening::Yes
+                },
+            )
             .map(|_| ()),
     );
     busy(
         app.ops()
             .fixes()
-            .quick_fix_all("tags-out-of-sync", false, &mut |_| {
-                called = true;
-                Listening::Yes
-            })
+            .quick_fix_all(
+                "tags-out-of-sync",
+                BulkRun {
+                    research: false,
+                    confirmed: 0,
+                },
+                &mut |_| {
+                    called = true;
+                    Listening::Yes
+                },
+            )
             .map(|_| ()),
     );
     assert!(!called);
@@ -582,6 +615,145 @@ fn every_fix_is_busy_during_a_restore_even_for_something_unknown() {
     assert!(!called, "a refusal before the sink is called");
 }
 
+// ---------- a bulk run starts only for the confirmed number (spec 008) ----------
+
+/// The SHA-256 of every file under `dir`, by path.
+fn hashes(dir: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, String> {
+    use sha2::Digest;
+    let mut out = std::collections::BTreeMap::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        for entry in std::fs::read_dir(&d).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                dirs.push(entry.path());
+            } else {
+                let digest = sha2::Sha256::digest(std::fs::read(entry.path()).unwrap());
+                out.insert(entry.path(), format!("{digest:x?}"));
+            }
+        }
+    }
+    out
+}
+
+fn table_rows(app: &App, table: &str) -> i64 {
+    let conn = musaic_db::open_connection(app.db_path()).unwrap();
+    conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+        .unwrap()
+}
+
+#[test]
+fn a_run_confirmed_for_the_open_findings_starts_with_that_number() {
+    let (app, _s) = checked();
+    let open = common::open_count(&app, "unidentified-album");
+    assert!(open > 2, "{open}");
+    let mut seen = Vec::new();
+    app.ops()
+        .fixes()
+        .quick_fix_all(
+            "unidentified-album",
+            BulkRun {
+                research: false,
+                confirmed: open,
+            },
+            &mut |e| {
+                seen.push(e);
+                Listening::Yes
+            },
+        )
+        .unwrap();
+    assert_eq!(seen[0], QuickFixEvent::Start { total: open });
+}
+
+#[test]
+fn a_run_confirmed_for_another_number_is_refused_and_changes_nothing() {
+    let (app, s) = checked();
+    let open = common::open_count(&app, "no-cover-art");
+    assert_eq!(open, 1, "the public library has one album without a cover");
+    let many = common::open_count(&app, "unidentified-album");
+    assert!(many > 2, "{many}");
+    let before = hashes(&s.tmp.path().join("library"));
+    let feed = app.ops().system().library_events();
+    for (check, open, confirmed) in [
+        ("unidentified-album", many, many - 1),
+        ("unidentified-album", many, many + 1),
+        ("unidentified-album", many, 0),
+        ("no-cover-art", open, 0),
+    ] {
+        for research in [false, true] {
+            let mut calls = 0;
+            let got = app.ops().fixes().quick_fix_all(
+                check,
+                BulkRun {
+                    research,
+                    confirmed,
+                },
+                &mut |_| {
+                    calls += 1;
+                    Listening::Yes
+                },
+            );
+            match got {
+                Err(OpError::Conflict {
+                    details: Some(Details::OpenFindings { open: now }),
+                    message,
+                }) => {
+                    assert_eq!(now, open);
+                    assert!(!message.is_empty());
+                }
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(calls, 0, "the sink is never called");
+        }
+    }
+    let published = names(&feed);
+    assert!(published.is_empty(), "no event: {published:?}");
+    assert_eq!(table_rows(&app, "delegated_work"), 0);
+    assert_eq!(table_rows(&app, "work_batches"), 0);
+    assert_eq!(hashes(&s.tmp.path().join("library")), before);
+    assert_eq!(app.gate().snapshot(), (0, false));
+}
+
+#[test]
+fn the_guard_and_the_check_are_refused_before_the_number() {
+    let (app, _s) = checked();
+    let wrong = BulkRun {
+        research: false,
+        confirmed: 4_000,
+    };
+    assert!(matches!(
+        app.ops()
+            .fixes()
+            .quick_fix_all("no-such-check", wrong, &mut |_| Listening::Yes),
+        Err(OpError::NotFound { .. })
+    ));
+    let _restore = common::hold_restore(&app);
+    for check in ["no-such-check", "no-cover-art"] {
+        assert!(matches!(
+            app.ops()
+                .fixes()
+                .quick_fix_all(check, wrong, &mut |_| Listening::Yes),
+            Err(OpError::Busy { .. })
+        ));
+    }
+}
+
+#[test]
+fn a_missing_albums_finding_counts_and_is_still_skipped() {
+    let (app, _s) = checked();
+    let ids = finding_ids(&app, "unidentified-album");
+    let conn = musaic_db::open_connection(app.db_path()).unwrap();
+    conn.execute(
+        "UPDATE albums SET missing_since='2026-01-01T00:00:00Z' \
+         WHERE id=(SELECT album_id FROM check_findings WHERE id=?1)",
+        [ids[0]],
+    )
+    .unwrap();
+    let (seen, _) = bulk::run(&app, "unidentified-album", false);
+    assert_eq!(seen[0], QuickFixEvent::Start { total: ids.len() });
+    assert_eq!(bulk::summary(&seen).not_applicable, 1, "{seen:?}");
+}
+
 // ---------- bulk research (spec 006) ----------
 
 mod bulk {
@@ -615,7 +787,7 @@ mod bulk {
         let end = app
             .ops()
             .fixes()
-            .quick_fix_all(check, research, &mut |e| {
+            .quick_fix_all(check, common::bulk_run(app, check, research), &mut |e| {
                 seen.push(e);
                 Listening::Yes
             })
@@ -749,15 +921,19 @@ fn a_bulk_research_run_stopped_part_way_keeps_what_it_made_as_unfinished() {
     let end = app
         .ops()
         .fixes()
-        .quick_fix_all("unidentified-album", true, &mut |e| {
-            if matches!(e, QuickFixEvent::Progress { .. }) {
-                progress += 1;
-                if progress == 2 {
-                    return Listening::Gone;
+        .quick_fix_all(
+            "unidentified-album",
+            common::bulk_run(&app, "unidentified-album", true),
+            &mut |e| {
+                if matches!(e, QuickFixEvent::Progress { .. }) {
+                    progress += 1;
+                    if progress == 2 {
+                        return Listening::Gone;
+                    }
                 }
-            }
-            Listening::Yes
-        })
+                Listening::Yes
+            },
+        )
         .unwrap();
     assert_eq!(end, QuickFixEnd::Stopped);
     let made = job_rows(&app);
@@ -939,4 +1115,270 @@ fn bulk_research_over_a_fully_settled_tags_fix_requests_nothing() {
     assert_eq!((r.sent_for_research, r.already_requested), (0, 0));
     assert_eq!(r.batch_id, None);
     assert_eq!(job_rows(&app), 0);
+}
+
+// ---------- three albums without a cover (spec 008) ----------
+
+/// Every lookup finds the same verified cover; nothing else is known.
+struct FindsACover;
+
+impl musaic_services::check_fixes::FixSources for FindsACover {
+    fn fingerprint_available(&self) -> bool {
+        false
+    }
+    fn fingerprint_album(
+        &self,
+        _conn: &mut rusqlite::Connection,
+        _album_id: &str,
+        _album_path: &str,
+    ) -> Result<
+        Vec<musaic_services::check_fixes::Fingerprinted>,
+        musaic_services::check_fixes::FingerprintFailure,
+    > {
+        Ok(Vec::new())
+    }
+    fn resolve_anchor(
+        &self,
+        _conn: &mut rusqlite::Connection,
+        _album_id: &str,
+    ) -> Result<Option<musaic_services::check_fixes::Anchor>, String> {
+        Ok(None)
+    }
+    fn find_cover(
+        &self,
+        _conn: &mut rusqlite::Connection,
+        _album_id: &str,
+    ) -> musaic_services::check_fixes::CoverMatch {
+        musaic_services::check_fixes::CoverMatch {
+            confident: true,
+            cover_url: Some("https://coverartarchive.org/release/synthetic/front".into()),
+            cover_url_verified: true,
+        }
+    }
+    fn find_tracklist(
+        &self,
+        _conn: &mut rusqlite::Connection,
+        _album_id: &str,
+    ) -> musaic_services::check_fixes::TracklistMatch {
+        Default::default()
+    }
+}
+
+/// Serves one image from the synthetic library for the cover host; every other
+/// request fails as it does offline. Nothing leaves the process.
+struct OneImage(Vec<u8>);
+
+impl musaic_net::Transport for OneImage {
+    fn send(
+        &self,
+        request: &musaic_net::Request,
+    ) -> Result<musaic_net::Response, musaic_net::TransportError> {
+        if request.host() != "coverartarchive.org" {
+            return Err(musaic_net::TransportError::Dns {
+                host: request.host().to_string(),
+            });
+        }
+        Ok(musaic_net::Response {
+            status: 200,
+            headers: vec![("content-type".into(), "image/jpeg".into())],
+            body: self.0.clone(),
+        })
+    }
+}
+
+/// Per album folder: every file's hash, the stored catalog match and the
+/// research requests.
+fn album_states(
+    app: &App,
+    lib: &std::path::Path,
+    albums: &[&str],
+) -> Vec<(
+    std::collections::BTreeMap<std::path::PathBuf, String>,
+    String,
+    i64,
+)> {
+    let conn = musaic_db::open_connection(app.db_path()).unwrap();
+    albums
+        .iter()
+        .map(|dir| {
+            let (matched, requests) = conn
+                .query_row(
+                    "SELECT quote(mb_release_group_mbid)||quote(mb_release_mbid)||\
+                     quote(mb_match_score), \
+                     (SELECT COUNT(*) FROM delegated_work w WHERE w.album_id = a.id) \
+                     FROM albums a WHERE dir_name = ?1",
+                    [dir],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            (hashes(&lib.join(dir)), matched, requests)
+        })
+        .collect()
+}
+
+const COVERLESS: [&str; 3] = [
+    "Aurora Fields - First Light [FLAC]",
+    "Aurora Fields - Second Light [FLAC]",
+    "Mono Harbor - Sorted [FLAC]",
+];
+
+/// Takes the embedded and folder cover off the albums of [`COVERLESS`].
+fn strip_three_covers(lib: &std::path::Path) {
+    for dir in COVERLESS {
+        for entry in std::fs::read_dir(lib.join(dir)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "flac") {
+                let mut flac = musaic_tags::FlacFile::open(&path).unwrap();
+                flac.clear_pictures();
+                flac.save().unwrap();
+            } else if path.extension().is_some_and(|e| e == "jpg") {
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+    }
+}
+
+/// The app over a library with those three albums without a cover, with the
+/// synthetic cover to find.
+fn three_without_a_cover() -> (App, common::Scratch) {
+    let image = std::fs::read(
+        musaic_testdata::synthetic_library()
+            .join("Aurora Fields - Folder Art [FLAC]")
+            .join("folder.jpg"),
+    )
+    .expect("a synthetic cover");
+    checked_after(
+        |b| {
+            b.fix_sources(Arc::new(FindsACover)).network(
+                musaic_services::production::Network::Live(Arc::new(OneImage(image))),
+            )
+        },
+        strip_three_covers,
+    )
+}
+
+#[test]
+fn a_fix_on_one_of_three_albums_without_a_cover_leaves_the_others() {
+    const ALBUMS: [&str; 3] = COVERLESS;
+    let (app, s) = three_without_a_cover();
+    let lib = s.tmp.path().join("library");
+    let findings = app
+        .ops()
+        .checks()
+        .list_findings(&FindingsQuery {
+            check_id: Some("no-cover-art".into()),
+            ..FindingsQuery::default()
+        })
+        .unwrap();
+    assert_eq!(findings.len(), 3, "{findings:?}");
+    let conn = musaic_db::open_connection(app.db_path()).unwrap();
+    let finding_of = |dir: &str| -> i64 {
+        conn.query_row(
+            "SELECT f.id FROM check_findings f JOIN albums a ON a.id = f.album_id \
+             WHERE a.dir_name = ?1 AND f.check_id = 'no-cover-art' AND f.resolved_at IS NULL",
+            [dir],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    let before = album_states(&app, &lib, &ALBUMS);
+
+    // A bulk run confirmed for another number changes nothing.
+    for confirmed in [1, 2, 4] {
+        let got = app.ops().fixes().quick_fix_all(
+            "no-cover-art",
+            BulkRun {
+                research: true,
+                confirmed,
+            },
+            &mut |_| Listening::Yes,
+        );
+        assert!(matches!(got, Err(OpError::Conflict { .. })), "{got:?}");
+    }
+    assert_eq!(album_states(&app, &lib, &ALBUMS), before);
+
+    // A typed hint asks for research on that album alone, and writes nothing.
+    let asked = app
+        .ops()
+        .fixes()
+        .fix("no-cover-art", finding_of(ALBUMS[1]), "the first pressing")
+        .unwrap();
+    assert!(asked.ok && asked.job_id.is_some(), "{asked:?}");
+    let hinted = album_states(&app, &lib, &ALBUMS);
+    assert_eq!(hinted[1].2, 1);
+    for i in 0..3 {
+        assert_eq!(hinted[i].0, before[i].0, "no file changes");
+        assert_eq!(hinted[i].1, before[i].1);
+    }
+    assert_eq!((hinted[0].2, hinted[2].2), (before[0].2, before[2].2));
+
+    // A single fix embeds that album's cover and writes its cover.jpg.
+    let fixed = app
+        .ops()
+        .fixes()
+        .fix("no-cover-art", finding_of(ALBUMS[0]), "")
+        .unwrap();
+    assert!(fixed.ok && fixed.job_id.is_none(), "{fixed:?}");
+    let after = album_states(&app, &lib, &ALBUMS);
+    assert!(
+        after[0]
+            .0
+            .contains_key(&lib.join(ALBUMS[0]).join("cover.jpg"))
+    );
+    for (path, digest) in &hinted[0].0 {
+        if path.extension().is_some_and(|e| e == "flac") {
+            assert_ne!(&after[0].0[path], digest, "the cover is embedded: {path:?}");
+        }
+    }
+    assert_eq!(after[1], hinted[1]);
+    assert_eq!(after[2], hinted[2]);
+
+    // An accepted run, confirmed for what is open now, covers the rest.
+    app.ops().checks().run("no-cover-art", "all", None).unwrap();
+    let open = common::open_count(&app, "no-cover-art");
+    assert_eq!(open, 2);
+    app.ops()
+        .fixes()
+        .quick_fix_all(
+            "no-cover-art",
+            BulkRun {
+                research: true,
+                confirmed: open,
+            },
+            &mut |_| Listening::Yes,
+        )
+        .unwrap();
+    for (dir, state) in ALBUMS.iter().zip(album_states(&app, &lib, &ALBUMS)) {
+        assert!(
+            state.0.contains_key(&lib.join(dir).join("cover.jpg")),
+            "{dir}"
+        );
+    }
+}
+
+#[test]
+fn a_run_confirmed_for_three_covers_all_three() {
+    // The whole set at once, as the dialog of a fresh library sends it.
+    let (app, s) = three_without_a_cover();
+    let lib = s.tmp.path().join("library");
+    let mut seen = Vec::new();
+    app.ops()
+        .fixes()
+        .quick_fix_all(
+            "no-cover-art",
+            BulkRun {
+                research: true,
+                confirmed: 3,
+            },
+            &mut |e| {
+                seen.push(e);
+                Listening::Yes
+            },
+        )
+        .unwrap();
+    assert_eq!(seen[0], QuickFixEvent::Start { total: 3 });
+    for dir in COVERLESS {
+        assert!(lib.join(dir).join("cover.jpg").is_file(), "{dir}");
+    }
+    assert_eq!(table_rows(&app, "delegated_work"), 0);
 }

@@ -67,7 +67,7 @@ function stubFetch(body: string) {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) =>
-      String(url).endsWith("/quick-fix-all")
+      String(url).includes("/quick-fix-all?")
         ? new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } })
         : new Response(JSON.stringify({ detail: "not found" }), {
             status: 404,

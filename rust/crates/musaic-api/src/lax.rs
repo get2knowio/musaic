@@ -740,6 +740,49 @@ impl Params {
         }
     }
 
+    /// Refuses every query name the matched route did not declare, so a
+    /// parameter meant to narrow an action is never silently dropped.
+    pub fn declared_only(&mut self, q: &QueryParams) {
+        let declared = q.1.unwrap_or_default();
+        for (name, value) in &q.0 {
+            if !declared.contains(&name.as_str()) {
+                self.errors.push(err(
+                    "extra_forbidden",
+                    vec![json!("query"), bounded_input(json!(name))],
+                    "Extra inputs are not permitted",
+                    json!(value),
+                ));
+            }
+        }
+    }
+
+    /// A required query parameter holding a non-negative integer.
+    pub fn req_query_count(&mut self, q: &QueryParams, name: &str) -> usize {
+        let loc = vec![json!("query"), json!(name)];
+        let Some(raw) = q.get(name) else {
+            self.errors
+                .push(err("missing", loc, "Field required", Value::Null));
+            return 0;
+        };
+        match int_str(raw).map(usize::try_from) {
+            Some(Ok(n)) => n,
+            Some(Err(_)) => {
+                self.errors.push(err(
+                    "greater_than_equal",
+                    loc,
+                    "Input should be greater than or equal to 0",
+                    json!(raw),
+                ));
+                0
+            }
+            None => {
+                self.errors
+                    .push(err(INT_PARSING.0, loc, INT_PARSING.1, json!(raw)));
+                0
+            }
+        }
+    }
+
     pub fn path_int(&mut self, raw: &str, name: &str) -> i64 {
         match int_str(raw) {
             Some(n) => n,
@@ -760,6 +803,84 @@ impl Params {
             Ok(())
         } else {
             Err(unprocessable(self.errors))
+        }
+    }
+}
+
+#[cfg(test)]
+mod query_tests {
+    use super::*;
+
+    fn query(pairs: &[(&str, &str)]) -> QueryParams {
+        QueryParams(
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            Some(&["research", "confirmed"]),
+        )
+    }
+
+    fn refusals(p: Params) -> Vec<(String, String)> {
+        let Err(e) = p.finish() else {
+            return Vec::new();
+        };
+        assert_eq!(e.status, 422);
+        e.detail
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| {
+                (
+                    i["type"].as_str().unwrap().to_string(),
+                    i["loc"][1].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    fn item(ty: &str, name: &str) -> (String, String) {
+        (ty.into(), name.into())
+    }
+
+    #[test]
+    fn declared_names_pass_and_any_other_is_named() {
+        let mut p = Params::default();
+        p.declared_only(&query(&[("research", "1"), ("confirmed", "2")]));
+        assert_eq!(refusals(p), []);
+        let mut p = Params::default();
+        p.declared_only(&query(&[("album", "a"), ("confirmed", "2"), ("x", "")]));
+        assert_eq!(
+            refusals(p),
+            [
+                item("extra_forbidden", "album"),
+                item("extra_forbidden", "x")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_count_is_required_and_is_a_non_negative_integer() {
+        let read = |pairs: &[(&str, &str)]| {
+            let mut p = Params::default();
+            let n = p.req_query_count(&query(pairs), "confirmed");
+            (n, refusals(p))
+        };
+        assert_eq!(read(&[("confirmed", "0")]), (0, vec![]));
+        assert_eq!(read(&[("confirmed", "7")]), (7, vec![]));
+        // The last value of a repeated name counts, as for any scalar.
+        assert_eq!(read(&[("confirmed", "7"), ("confirmed", "3")]), (3, vec![]));
+        assert_eq!(read(&[]).1, [item("missing", "confirmed")]);
+        assert_eq!(
+            read(&[("confirmed", "-1")]).1,
+            [item("greater_than_equal", "confirmed")]
+        );
+        for bad in ["", "x", "1.5"] {
+            assert_eq!(
+                read(&[("confirmed", bad)]).1,
+                [item("int_parsing", "confirmed")],
+                "{bad:?}"
+            );
         }
     }
 }

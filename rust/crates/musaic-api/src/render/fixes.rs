@@ -228,6 +228,28 @@ pub fn refusal(e: &OpError) -> (u16, Value) {
     (super::status(e), Value::Object(m))
 }
 
+/// A bulk run refused before its first event: `detail` as for every refusal,
+/// plus, when the confirmed number is not what is open, the number that is
+/// (`open`), so the face that asked can ask again.
+pub fn bulk_refusal(e: OpError) -> ApiResult {
+    match e {
+        OpError::Conflict {
+            message,
+            details: Some(Details::OpenFindings { open }),
+        } => Ok(json_ordered(
+            409,
+            &Json::Obj(vec![
+                ("detail".to_string(), Json::from(message.as_str())),
+                (
+                    "open".to_string(),
+                    Json::Int(i64::try_from(open).unwrap_or(i64::MAX)),
+                ),
+            ]),
+        )),
+        e => Err(e.into()),
+    }
+}
+
 /// A refusal of the rename apply: `detail` as for every refusal, plus, for one
 /// the rename code explains, its code and the sentence it gives, beside it.
 pub fn rename_refusal(e: OpError) -> ApiResult {

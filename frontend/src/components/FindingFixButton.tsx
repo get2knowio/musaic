@@ -34,7 +34,7 @@
  * button state didn't change as expected and the user needs the explanation.
  */
 import { useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { CheckCircle2, Clock, FileEdit, Files, Layers, Loader2, Users, Zap } from "lucide-react";
 import { toast } from "sonner";
 
@@ -44,6 +44,7 @@ import { useDelegatedWork } from "@/hooks/useDelegatedWork";
 import { useFixFinding } from "@/hooks/useChecks";
 import { batchedActiveJobs } from "@/lib/batchedResearch";
 import { fixActionCopy } from "@/lib/findingActions";
+import { consequenceFor } from "@/lib/fixConsequences";
 import type { CheckFixKind, Finding, Job, JobType } from "@/lib/types";
 
 import ArtistSortResolveDialog from "./ArtistSortResolveDialog";
@@ -86,9 +87,11 @@ interface Props {
    *  (e.g. the album DetailSheet's FindingsSection) don't have to
    *  thread it through if they don't care. */
   siblings?: Finding[];
+  /** The album the page is narrowed to, for the cluster dialog's review. */
+  viewAlbumId?: string | null;
 }
 
-export default function FindingFixButton({ finding, fixKind, siblings }: Props) {
+export default function FindingFixButton({ finding, fixKind, siblings, viewAlbumId }: Props) {
   const navigate = useNavigate();
   const fixMutation = useFixFinding();
   // The active job on this album, regardless of type. We narrow it below
@@ -215,6 +218,7 @@ export default function FindingFixButton({ finding, fixKind, siblings }: Props) 
         <ArtistSortResolveDialog
           finding={finding}
           findings={siblings}
+          viewAlbumId={viewAlbumId}
           open={artistSortOpen}
           onClose={() => setArtistSortOpen(false)}
         />
@@ -324,19 +328,22 @@ export default function FindingFixButton({ finding, fixKind, siblings }: Props) 
     );
   };
 
+  // A fix starts only from the dialog's review step, which needs a
+  // statement of what it does. Without one there is no shortcut (FR-018).
+  if (!hintMode || !consequenceFor(finding.check_id)) {
+    return (
+      <span className="text-xs text-fg-3 max-w-[18rem]">
+        No one-click fix: what it would change isn't described.{" "}
+        <Link to={`/library/${encodeURIComponent(finding.album_id)}`} className="text-accent hover:underline">
+          Open the album
+        </Link>
+      </span>
+    );
+  }
+
   const onFix = (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (hintMode) {
-      // Research-capable check: open the hint dialog first so the user
-      // gets the same opportunity to add context as the album panel's
-      // Request research does. Submitting the dialog (even with empty hint) fires the fix
-      // mutation; canceling does nothing.
-      setHintOpen(true);
-      return;
-    }
-    // Deterministic check with no hint mode. Fire straight through with
-    // no dialog.
-    submitFix("");
+    setHintOpen(true);
   };
 
   return (
@@ -350,20 +357,20 @@ export default function FindingFixButton({ finding, fixKind, siblings }: Props) 
         <Zap className="w-3 h-3" />
         {copy.label}
       </button>
-      {hintMode && (
-        <HintDialog
-          open={hintOpen}
-          mode={hintMode}
-          albumTitle={albumTitle}
-          checkId={finding.check_id}
-          priorCoverAttempts={hintMode === "cover" ? priorCoverAttempts : []}
-          onSubmit={(hint, _attachCover) => {
-            setHintOpen(false);
-            submitFix(hint);
-          }}
-          onCancel={() => setHintOpen(false)}
-        />
-      )}
+      <HintDialog
+        open={hintOpen}
+        purpose="fix"
+        mode={hintMode}
+        albumTitle={albumTitle}
+        checkId={finding.check_id}
+        pending={fixMutation.isPending}
+        priorCoverAttempts={hintMode === "cover" ? priorCoverAttempts : []}
+        onSubmit={(hint) => {
+          setHintOpen(false);
+          submitFix(hint);
+        }}
+        onCancel={() => setHintOpen(false)}
+      />
     </>
   );
 }

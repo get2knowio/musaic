@@ -7,14 +7,18 @@ import { type QuickFixSummary } from "@/hooks/useChecks";
 import { useAgentPairings } from "@/hooks/useAgents";
 import { useAlbumsSnapshot } from "@/hooks/useAlbumsSnapshot";
 import { useFindings } from "@/hooks/useChecks";
+import { useReturnFocus } from "@/components/DetailSheet/useReturnFocus";
+import { consequenceFor } from "@/lib/fixConsequences";
 import { displayArtist } from "@/lib/albumFields";
 import { type BulkOutcome } from "@/lib/bulkFixReasons";
 import {
+  isBulkRunning,
   processed,
   startBulkRun,
   stopBulkRun,
   unconfirmed,
   useBulkRun,
+  useBulkRuns,
   type BulkCounts,
   type BulkResultItem,
   type BulkRun,
@@ -49,6 +53,7 @@ export function BulkQuickFixDialog({
   bulkActionLabel,
   fixKind,
   totalFindings,
+  notShown = 0,
 }: {
   open: boolean;
   onClose: () => void;
@@ -62,9 +67,14 @@ export function BulkQuickFixDialog({
    *  what the resolver can't settle to the assistant. */
   fixKind: "none" | "ai-job" | "deterministic";
   totalFindings: number;
+  /** How many of them the page behind did not list. */
+  notShown?: number;
 }) {
   const [runId, setRunId] = useState<string | null>(null);
   const run = useBulkRun(runId);
+  // One bulk run at a time: two would write to the same albums.
+  const otherRun = useBulkRuns().find((r) => isBulkRunning(r) && r.id !== runId);
+  const returnFocus = useReturnFocus(open);
 
   // The four checks whose Fix can go to research offer sending what the
   // resolver can't settle to the assistant. The choice starts on when an
@@ -90,6 +100,17 @@ export function BulkQuickFixDialog({
     };
   }, [albums, findings]);
 
+  // The number on screen is the number sent. It is taken when the dialog
+  // opens and changes only when the server refuses it, so it cannot move
+  // under the user between reading it and pressing Start.
+  const [confirmed, setConfirmed] = useState(totalFindings);
+  const [listChanged, setListChanged] = useState(false);
+  // The rows behind stay as many as they were when a refusal changes the
+  // number, so what is not shown changes with it.
+  const [shownBehind, setShownBehind] = useState(totalFindings - notShown);
+  // A refusal can also find that everything has been resolved meanwhile.
+  const nothingOpen = listChanged && confirmed === 0;
+
   // A new opening starts at the confirmation (whatever `totalFindings` does
   // meanwhile: it changes while a run resolves findings).
   const [wasOpen, setWasOpen] = useState(open);
@@ -98,14 +119,18 @@ export function BulkQuickFixDialog({
     if (open) {
       setRunId(null);
       setResearchChoice(null);
+      setConfirmed(totalFindings);
+      setShownBehind(totalFindings - notShown);
+      setListChanged(false);
     }
   }
 
   const onStart = () => {
     // One run per press: a double click must not start a second loop.
-    if (run?.phase === "running") return;
+    if (run?.phase === "running" || otherRun) return;
     // Take the lookup as it is now: later renders see what the run changed.
     const snapshot = albumOf;
+    setListChanged(false);
     setRunId(
       startBulkRun({
         checkId,
@@ -113,8 +138,13 @@ export function BulkQuickFixDialog({
         actionLabel: bulkActionLabel,
         fixKind,
         research,
-        total: totalFindings,
+        total: confirmed,
         albumOf: snapshot,
+        onCountChanged: (now) => {
+          setRunId(null);
+          setConfirmed(now);
+          setListChanged(true);
+        },
       }),
     );
   };
@@ -122,13 +152,23 @@ export function BulkQuickFixDialog({
   const phase: "confirm" | BulkRun["phase"] = run ? run.phase : "confirm";
   const running = phase === "running";
 
+  // With one finding the confirmation can say whose it is. An artist-sort
+  // finding is about every album of its artist; its album_id only stands for
+  // them, so naming that one would hide the others.
+  const only =
+    confirmed === 1 && checkId !== "inconsistent-artist-sort" ? findings.filter((f) => f.check_id === checkId) : [];
+  const onlyAlbum = only.length === 1 ? albumOf(only[0]!.id).label : null;
+
   return (
     <Dialog.Root open={open} onOpenChange={(o) => { if (!o) onClose(); }}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-40 bg-black/50 backdrop-blur-[1px]" />
         <Dialog.Content
           className="fixed left-1/2 top-1/2 z-50 -translate-x-1/2 -translate-y-1/2 w-[min(560px,95vw)] bg-panel border border-line rounded-md shadow-sheet outline-none flex flex-col"
-          aria-describedby={undefined}
+          // Before Start, the description below is what the dialog says it
+          // will do; afterwards there is none.
+          {...(phase === "confirm" ? {} : { "aria-describedby": undefined })}
+          onCloseAutoFocus={returnFocus}
           // A stray click outside must not hide a running run; Escape and
           // Close do, and say it carries on.
           onPointerDownOutside={(e) => { if (running) e.preventDefault(); }}
@@ -152,14 +192,36 @@ export function BulkQuickFixDialog({
 
           <div className="px-4 py-4">
             {phase === "confirm" && (
-              <ConfirmBody
-                checkId={checkId}
-                checkLabel={checkLabel}
-                bulkActionLabel={bulkActionLabel}
-                totalFindings={totalFindings}
-              />
+              <Dialog.Description asChild>
+                <div>
+                  {listChanged && (
+                    <p role="status" className="mb-2 text-sm text-warn">
+                      The list changed, so nothing was started. There {confirmed === 1 ? "is" : "are"} now{" "}
+                      <b>{confirmed}</b> open finding{confirmed === 1 ? "" : "s"}.{" "}
+                      {nothingOpen ? "There is nothing left to run on." : "Check the number and start again."}
+                    </p>
+                  )}
+                  {!nothingOpen && (
+                    <ConfirmBody
+                      checkId={checkId}
+                      checkLabel={checkLabel}
+                      bulkActionLabel={bulkActionLabel}
+                      totalFindings={confirmed}
+                      notShown={Math.max(0, confirmed - shownBehind)}
+                      onlyAlbum={onlyAlbum}
+                      delegation={research ? "sent" : researchCapable ? "kept" : null}
+                    />
+                  )}
+                  {otherRun && (
+                    <p role="status" className="mt-2 text-sm text-warn">
+                      Another bulk fix is running ({otherRun.checkLabel}). This one can start once that has
+                      finished or been stopped.
+                    </p>
+                  )}
+                </div>
+              </Dialog.Description>
             )}
-            {phase === "confirm" && researchCapable && (
+            {phase === "confirm" && researchCapable && !nothingOpen && (
               <label className="mt-3 flex items-start gap-2 text-sm text-fg-2 cursor-pointer">
                 <input
                   type="checkbox"
@@ -171,7 +233,7 @@ export function BulkQuickFixDialog({
                 <span>
                   Send what the resolver can't settle to my assistant
                   <span id="bulk-research-scope" className="block text-xs text-fg-3">
-                    {totalFindings} {totalFindings === 1 ? "finding" : "findings"} in scope
+                    {confirmed} {confirmed === 1 ? "finding" : "findings"} in scope
                   </span>
                 </span>
               </label>
@@ -195,15 +257,17 @@ export function BulkQuickFixDialog({
                   onClick={onClose}
                   className="h-8 px-3 border border-line rounded text-sm hover:bg-bg-3 transition"
                 >
-                  Cancel
+                  {nothingOpen ? "Close" : "Cancel"}
                 </button>
-                <button
-                  onClick={onStart}
-                  className="h-8 px-3 rounded bg-accent text-accent-fg text-sm font-medium hover:opacity-90 transition inline-flex items-center gap-1.5"
-                >
-                  <Zap className="w-3.5 h-3.5" />
-                  Start
-                </button>
+                {!otherRun && !nothingOpen && (
+                  <button
+                    onClick={onStart}
+                    className="h-8 px-3 rounded bg-accent text-accent-fg text-sm font-medium hover:opacity-90 transition inline-flex items-center gap-1.5"
+                  >
+                    <Zap className="w-3.5 h-3.5" />
+                    Start applying
+                  </button>
+                )}
               </>
             )}
             {run && running && (
@@ -292,18 +356,29 @@ function ConfirmBody({
   checkLabel,
   bulkActionLabel,
   totalFindings,
+  notShown,
+  onlyAlbum,
+  delegation,
 }: {
   checkId: string;
   checkLabel: string;
   bulkActionLabel: string;
   totalFindings: number;
+  /** How many of them the page behind did not list. */
+  notShown: number;
+  /** The album of the only finding, when there is one. */
+  onlyAlbum: string | null;
+  /** Whether what cannot be settled is sent to the assistant, is kept here,
+   *  or (null) the check has nothing it could send. */
+  delegation: "sent" | "kept" | null;
 }) {
   // Per-check pacing copy. Most checks are MB-rate-limited (1 req/s per
   // album); the identify cascade can also run fpcalc — fpcalc + AcoustID
   // lookup is ~1 sec per *track*, so a 12-track album takes ~12s on its
   // own. The unidentified-album bulk hits the worst case when the
-  // library has never been fingerprinted.
+  // library has never been fingerprinted. Artist sort asks no one.
   const isIdentify = checkId === "unidentified-album";
+  const paced = isIdentify || delegation !== null;
   const lowSec = isIdentify
     ? totalFindings * 8        // wild guess, ~8 tracks per album
     : totalFindings;           // ~1 req/s for MB
@@ -314,33 +389,40 @@ function ConfirmBody({
   return (
     <>
       <p className="text-sm text-fg-2 mb-2">
-        We'll run <b>{bulkActionLabel}</b> against each of <b>{totalFindings}</b>{" "}
-        open finding{totalFindings === 1 ? "" : "s"} on <b>{checkLabel}</b>.
-        {isIdentify ? (
-          <>
-            {" "}Each album is fingerprinted (when missing) and run through
-            the resolver to find its MusicBrainz match. Albums that don't
-            match stay open — try editing the directory name to the
-            canonical "Artist - Album" form first.
-          </>
-        ) : null}
+        <b>{bulkActionLabel}</b> runs on every open finding in your library for <b>{checkLabel}</b>:{" "}
+        <b>
+          {totalFindings} finding{totalFindings === 1 ? "" : "s"}
+        </b>
+        .
+        {onlyAlbum && ` It is on ${onlyAlbum}.`}
+        {notShown > 0 && ` ${notShown} of them are not shown on the page behind.`}
+      </p>
+      <p className="text-sm text-fg-2 mb-2">
+        {consequenceFor(checkId)?.bulk}
+        {delegation === "sent" &&
+          " Albums the catalog cannot settle are sent to your assistant with their names."}
+        {delegation === "kept" && " Nothing is sent to your assistant."}
       </p>
       <p className="text-xs text-fg-3 leading-relaxed">
         {isIdentify ? (
           <>
-            Fingerprinting takes ~1 second per track when needed, so this
-            run will take up to{" "}
-            <b>{Math.ceil(lowSec / 60)}–{Math.ceil(highSec / 60)} minutes</b>{" "}
-            for {totalFindings} album{totalFindings === 1 ? "" : "s"} (less
-            if many are already fingerprinted).
+            Each album is fingerprinted when it is missing one, at about 1 second a track, so this run
+            will take up to{" "}
+            <b>
+              {Math.ceil(lowSec / 60)}–{Math.ceil(highSec / 60)} minutes
+            </b>
+            . Albums that don't match stay open.{" "}
           </>
-        ) : (
+        ) : paced ? (
           <>
             MusicBrainz allows ~1 request per second so this will take roughly{" "}
-            <b>{lowSec}–{highSec} seconds</b>.
+            <b>
+              {lowSec}–{highSec} seconds
+            </b>
+            .{" "}
           </>
-        )}
-        {" "}You can stop at any time.
+        ) : null}
+        You can stop at any time.
       </p>
     </>
   );

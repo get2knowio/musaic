@@ -3,6 +3,7 @@
  * the outcome, not the mechanism; the destructive row action is labelled
  * by its effect. The requests they send are unchanged.
  */
+import { useState } from "react";
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -15,6 +16,7 @@ import { toast } from "sonner";
 import DuplicateResolveDialog from "@/components/DuplicateResolveDialog";
 import ArtistSortResolveDialog from "@/components/ArtistSortResolveDialog";
 import FilenameMismatchResolveDialog from "@/components/FilenameMismatchResolveDialog";
+import { makeAlbum } from "@/test/fixtures";
 import type { Finding } from "@/lib/types";
 
 const ALBUM_ID = "7ddd61e60067be1a";
@@ -357,6 +359,156 @@ describe("duplicate Resolve dialog copy", () => {
   });
 });
 
+describe("artist sort: nothing is written before the review is confirmed", () => {
+  const cluster = (ids: string[], sort = "") => ({
+    state: "unsorted",
+    members: [
+      { kind: "album", album_id: ids[0], dir_name: "Ray Conniff - One", album_artist: "Ray Conniff", sort },
+      { kind: "album", album_id: ids[1], dir_name: "Ray Conniff - Two", album_artist: "Ray Conniff", sort },
+      { kind: "track", album_id: ids[2], dir_name: "Various", artist: "Ray Conniff", filenames: ["01 - X.flac"], sort },
+      { kind: "track", album_id: ids[2], dir_name: "Various", artist: "Conniff", filenames: ["02 - Y.flac"], sort },
+    ],
+  });
+  const first = makeFinding(5, "inconsistent-artist-sort", cluster(["a1", "a2", "a3"]));
+  const second = makeFinding(6, "inconsistent-artist-sort", cluster(["b1", "b2", "b3"]));
+  const apply = (id: number) => `POST /api/checks/inconsistent-artist-sort/findings/${id}/apply-sort`;
+
+  beforeEach(() => {
+    routes[apply(5)] = { ok: true, applied: 2, distinct_albums: 3, sort_value: "Conniff, Ray", message: "" };
+  });
+
+  function dialog(props: Partial<React.ComponentProps<typeof ArtistSortResolveDialog>> = {}) {
+    const onClose = vi.fn();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+    qc.setQueryData(["albums-snapshot"], [
+      makeAlbum({ id: "a1", title: "One" }),
+      makeAlbum({ id: "a2", title: "Two", missing_since: "2026-11-01T00:00:00Z" }),
+      makeAlbum({ id: "a3", title: "Mixed" }),
+    ]);
+    function Harness() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            Opener
+          </button>
+          <ArtistSortResolveDialog
+            finding={first}
+            open={open}
+            onClose={() => {
+              onClose();
+              setOpen(false);
+            }}
+            {...props}
+          />
+        </>
+      );
+    }
+    render(
+      <QueryClientProvider client={qc}>
+        <Harness />
+      </QueryClientProvider>,
+    );
+    const opener = screen.getByRole("button", { name: "Opener" });
+    opener.focus();
+    fireEvent.click(opener);
+    return { opener, onClose };
+  }
+
+  const field = () => screen.getByRole("textbox") as HTMLInputElement;
+  const reviewButton = () => screen.getByRole("button", { name: "Review change" });
+  const confirmButton = () => screen.queryByRole("button", { name: /^Confirm and write/ });
+  const description = () =>
+    document.getElementById(screen.getByRole("dialog").getAttribute("aria-describedby") ?? "")?.textContent ?? "";
+
+  it("Enter in the field sends nothing and moves to Review change", () => {
+    dialog();
+    fireEvent.change(field(), { target: { value: "Conniff, Ray" } });
+    field().focus();
+    fireEvent.keyDown(field(), { key: "Enter" });
+    expect(posts()).toEqual([]);
+    expect(document.activeElement).toBe(reviewButton());
+    expect(confirmButton()).toBeNull();
+  });
+
+  it("ignores Enter while text is being composed", () => {
+    dialog();
+    field().focus();
+    fireEvent.keyDown(field(), { key: "Enter", isComposing: true });
+    fireEvent.keyDown(field(), { key: "Enter", keyCode: 229 });
+    expect(document.activeElement).toBe(field());
+  });
+
+  it("names the sort name and every album written to, and which will not be", () => {
+    dialog();
+    fireEvent.change(field(), { target: { value: "Conniff, Ray" } });
+    fireEvent.click(reviewButton());
+    expect(description()).toContain("Conniff, Ray");
+    const listed = [...document.querySelectorAll("[data-written-album]")].map((li) => li.textContent);
+    expect(listed).toHaveLength(3);
+    expect(listed[0]).toContain("One");
+    expect(listed[1]).toMatch(/Two.*missing, not written/i);
+    expect(listed[2]).toContain("Mixed");
+    expect(description()).not.toContain("outside the album");
+    // The number is of the albums written, not of those listed.
+    expect(description()).toContain("as the sort name to 2 albums");
+  });
+
+  it("does not count an album that is no longer in the library", () => {
+    dialog({ finding: makeFinding(5, "inconsistent-artist-sort", cluster(["a1", "removed", "a3"])) });
+    fireEvent.change(field(), { target: { value: "Conniff, Ray" } });
+    fireEvent.click(reviewButton());
+    const listed = [...document.querySelectorAll("[data-written-album]")].map((li) => li.textContent);
+    expect(listed[1]).toBe("Ray Conniff - Two (no longer in the library, not written)");
+    expect(description()).toContain("as the sort name to 2 albums");
+  });
+
+  it("says how many are outside the album being viewed", () => {
+    dialog({ viewAlbumId: "a1" });
+    fireEvent.change(field(), { target: { value: "Conniff, Ray" } });
+    fireEvent.click(reviewButton());
+    // Two others are listed; one of them is missing and is not written.
+    expect(description()).toContain("1 of those written is outside the album you are viewing");
+  });
+
+  it("Back keeps the value, and only Confirm posts, once", async () => {
+    dialog();
+    fireEvent.change(field(), { target: { value: "Conniff, Ray" } });
+    fireEvent.click(reviewButton());
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(field().value).toBe("Conniff, Ray");
+    fireEvent.click(reviewButton());
+    expect(posts()).toEqual([]);
+    fireEvent.click(confirmButton()!);
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0]!.body).toEqual({ sort_value: "Conniff, Ray" });
+  });
+
+  it("starts the next finding at its field, with nothing armed", async () => {
+    dialog({ findings: [first, second] });
+    fireEvent.change(field(), { target: { value: "Conniff, Ray" } });
+    fireEvent.click(reviewButton());
+    fireEvent.click(confirmButton()!);
+    await waitFor(() => expect(screen.getByRole("dialog").textContent).toContain("2 of 2"));
+    expect(confirmButton()).toBeNull();
+    fireEvent.keyDown(field(), { key: "Enter" });
+    expect(posts()).toHaveLength(1);
+  });
+
+  it.each<[string, boolean, () => void]>([
+    ["Cancel at the field", false, () => fireEvent.click(screen.getByRole("button", { name: "Cancel" }))],
+    ["Escape at the review", true, () => fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" })],
+    ["Cancel at the review", true, () => fireEvent.click(screen.getByRole("button", { name: "Cancel" }))],
+  ])("%s sends nothing and returns focus", async (_name, review, leave) => {
+    const { opener, onClose } = dialog();
+    if (review) fireEvent.click(reviewButton());
+    leave();
+    expect(onClose).toHaveBeenCalled();
+    expect(posts()).toEqual([]);
+    await waitFor(() => expect(document.activeElement).toBe(opener));
+  });
+});
+
 describe("artist sort Resolve dialog copy", () => {
   const finding = makeFinding(5, "inconsistent-artist-sort", {
     state: "conflicting",
@@ -366,8 +518,6 @@ describe("artist sort Resolve dialog copy", () => {
       { kind: "track", album_id: "a3", dir_name: "Various", artist: "Ray Conniff", filenames: ["01 - X.flac"], sort: "" },
     ],
   });
-  const APPLY = "Set sort name on 2 albums + 1 track";
-
   beforeEach(() => {
     routes[`POST /api/checks/inconsistent-artist-sort/findings/5/apply-sort`] = {
       ok: true,
@@ -385,7 +535,7 @@ describe("artist sort Resolve dialog copy", () => {
     expect(screen.getByText(/credit this artist in slightly different ways/)).toBeInTheDocument();
     expect(screen.getByText("Sort name")).toBeInTheDocument();
     expect(screen.getByText("3 items to update")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: APPLY })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Review change" })).toBeInTheDocument();
     for (const gone of [/ALBUMARTISTSORT/, /ARTISTSORT/, /album_artist/, /cluster/i, /canonical/i, /Normalize/]) {
       expect(screen.queryByText(gone)).toBeNull();
     }
@@ -395,7 +545,9 @@ describe("artist sort Resolve dialog copy", () => {
     wrap(<ArtistSortResolveDialog finding={finding} open onClose={() => {}} />);
     const input = await screen.findByRole("textbox");
     fireEvent.change(input, { target: { value: "Conniff, Ray" } });
-    fireEvent.click(screen.getByRole("button", { name: APPLY }));
+    fireEvent.click(screen.getByRole("button", { name: "Review change" }));
+    expect(posts()).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Confirm and write" }));
     await waitFor(() => expect(posts()).toHaveLength(1));
     expect(posts()[0]).toEqual({
       url: "/api/checks/inconsistent-artist-sort/findings/5/apply-sort",

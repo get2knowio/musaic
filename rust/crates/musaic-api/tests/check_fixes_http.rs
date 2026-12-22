@@ -516,7 +516,17 @@ async fn check_fix_routes_replay_the_python_app() {
             _ => Vec::new(),
         };
         let open_before = run.state()["open_findings"].as_array().unwrap().clone();
-        let got = run.w.send(&ids.request(&st["request"])).await;
+        // The Python app's bulk run had no confirmation; ours starts only for
+        // the number confirmed, which is what is open now.
+        let mut request = ids.request(&st["request"]);
+        if st["op"] == "quick_fix_all" {
+            let check = st["args"]["check_id"].as_str().unwrap();
+            let open = open_count(&run, check);
+            let path = request["path"].as_str().unwrap().to_string();
+            let sep = if path.contains('?') { '&' } else { '?' };
+            request["path"] = json!(format!("{path}{sep}confirmed={open}"));
+        }
+        let got = run.w.send(&request).await;
         let mut body = if got.ctype().starts_with("text/event-stream") {
             json!({"sse": run.n(&ids.frames(&got.text()))})
         } else {
@@ -744,6 +754,106 @@ async fn check_fix_routes_replay_the_python_app() {
     assert_eq!(run.w.state.gate().snapshot(), (0, false), "gate released");
 }
 
+/// The open findings of `check`: what a bulk run is confirmed with.
+fn open_count(run: &Run, check: &str) -> i64 {
+    run.w
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM check_findings WHERE check_id = ?1 \
+             AND resolved_at IS NULL AND ignored_at IS NULL",
+            [check],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+// A bulk run is refused, never widened or run unconfirmed: a query parameter
+// the route does not know, a missing or malformed `confirmed`, and a number
+// that is not the check's open findings. Nothing changes and no event is
+// published.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bulk_run_that_is_not_the_confirmed_one_is_refused() {
+    let g = svc::load_golden("check_fixes.json");
+    let run = setup(&g).await;
+    let check = "no-cover-art";
+    let open = open_count(&run, check);
+    assert!(open >= 2, "{open}");
+    let before = canon(&run.state());
+    let send = async |query: &str| {
+        run.w
+            .send(&json!({
+                "method": "POST",
+                "path": format!("/api/checks/{check}/quick-fix-all{query}"),
+            }))
+            .await
+    };
+    let unchanged = |what: &str| {
+        assert!(run.events().is_empty(), "{what}");
+        assert_eq!(canon(&run.state()), before, "{what}: nothing changed");
+    };
+
+    // Row 1: a parameter the route does not know, named.
+    for (query, name) in [
+        ("?album=abc".to_string(), "album"),
+        ("?finding=1".to_string(), "finding"),
+        (format!("?confirmed={open}&album=abc"), "album"),
+        (format!("?confirmed={open}&nope=1"), "nope"),
+    ] {
+        let got = send(&query).await;
+        assert_eq!(got.status, 422, "{query}: {}", got.text());
+        assert_eq!(
+            got.json()["detail"][0]["loc"],
+            json!(["query", name]),
+            "{query}"
+        );
+        unchanged(&query);
+    }
+
+    // Row 2: `confirmed` missing or not a non-negative integer.
+    for query in [
+        "",
+        "?research=1",
+        "?confirmed=-1",
+        "?confirmed=1.5",
+        "?confirmed=x",
+        "?confirmed=",
+    ] {
+        let got = send(query).await;
+        assert_eq!(got.status, 422, "{query}: {}", got.text());
+        assert_eq!(
+            got.json()["detail"][0]["loc"],
+            json!(["query", "confirmed"]),
+            "{query}"
+        );
+        unchanged(query);
+    }
+
+    // Row 5: another number. A status and a JSON body, not a stream.
+    for confirmed in [0, open - 1, open + 1] {
+        let got = send(&format!("?confirmed={confirmed}&research=1")).await;
+        assert_eq!(got.status, 409, "{confirmed}: {}", got.text());
+        assert_eq!(got.ctype(), "application/json");
+        let body = got.json();
+        assert_eq!(body["open"], json!(open), "{body}");
+        let detail = body["detail"].as_str().unwrap();
+        assert!(!detail.is_empty(), "{body}");
+        assert_eq!(body.as_object().unwrap().len(), 2, "{body}");
+        unchanged("another number");
+    }
+
+    // Rows 1 and 2 are parsing, ahead of the restore gate; the restore's own
+    // refusal carries no count.
+    let restore = run.w.state.gate().begin_restore().unwrap();
+    let got = send("?album=abc").await;
+    assert_eq!(got.status, 422, "{}", got.text());
+    let got = send(&format!("?confirmed={open}")).await;
+    assert_eq!(got.status, 409);
+    assert_eq!(got.json()["detail"], musaic_api::gate::WORK_REFUSED);
+    assert!(got.json().get("open").is_none(), "{}", got.text());
+    drop(restore);
+    unchanged("during a restore");
+}
+
 /// One request per fix route, with a body that passes validation.
 fn fix_requests(g: &Value) -> Vec<Value> {
     let mut seen = std::collections::BTreeSet::new();
@@ -770,12 +880,18 @@ async fn fix_routes_take_the_restore_gate() {
     let before = canon(&run.state());
     let restore = run.w.state.gate().begin_restore().unwrap();
     for r in &reqs {
-        let got = run.w.send(&ids.request(r)).await;
+        // The recorded bulk request has no confirmed number; any does here.
+        let mut request = ids.request(r);
+        let path = request["path"].as_str().unwrap().to_string();
+        if path.ends_with("/quick-fix-all") {
+            request["path"] = json!(format!("{path}?confirmed=0"));
+        }
+        let got = run.w.send(&request).await;
         // The busy 409 comes before the unknown-check 404.
         assert_eq!(got.status, 409, "{r}: {}", got.text());
         assert_eq!(got.json()["detail"], musaic_api::gate::WORK_REFUSED);
     }
-    let qfa = json!({"method": "POST", "path": "/api/checks/track-gaps/quick-fix-all"});
+    let qfa = json!({"method": "POST", "path": "/api/checks/track-gaps/quick-fix-all?confirmed=0"});
     let got = run.w.send(&qfa).await;
     assert_eq!(got.status, 409);
     assert!(run.events().is_empty());
@@ -830,7 +946,9 @@ async fn quick_fix_all_holds_the_gate_until_its_work_ends() {
         .oneshot(
             axum::http::Request::builder()
                 .method("POST")
-                .uri("/api/checks/no-cover-art/quick-fix-all")
+                .uri(format!(
+                    "/api/checks/no-cover-art/quick-fix-all?confirmed={open}"
+                ))
                 .header("host", common::HOST)
                 .body(axum::body::Body::empty())
                 .unwrap(),

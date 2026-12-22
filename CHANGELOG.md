@@ -22,6 +22,26 @@ Security.
   view marks a program older than the app. `setup`, `uninstall` and `doctor` mention the
   extension route and detect an installed extension.
 
+### Changed
+
+- **Review** offers a check's bulk action only when the whole check is shown, never while it is
+  narrowed to an album, a finding or a request. The bulk confirmation names the check, the
+  number and what happens to files and to your assistant, and the run starts only for that
+  number: if the list changed, nothing runs and it asks again.
+- A fix, a hint or a research request is confirmed in a second step that says what will be
+  written or sent. Enter in a text field never writes or sends; Cmd/Ctrl+Enter only moves to
+  that step. The artist sort dialog lists every album it will write to.
+- An album title in Review opens the album at that finding, and each finding in the album
+  panel opens in Review. A link to something that no longer exists says so and offers a reset.
+- A failed research request shows its whole error and hint, and can be reached and followed by
+  keyboard.
+
+### Fixed
+
+- A bulk fix started from a narrowed Review view acted on the whole library.
+- Pressing Enter could write tags or add a tag nobody typed.
+- `quick-fix-all` ignored query parameters it did not know; it now refuses them.
+
 ## [0.2.0-rc.2] - 2026-11-21
 
 ### Added

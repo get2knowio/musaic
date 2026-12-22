@@ -63,6 +63,9 @@ show the batch once ("B research requests from Fix all · <check>", with counts 
 open to its requests, and can cancel what is still waiting or held. Missing albums are
 skipped, and an album that already has a request is counted as already requested. A run
 stopped part-way keeps the requests it made, and its batch says "from an unfinished run".
+A run covers every open finding of the check in your library, and starts only for the number
+you confirmed: when the list has changed since the confirmation was shown, nothing runs and
+it asks again with the new number.
 The album list shows the status of a batched request like any other.
 
 An assistant sees the batch id (`batchId`) on each request and event. It can list the

@@ -595,7 +595,7 @@ fn routes() -> (Router<AppState>, Vec<RouteRow>) {
         )
         .route(
             "/api/checks/{check_id}/quick-fix-all",
-            post(fixes::quick_fix_all).query(&["research"]),
+            post(fixes::quick_fix_all).query(&["research", "confirmed"]),
         )
         .route(
             "/api/checks/filename-mismatch/findings/{finding_id}/apply",

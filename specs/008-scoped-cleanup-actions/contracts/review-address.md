@@ -8,7 +8,7 @@
 | `kind=proposed\|failed\|approvals` | Proposed changes, failed requests, or approvals | |
 | `show=ignored` | Ignored findings | |
 | `album=<id>` | Narrows to one album | |
-| `finding=<id>` | Names one finding: highlighted and focused | yes |
+| `finding=<id>` | Names one finding: highlighted and focused; clearing the album filter drops it too | yes |
 | `job=<id>` | Names one request: highlighted and focused | focus is new |
 | `all=1` | Lifts the row cap | |
 

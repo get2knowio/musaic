@@ -18,18 +18,24 @@ import {
   albumCount,
   countText,
   filterReviewItems,
+  isOpenFinding,
   itemsText,
   jobKey,
+  sourceStateOf,
   URGENCY_LABEL,
   useReview,
   type ReviewFilter,
   type ReviewItem,
+  type SourceStatus,
 } from "@/hooks/useReview";
-import { useChecks, useIgnoredFindings } from "@/hooks/useChecks";
+import { useChecks, useFindings, useIgnoredFindings } from "@/hooks/useChecks";
 import { useBulkDeleteJobs, useDeleteJob, useJobs, useQueueState } from "@/hooks/useJobs";
+import { useDelegatedWork } from "@/hooks/useDelegatedWork";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { openActivityPanel, type ActivitySection } from "@/lib/activityPanel";
 import { displayArtist } from "@/lib/albumFields";
+import { consequenceFor } from "@/lib/fixConsequences";
+import { bulkOffer, reviewScope, type ReviewAddress, type ReviewLists, type StaleName } from "@/lib/reviewScope";
 import type { Album, CheckSummary, Finding, Job } from "@/lib/types";
 
 /**
@@ -113,6 +119,13 @@ const FILTER_TITLE: Record<"all" | "proposed" | "failed" | "approvals", string> 
   approvals: "Assistant requests",
 };
 
+const STALE_WHAT: Record<StaleName, string> = {
+  album: "an album that is no longer in your library",
+  check: "a check that is no longer available",
+  finding: "a finding that is no longer open",
+  request: "a request that is no longer there",
+};
+
 function albumName(a: Album | undefined, id: string): string {
   if (!a) return `album ${id.slice(0, 8)}`;
   const title = (a.title || a.dir_name || "").trim();
@@ -125,13 +138,21 @@ export default function ReviewPage() {
   const [params, setParams] = useSearchParams();
 
   const review = useReview();
-  const { data: checks = [] } = useChecks();
-  const { data: allJobs = [] } = useJobs();
-  const { data: albums = [] } = useAlbumsSnapshot();
+  // Each list's own state, not only its data: what has not answered is
+  // neither empty nor gone (lib/reviewScope).
+  const checksQ = useChecks();
+  const findingsQ = useFindings();
+  const jobsQ = useJobs();
+  const albumsQ = useAlbumsSnapshot();
+  const workQ = useDelegatedWork();
+  const checks = useMemo(() => checksQ.data ?? [], [checksQ.data]);
+  const allJobs = useMemo(() => jobsQ.data ?? [], [jobsQ.data]);
+  const albums = useMemo(() => albumsQ.data ?? [], [albumsQ.data]);
   const albumsById = useMemo(() => new Map<string, Album>(albums.map((a) => [a.id, a])), [albums]);
   const checksById = useMemo(() => new Map(checks.map((c) => [c.meta.id, c])), [checks]);
   const checkLabel = (id: string) => checksById.get(id)?.meta.label ?? id;
-  const [bulkCheck, setBulkCheck] = useState<CheckSummary | null>(null);
+  // The confirmation belongs to the view it was opened from.
+  const [bulk, setBulk] = useState<{ check: CheckSummary; notShown: number; view: string } | null>(null);
 
   // ---- removing history, cancelling requests ----
   // A waiting or running request is cancelled through the dialog (the
@@ -180,6 +201,52 @@ export default function ReviewPage() {
           ? { kind: "inbox", filter: { kind: kindParam } }
           : { kind: "inbox", filter: { kind: "all" } };
   const key = viewKey(view, album);
+  // Dropped the moment the view differs, so it cannot come back with it.
+  if (bulk && bulk.view !== key) setBulk(null);
+
+  const findingParam = params.get("finding");
+  // The row a link names.
+  const link = linkedJobId ? jobKey(linkedJobId) : findingParam ? `finding:${findingParam}` : null;
+  const address: ReviewAddress = {
+    show,
+    kind: view.kind === "inbox" && view.filter.kind !== "check" && view.filter.kind !== "all" ? view.filter.kind : null,
+    check: checkParam,
+    album,
+    finding: findingParam,
+    job: linkedJobId,
+  };
+  const lists: ReviewLists = {
+    checks: { state: sourceStateOf(checksQ), data: checks.map((c) => c.meta.id) },
+    albums: { state: sourceStateOf(albumsQ), data: albums.map((a) => a.id) },
+    findings: { state: sourceStateOf(findingsQ), data: (findingsQ.data ?? []).filter(isOpenFinding) },
+    requests: { state: sourceStateOf(jobsQ), data: allJobs.map((j) => j.id) },
+    // A Fix all batch's requests have no job card; a link to one still names
+    // something that exists.
+    work: {
+      state: sourceStateOf(workQ),
+      data: Array.isArray(workQ.data) ? workQ.data.map((w) => w.workId) : [],
+    },
+  };
+  const asLinked = reviewScope(address, lists);
+  // A named row that was listed here and then went was fixed, ignored or
+  // removed while the page was open: the link did its work and is not stale.
+  // Its name is dropped and the rest of the view stays.
+  const [listedLink, setListedLink] = useState<string | null>(null);
+  const linkDone =
+    link !== null &&
+    link === listedLink &&
+    asLinked.kind === "stale" &&
+    asLinked.stale.every((n) => n === "finding" || n === "request");
+  const scope = linkDone ? reviewScope({ ...address, finding: null, job: null }, lists) : asLinked;
+  useEffect(() => {
+    if (!linkDone) return;
+    const p = new URLSearchParams(params);
+    p.delete("finding");
+    p.delete("job");
+    setParams(p, { replace: true });
+  }, [linkDone, params, setParams]);
+  // A link that names something gone lists nothing and offers only the reset.
+  const stale = scope.kind === "stale";
 
   // Jobs in progress and job history live in the Activity panel: an old
   // `show=running|history` link, or a link to a job that is not a review
@@ -215,6 +282,14 @@ export default function ReviewPage() {
     }
     setParams(p, { replace: true });
   };
+  // A named finding belongs to the narrowing its link made, so it goes with
+  // the album filter.
+  const clearAlbum = () => {
+    const p = new URLSearchParams(params);
+    p.delete("album");
+    p.delete("finding");
+    setParams(p, { replace: true });
+  };
   const setParam = (name: string, value: string | null) => {
     const p = new URLSearchParams(params);
     if (value === null) p.delete(name);
@@ -241,7 +316,7 @@ export default function ReviewPage() {
   }, [review.items, checks]);
 
   // ---- what is listed ----
-  const visible = view.kind === "inbox" ? filterReviewItems(review.items, view.filter, album) : [];
+  const visible = view.kind === "inbox" && !stale ? filterReviewItems(review.items, view.filter, album) : [];
   const filtered = view.kind === "inbox" && (view.filter.kind !== "all" || !!album);
 
   // Ignored findings are never counted. A check's own are listed with it
@@ -269,36 +344,80 @@ export default function ReviewPage() {
     el.addEventListener("scroll", onScroll, { passive: true });
     return () => el.removeEventListener("scroll", onScroll);
   }, [key]);
-  // Coming Back (the page mounts again), the row the user opened is marked.
+  // Coming Back (the page mounts again), the row the user opened is marked,
+  // as long as it is still listed and no other link has been followed since.
   const [returned] = useState(() =>
-    navType === "POP" ? { view: key, item: readSession(`${ITEM_KEY}.${key}`) } : null,
+    navType === "POP" ? { view: key, link, item: readSession(`${ITEM_KEY}.${key}`) } : null,
   );
+  // Ignored findings are rows too, though not items of the inbox.
+  const ignoredKeys =
+    showIgnored || view.kind === "ignored" ? (ignoredQ.data ?? []).map((f) => `finding:${f.id}`) : [];
+  const returnedItem =
+    returned?.view === key &&
+    returned.item !== null &&
+    returned.link === link &&
+    (visible.some((i) => i.key === returned.item) || ignoredKeys.includes(returned.item))
+      ? returned.item
+      : null;
   const rememberItem = (itemKey: string) => writeSession(`${ITEM_KEY}.${key}`, itemKey);
 
-  const highlightKey = linkedJobId ? jobKey(linkedJobId) : returned?.view === key ? returned.item : null;
+  const linkedKey = stale || linkDone ? null : link;
+  const highlightKey = linkedJobId ? linkedKey : returnedItem ?? linkedKey;
 
   // ... and, once listed, focused again: its album link (the way the user
   // left), else its first control, so the keyboard picks up where it was.
   const refocused = useRef(false);
-  const returnedItem = returned?.view === key ? returned.item : null;
   useEffect(() => {
     if (refocused.current || !ready || !returnedItem) return;
     const row = scroller.current?.querySelector(`[data-review-item="${CSS.escape(returnedItem)}"]`);
     if (!row) return;
     refocused.current = true;
     const target =
-      row.querySelector<HTMLElement>('a[href^="/library/"]') ?? row.querySelector<HTMLElement>("a[href], button");
+      row.querySelector<HTMLElement>("[data-finding-title]") ??
+      row.querySelector<HTMLElement>('a[href^="/library/"]') ??
+      row.querySelector<HTMLElement>("a[href], button");
     target?.focus({ preventScroll: true });
   }, [ready, returnedItem]);
 
-  // A deep-linked job is brought into view once it is on the page.
-  const linkedPresent = !!linked;
+  // A linked finding or request is brought into view, focused and said,
+  // once: a list that refreshes must not take focus back. Coming Back, the
+  // row the user left wins.
+  const named = linkedKey ? visible.find((i) => i.key === linkedKey) : undefined;
+  if (named && listedLink !== linkedKey) setListedLink(linkedKey);
+  const namedText =
+    named?.kind === "finding"
+      ? `Showing the finding: ${named.finding.summary}`
+      : named?.kind === "job"
+        ? `Showing the request for ${named.job.album_title || named.job.album_id}`
+        : null;
+  const focusedLink = useRef<string | null>(null);
+  const announcement = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
-    if (!linkedJobId || !linkedPresent) return;
-    scroller.current
-      ?.querySelector(`[data-job-id="${CSS.escape(linkedJobId)}"]`)
-      ?.scrollIntoView?.({ block: "nearest" });
-  }, [linkedJobId, linkedPresent]);
+    if (!linkedKey || namedText === null || returnedItem || focusedLink.current === linkedKey) return;
+    const row = scroller.current?.querySelector<HTMLElement>(`[data-review-item="${CSS.escape(linkedKey)}"]`);
+    if (!row) return;
+    focusedLink.current = linkedKey;
+    // A request's card takes focus itself; a finding's focus goes to its title.
+    const card = row.querySelector<HTMLElement>("[data-job-id]");
+    (card ?? row).scrollIntoView?.({ block: "nearest" });
+    (card ?? row.querySelector<HTMLElement>("[data-finding-title], a[href], button"))?.focus({
+      preventScroll: true,
+    });
+    if (announcement.current) announcement.current.textContent = namedText;
+  }, [linkedKey, namedText, returnedItem]);
+
+  // These lists only decide what the address names; when one it needs has
+  // failed, that is why nothing library-wide is offered.
+  const namingSources: SourceStatus[] = [
+    ...(checkParam ? [{ label: "checks", q: checksQ }] : []),
+    ...(album ? [{ label: "albums", q: albumsQ }] : []),
+    ...(linkedJobId && !linked ? [{ label: "delegated work", q: workQ }] : []),
+  ].map(({ label, q }) => ({
+    label,
+    state: sourceStateOf(q),
+    retry: () => void q.refetch(),
+    retrying: q.isFetching,
+  }));
 
   // ---- the header ----
   const lowerBound = review.countIsLowerBound;
@@ -312,7 +431,9 @@ export default function ReviewPage() {
   ]).size;
   const summary = review.isLoading
     ? "Loading…"
-    : view.kind === "inbox" && filtered
+    : stale
+      ? total
+      : view.kind === "inbox" && filtered
       ? `${visible.length} of ${total} · ${albumsOf(albumCount(visible))}`
       : `${total} · ${albumsOf(openAlbums)}`;
 
@@ -326,16 +447,36 @@ export default function ReviewPage() {
         fixKind={check?.meta.fix_kind ?? "none"}
         album={f.album_id ? albumsById.get(f.album_id) ?? null : null}
         siblings={opts.siblings}
+        viewAlbumId={album}
         urgencyLabel={opts.urgency}
         checkLabel={opts.withCheck ? checkLabel(f.check_id) : undefined}
       />
     );
   };
 
+  const ignoredRow = (f: Finding, siblings: Finding[]) => {
+    const itemKey = `finding:${f.id}`;
+    return (
+      <div
+        key={f.id}
+        data-review-item={itemKey}
+        data-current={itemKey === returnedItem ? "true" : undefined}
+        className={itemKey === returnedItem ? "bg-accent-soft" : undefined}
+        onClickCapture={() => rememberItem(itemKey)}
+      >
+        {findingRow(f, { withCheck: false, siblings })}
+      </div>
+    );
+  };
+
+  /** Whether only the first SECTION_ROW_LIMIT rows are listed. */
+  const isCapped = (items: ReviewItem[]) =>
+    params.get("all") !== "1" &&
+    items.length > SECTION_ROW_LIMIT &&
+    (highlightKey ? items.findIndex((i) => i.key === highlightKey) : -1) < SECTION_ROW_LIMIT;
+
   const itemList = (items: ReviewItem[]) => {
-    const highlightAt = highlightKey ? items.findIndex((i) => i.key === highlightKey) : -1;
-    const capped =
-      params.get("all") !== "1" && items.length > SECTION_ROW_LIMIT && highlightAt < SECTION_ROW_LIMIT;
+    const capped = isCapped(items);
     const siblingsByCheck = new Map<string, Finding[]>();
     for (const i of items) {
       if (i.kind !== "finding") continue;
@@ -386,16 +527,33 @@ export default function ReviewPage() {
       filter.kind === "check" && showIgnored
         ? (ignoredQ.data ?? []).filter((f) => f.check_id === filter.id && (!album || f.album_id === album))
         : [];
-    const clearFailed = filter.kind === "failed" && !album ? clearableFailed : 0;
-    const bulk = check?.meta.bulk_action_label && check.open_count > 0 ? check : null;
-    const bulkScope = bulk
-      ? `${bulk.meta.bulk_action_label} works on all ${bulk.open_count} open ${bulk.meta.label} ` +
-        `${bulk.open_count === 1 ? "finding" : "findings"} in the library` +
-        (visible.length !== bulk.open_count ? `, not only the ${visible.length} shown here.` : ".")
-      : null;
+    const clearFailed = filter.kind === "failed" && !album && !scope.job && !stale ? clearableFailed : 0;
+    const offer = bulkOffer(scope, {
+      openCount: check?.open_count,
+      label: check?.meta.bulk_action_label,
+      hasStatement: !!check && !!consequenceFor(check.meta.id),
+      rowsShown: isCapped(visible) ? SECTION_ROW_LIMIT : visible.length,
+    });
 
     let empty: React.ReactNode = null;
-    if (visible.length === 0) {
+    if (stale) {
+      empty = (
+        <div role="status" className="rounded-md border border-warn/40 bg-warn-soft px-4 py-4 text-sm">
+          <p className="text-fg-2">
+            This link points to {scope.stale.map((n) => STALE_WHAT[n]).join(" and ")}.
+          </p>
+          <button
+            type="button"
+            onClick={() => setParams(new URLSearchParams(), { replace: true })}
+            className={`mt-3 ${QUIET_BUTTON} bg-panel`}
+          >
+            Reset filters
+          </button>
+        </div>
+      );
+    } else if (scope.kind === "loading") {
+      empty = <Quiet>Loading…</Quiet>;
+    } else if (visible.length === 0) {
       if (filter.kind === "all" && !album && review.allClear) {
         empty = (
           <div className="px-8 py-14 text-center">
@@ -438,11 +596,11 @@ export default function ReviewPage() {
       <section id={filter.kind === "check" ? `check-${filter.id}` : undefined} aria-labelledby="review-detail-heading">
         <DetailHead
           title={title}
-          count={visible.length}
+          count={stale ? undefined : visible.length}
           description={check?.meta.description}
           actions={
             <>
-              {filter.kind === "check" && (
+              {filter.kind === "check" && !stale && (
                 <button
                   type="button"
                   aria-pressed={showIgnored}
@@ -453,10 +611,17 @@ export default function ReviewPage() {
                   {showIgnored ? "Hide ignored" : "Show ignored"}
                 </button>
               )}
-              {bulk && (
-                <button type="button" onClick={() => setBulkCheck(bulk)} title={bulkScope ?? undefined} className={QUIET_BUTTON}>
-                  <Zap className="w-3 h-3" />
-                  {bulk.meta.bulk_action_label} ({bulk.open_count})
+              {offer.kind === "offer" && check && (
+                <button
+                  type="button"
+                  onClick={() => setBulk({ check, notShown: offer.notShown, view: key })}
+                  className={`${QUIET_BUTTON} h-auto min-h-7 py-1`}
+                >
+                  <Zap className="w-3 h-3 shrink-0" />
+                  <span>
+                    {check.meta.bulk_action_label} ({offer.count})
+                    {offer.notShown > 0 && ` · includes ${offer.notShown} not shown here`}
+                  </span>
                 </button>
               )}
               {clearFailed > 0 && (
@@ -473,10 +638,14 @@ export default function ReviewPage() {
               )}
             </>
           }
-          note={bulkScope}
+          note={
+            offer.kind === "withheld"
+              ? `${check?.meta.bulk_action_label} isn't offered: the number of open findings isn't known.`
+              : null
+          }
         />
         {empty ?? itemList(visible)}
-        {showIgnored && (
+        {showIgnored && !stale && (
           <div className="mt-4">
             <h3 className="text-xs text-fg-3 mb-1.5">Ignored ({ignoredQ.isLoading ? "…" : ignored.length})</h3>
             {ignoredQ.isLoading ? (
@@ -485,9 +654,7 @@ export default function ReviewPage() {
               <Quiet>Nothing ignored for this check.</Quiet>
             ) : (
               <div className="rounded-md border border-line bg-panel-2 overflow-hidden divide-y divide-line">
-                {ignored.map((f) => (
-                  <div key={f.id}>{findingRow(f, { withCheck: false, siblings: ignored })}</div>
-                ))}
+                {ignored.map((f) => ignoredRow(f, ignored))}
               </div>
             )}
           </div>
@@ -519,9 +686,7 @@ export default function ReviewPage() {
               <div key={checkId}>
                 <h3 className="text-xs text-fg-3 mb-1.5">{checkLabel(checkId)}</h3>
                 <div className="rounded-md border border-line bg-panel-2 overflow-hidden divide-y divide-line">
-                  {list.map((f) => (
-                    <div key={f.id}>{findingRow(f, { withCheck: false, siblings: list })}</div>
-                  ))}
+                  {list.map((f) => ignoredRow(f, list))}
                 </div>
               </div>
             ))}
@@ -546,7 +711,7 @@ export default function ReviewPage() {
             <span className="truncate">Album: {albumName(albumsById.get(album), album)}</span>
             <button
               type="button"
-              onClick={() => setParam("album", null)}
+              onClick={clearAlbum}
               aria-label="Clear the album filter"
               className="w-4 h-4 grid place-items-center rounded-full hover:bg-bg-3"
             >
@@ -557,7 +722,7 @@ export default function ReviewPage() {
       </div>
 
       <SourceNotice
-        sources={[review.sources.findings, review.sources.jobs, review.sources.approvals]}
+        sources={[review.sources.findings, review.sources.jobs, review.sources.approvals, ...namingSources]}
         className="mx-4 mt-3 mb-1"
       />
 
@@ -639,21 +804,23 @@ export default function ReviewPage() {
           </RailGroup>
         </nav>
         <div ref={scroller} tabIndex={-1} className="flex-1 min-h-0 min-w-0 overflow-y-auto outline-none px-5 py-4">
+          <p ref={announcement} aria-live="polite" data-announcement className="sr-only" />
           {detail()}
-          {view.kind === "inbox" && view.filter.kind === "all" && !album && <DelegatedWork />}
+          {view.kind === "inbox" && view.filter.kind === "all" && !album && !stale && <DelegatedWork />}
         </div>
       </div>
 
       <DeleteConfirmDialog pending={pendingDelete} onClose={() => setPendingDelete(null)} />
-      {bulkCheck && (
+      {bulk && bulk.view === key && (
         <BulkQuickFixDialog
           open
-          onClose={() => setBulkCheck(null)}
-          checkId={bulkCheck.meta.id}
-          checkLabel={bulkCheck.meta.label}
-          bulkActionLabel={bulkCheck.meta.bulk_action_label ?? "Run bulk fix"}
-          fixKind={bulkCheck.meta.fix_kind}
-          totalFindings={bulkCheck.open_count}
+          onClose={() => setBulk(null)}
+          checkId={bulk.check.meta.id}
+          checkLabel={bulk.check.meta.label}
+          bulkActionLabel={bulk.check.meta.bulk_action_label ?? "Run bulk fix"}
+          fixKind={bulk.check.meta.fix_kind}
+          totalFindings={bulk.check.open_count}
+          notShown={bulk.notShown}
         />
       )}
     </div>
@@ -732,7 +899,7 @@ function DetailHead({
         <div className="flex items-center gap-1.5">{actions}</div>
       </div>
       {note && (
-        <p data-bulk-scope className="mt-1 text-xs text-fg-3">
+        <p data-bulk-withheld className="mt-1 text-xs text-fg-3">
           {note}
         </p>
       )}
