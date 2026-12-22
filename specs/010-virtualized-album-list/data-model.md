@@ -72,7 +72,7 @@ One per view, in `sessionStorage` under the existing keys `mm.library.scroll.lis
 | `offset` | Its offset in the window. |
 | `top` | The scroll offset at the time, used when `id` is not in the results. |
 
-Rules: written after scrolling settles (one write per frame at most) and never while covered or while the list is empty. A stored bare number is read as `top`. Restored once per mount of the view, when the results and the geometry are known (spec 009's rule).
+Rules: written after scrolling settles (one write per frame at most) and never while covered or while the list is empty. A stored bare number is read as `top`. Restored once per mount of the view, when the results and the geometry are known (spec 009's rule). While the geometry is not known, only `top` is written and it is restored unclamped.
 
 ## Album entry
 
@@ -97,6 +97,8 @@ What a caller asks of the list (`revealAlbum`).
 | `focus` | Whether to focus its link after it is drawn. |
 | `align` | `nearest` (default: no scroll when fully in view) or `start`. |
 | result | `shown`, or `absent` when the album is not in the results (the caller then uses the fallback). |
+
+While the geometry is not known a reveal draws the entry (pinned if it is outside the first batch) and focuses it, and sets no scroll offset.
 
 ## Measurement
 

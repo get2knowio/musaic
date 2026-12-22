@@ -32,6 +32,7 @@ The collector was not available for the first five questions; each was settled w
 - Q: Where does the list land when the collector changes the search, the collection or the sort order? → A: At the start of the new results. If an album is open in the panel and is among the new results, its entry is brought into view instead. The position held before the change is not restored when the search is cleared (FR-019).
 - Q: What is the limit on the number of album entries drawn at once? → A: What fits in three window heights of the list (the visible part plus at most one window height before and one after) plus the focused entry, independent of the size of the collection. The plan documents the actual, smaller margin and the tests assert it (FR-002, FR-003).
 - Q: Must the desktop app's own window be measured on every supported platform before this ships? → A: No. It is measured on at least one supported platform with the documented procedure; every platform not measured is named in the report, and what can only be checked on a Mac is listed as a Mac check. Browser results are reported separately as diagnostics (FR-050, FR-059).
+- Recorded during the cross-document analysis, not a new decision: the first answer stands on every platform, and the way out of the list is stated with it. From any album entry, `/` moves focus to the search field, End then Tab leaves the list forward, Home then Shift+Tab leaves it backward, and F6 moves to a docked panel. On macOS the webview reaches links with Option+Tab unless the system's keyboard navigation is on, so Option+Tab is treated as Tab (FR-026, FR-027).
 - Q: How do measurement samples leave the desktop app's own window, which has no IPC and a strict content policy? → A: **Decided by the owner**: option A, a selftest control `POST /__musaic/selftest/bench-sample` in the desktop shell. It exists only in a run started with `--selftest-report`, its body is capped at 1 MiB, and it answers 404 otherwise. The alternatives are recorded in the plan (FR-045, FR-046, FR-050).
 
 ## User Scenarios & Testing *(mandatory)*
@@ -51,7 +52,7 @@ A collector with 10,000 albums opens the Library. The first albums appear withou
 3. **Given** the Library at its start, **When** the collector moves to the end of the list, **Then** album 10,000 is drawn and can be opened, and moving back to the start shows album 1 again.
 4. **Given** 10,000 albums, **When** the collector types a search that only the last album matches, **Then** that album is the single result, the shown count says one of 10,000, and clearing the search shows the whole collection again from its start.
 5. **Given** a collection and an active filter, search and sort order, **When** the list is shown, **Then** the collection counts, the shown count and the order are those of the complete matching collection, exactly as before this change.
-6. **Given** a collection with no album, with one album, or with fewer albums than fit in the window, **When** the Library is shown, **Then** it looks and behaves as before this change: every album is drawn, nothing can be scrolled into empty space, and the empty states are unchanged.
+6. **Given** a collection with no album, with one album, or with fewer albums than fit in the window, **When** the Library is shown, **Then** it looks and behaves as before this change (FR-011 names the only differences allowed): every album is drawn, nothing can be scrolled into empty space, and the empty states are unchanged.
 7. **Given** the settings are loading, no folder is chosen, the folder cannot be reached, or a scan found nothing, **When** the Library is shown, **Then** the loading, setup, recovery and empty states are shown as before this change.
 8. **Given** a first scan of a large folder in progress, **When** albums arrive, **Then** the placeholders for albums not yet read are bounded in the same way as album entries, and the scrollbar still reflects the expected size.
 
@@ -101,6 +102,7 @@ A collector who does not use a mouse moves through the collection with the keybo
 10. **Given** any album entry, **When** a screen reader reads it, **Then** it is announced as a link with the album's name, its position among the results and the number of results (for example 9,500 of 10,000), and the entry of the open album is marked as current.
 11. **Given** a window so narrow that the panel covers the list, **When** the panel is open, **Then** nothing in the list can be focused or read, as before.
 12. **Given** the focused album leaves the results (removed, or filtered out by a change that arrives from elsewhere), **When** the list updates, **Then** focus moves to the list region and is never left on the page body.
+13. **Given** focus on an album entry deep in 10,000 results, on any platform and with the system's keyboard navigation setting on or off, **When** the collector presses `/`, or End and then Tab, or Home and then Shift+Tab, **Then** focus leaves the list: to the search field, to the control after the list, or to the control before it. The list never holds focus captive.
 
 ---
 
@@ -180,12 +182,12 @@ A maintainer deciding on a later interface change wants to know whether it makes
 - **FR-008**: Search, the collection counts, the shown count, the filters and sorting MUST be computed over the complete collection, and MUST give the same results and the same order as before this change.
 - **FR-009**: Commands and links that act on or lead to an album MUST work for every album of the collection, whether or not its entry is drawn.
 - **FR-010**: The loading state, the first-run state, the unreachable-folder state, the settings-unreadable state, the empty-collection state and the no-results state with its ways out MUST be preserved.
-- **FR-011**: A collection that fits in the window MUST be drawn completely and MUST look and behave as before this change.
+- **FR-011**: A collection that fits in the window MUST be drawn completely and MUST look and behave as before this change. The only differences allowed are the ones this specification asks for: entry heights made exactly uniform (FR-041 and the "Uniform entries" assumption: a few pixels on a tile without year and track count, on a placeholder and on a stacked row with a badge), the position and size each entry exposes (FR-025), and the keys of FR-027. No text, badge or marking may be cut off or removed to reach a uniform height.
 
 **Keeping one's place**
 
 - **FR-012**: Each view MUST have a place marker: one album of the results, chosen by FR-013, and where its entry sits in the window.
-- **FR-013**: The place marker MUST be the album whose entry holds keyboard focus if that entry is in view; otherwise the open album if its entry is in view; otherwise the first album whose entry is fully in view from the top of the window.
+- **FR-013**: The place marker MUST be the album whose entry holds keyboard focus if that entry is at least partly in view; otherwise the open album if its entry is at least partly in view; otherwise the first album whose entry is fully in view from the top of the window.
 - **FR-014**: When the list's width changes (the album panel docks or undocks, the window is resized, the panel is resized), the place marker MUST still be in view afterwards.
 - **FR-015**: When the number of tile columns changes, by the collector's choice or by a width change, the row holding the place marker MUST be in view afterwards.
 - **FR-016**: When the rows change between the side-by-side and the stacked layout, or the text size changes, the place marker MUST still be in view afterwards.
@@ -201,8 +203,8 @@ A maintainer deciding on a later interface change wants to know whether it makes
 
 - **FR-024**: Every album entry MUST remain a link to that album with the album's name as its accessible name, MUST show visible focus, and MUST mark the open album as current.
 - **FR-025**: Every album entry MUST expose its position among the results and the number of results. The number MUST be that of the complete results, not of the entries drawn. Placeholders are not counted.
-- **FR-026**: Tab and Shift+Tab on an album entry MUST move to the next or previous album in the results' order. When that album's entry is not drawn, it MUST be determined from the results' order, drawn, brought into view and then focused. On the last or first album they MUST leave the list as before.
-- **FR-027**: With focus on an album entry, Home and End MUST move focus to the first and last album of the results, and Page Up and Page Down MUST move focus by about one window of albums. No other new key is added.
+- **FR-026**: Tab and Shift+Tab on an album entry MUST move to the next or previous album in the results' order. When that album's entry is not drawn, it MUST be determined from the results' order, drawn, brought into view and then focused. On the last or first album they MUST leave the list as before. This holds on every platform; where the webview reaches links with Option+Tab (macOS, unless the system's keyboard navigation is on), Option+Tab and Shift+Option+Tab MUST behave the same way. The list MUST never hold keyboard focus captive: from any album entry, End followed by Tab MUST leave the list forward and Home followed by Shift+Tab MUST leave it backward, and the existing search shortcut (`/`) and F6 (with a docked panel) MUST keep working from a focused entry.
+- **FR-027**: With focus on an album entry, Home and End MUST move focus to the first and last album of the results, and Page Up and Page Down MUST move focus by about one window of albums. No other new key is added. The keys of FR-026 and of this requirement, with the ways out of the list, MUST be listed in the app's Keyboard Shortcuts help.
 - **FR-028**: Enter on an album entry MUST open the album and move focus to the panel's heading, as before.
 - **FR-029**: Closing the album panel (Escape, the close button, browser Back) MUST return focus to that album's entry, identified by the album's identity, after the entry has been drawn and brought into view if needed.
 - **FR-030**: When the album to return to is not among the results, focus MUST go to the Library's existing accessible fallback (the labelled list region, as set by the "keeping one's place" rules of the music-folder feature), and MUST never be left on the page body.
@@ -243,7 +245,7 @@ A maintainer deciding on a later interface change wants to know whether it makes
 - **FR-056**: Automated tests MUST cover, in both views: reaching album 10,000 and returning to the first; opening album 9,500 by keyboard and by direct link; resizing with the panel open; changing columns; closing the panel; and after each the expected album, position and focus.
 - **FR-057**: Automated tests MUST cover: a search that only the last album matches and clearing it; a filter and a search together; a change of sort order; a cover that arrives late; a scan result that arrives above the place marker; and the removal of the focused album.
 - **FR-058**: The changed flow MUST be verified in the real app with the keyboard only, visible focus, enlarged text and announced status updates, at 720 × 480 and at 1280 × 860. Whatever could not be verified MUST be reported as not verified.
-- **FR-059**: Whatever can only be verified on a Mac (measurements in the desktop app's window there, position announcements by its screen reader, keyboard travel in its webview) MUST be listed as checks in the repository's Mac validation script.
+- **FR-059**: Whatever can only be verified on a Mac (measurements in the desktop app's window there, position announcements by its screen reader, keyboard travel in its webview and leaving the list with the system's keyboard navigation on and off) MUST be listed as checks in the repository's Mac validation script.
 
 ### Key Entities
 
@@ -269,14 +271,14 @@ A maintainer deciding on a later interface change wants to know whether it makes
 - **SC-007**: With delayed covers and fast scrolling, zero entries show a cover that belongs to another album, and no cover is requested for an album whose entry was never drawn.
 - **SC-008**: A scroll through all 10,000 albums causes no request other than cover reads, and no change to any file, catalog record or research request.
 - **SC-009**: The measurement can be reproduced from the written procedure alone, and its evidence holds raw samples for both versions, both views and both cover states, with at least five repetitions each and at least 100 search interactions per configuration.
-- **SC-010**: Collections of 0, 1 and a few albums show no visible or behavioural difference from the version before this change.
+- **SC-010**: Collections of 0, 1 and a few albums show no visible or behavioural difference from the version before this change, apart from the differences FR-011 allows.
 - **SC-011**: No automated check depends on a duration measured on the machine that runs it.
 
 ## Assumptions
 
 - **Dependency.** The music-folder feature (spec `009-music-folder-browse`) is merged first. Its rules for keeping one's place are the base this feature builds on: the list is filled from the collection already held when the collector returns, the scroll position is restored once the list has content, focus falls back to the labelled list region, and an update to the list does not close the album, move focus or scroll. Its scan status area sits above the list and is not part of the list.
 - **Uniform entries.** Within one view, at one width and one text size, all album entries have the same height: names are cut with an ellipsis and never wrap. This is nearly so today (a tile without year and track count, a placeholder and a stacked row with a badge can differ by a few pixels); this feature makes it exact.
-- **Keys.** Tab and Shift+Tab move album by album, as today. Home, End, Page Up and Page Down are the only new keys. Arrow-key movement inside the list is not added; if wanted later it is separate work.
+- **Keys.** Tab and Shift+Tab move album by album, as today. Home, End, Page Up and Page Down are the only new keys. Arrow-key movement inside the list is not added; if wanted later it is separate work. Whether plain Tab reaches a link at all is the platform's rule and is not changed: on macOS the webview skips links on Tab unless the system's keyboard navigation is on, and reaches them with Option+Tab. Once an album entry has focus (by Option+Tab, by a key of FR-027, or because closing the panel or F6 put it there), Tab moves album by album on every platform, and the ways out of FR-026 apply.
 - **The count announced.** The size announced with each entry is the number of albums in the current results (after collection and search), which is the number the page already shows.
 - **The session.** Remembered positions last for the app session, as today. Restoring them after a restart of the app is not required.
 - **Covers.** No store of covers is added in the interface; the webview's cache and the existing cover address (which changes when the cover changes) are used. Covers for the margin entries are loaded too; that is what "near the visible part" means.

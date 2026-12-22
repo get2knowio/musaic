@@ -29,7 +29,7 @@ Numbers the tests assert, with the fake layout of `src/test/layout.ts` (entry he
 2. Nothing else holds albums in the page: no hidden entries, no zero-size entries, no off-screen copies, no serialized list in an attribute.
 3. The list's scrollable height equals the height all results would have. The scrollbar is the browser's own.
 4. Entries are keyed by album id. An element is never reused for another album.
-5. Before layout is known, the first batch is drawn: 24 rows in rows view, 4 rows in tiles (with automatic columns not yet resolved, counted as 7 columns, the largest fixed count). A collection that fits the batch is drawn completely and behaves as before this change.
+5. Before layout is known, the first batch is drawn: 24 rows in rows view, 4 rows in tiles (with automatic columns not yet resolved, counted as 7 columns, the largest fixed count). A collection that fits the batch is drawn completely and behaves as before this change. In a browser the batch is replaced by the measured range in a layout effect, before the first paint, so no painted frame holds more than the limit; where layout is never known (jsdom without the fake layout) the batch is all that is drawn, plus an entry a reveal asked for.
 6. Zero results draw nothing; the page's empty and no-results states are rendered outside the list, as today.
 7. Scan placeholders follow the albums in the same range. They are not links, carry no position and are not counted in the set size.
 8. While the scrolling element is inert (covered by the album panel) the range is not recomputed.
@@ -60,5 +60,6 @@ scrolling element   (existing; labelled region, tabIndex -1, inert while covered
 ## What tests assert
 
 - `lib/virtualRange.test.ts`: for 0, 1, 7, 1,000 and 10,000 entries, columns 1 and 3 to 7, offsets at the start, the middle, the end and beyond the end: the rows, the indexes, the paddings, the count against the formula, the partial last row, the pinned index.
-- `pages/libraryLarge.test.tsx`: the table above, for 1,000 and 10,000 albums, at offset 0, at album 5,000 and at the end; with focus on an entry outside the range (count + 1); rule 2 by counting every element that carries an album id or an album title in the page.
+- `lib/virtualRange.test.ts`, for the limit at every moment of a scroll: with 10,000 entries the offset is stepped from 0 to the end in thirds of a row pitch, for each row of the table, and the count never exceeds the table's number; for every index the reveal offset puts its row fully inside the window and inside the drawn rows.
+- `pages/libraryLarge.test.tsx`: at the same window and the same scroll offset (offset 0, and the offset of album 500, which both collections have) the count for 1,000 and for 10,000 albums is equal; away from both ends it is exactly the table's number, and at the ends it is the smaller number `virtualRange` gives, because the margin is clamped. For 10,000 albums also at album 5,000 and at the end. With focus on an entry outside the range: count + 1. Rule 2 by counting every element that carries an album id or an album title in the page.
 - 0, 1 and 5 albums: all drawn, `scrollHeight` not above the window, the empty states unchanged.

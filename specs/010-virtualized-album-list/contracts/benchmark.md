@@ -12,14 +12,19 @@ The procedure a person or an agent follows is `scripts/bench/README.md`. This co
 | Candidate | The commit being evaluated. |
 | Builds | Both built on the measuring machine with the same commands: `npm ci && npm run build` in `frontend/`, `cargo build --release -p musaic-desktop -p musaic-api` in `rust/`, the same toolchain. The baseline is built in a temporary worktree that is removed afterwards. |
 | Probe | `scripts/bench/probe.js` from the candidate, used unchanged for both versions. It relies only on what both have: `[data-album-id]` links, the search field, the `GET /api/albums` request, the scrolling ancestor of the first entry. |
-| Window | 1280 × 860 for every measured configuration. A second pass at 720 × 480 is optional and labelled. |
+| Window | 1280 × 860 for every measured configuration. In the native window that is the size the shell opens at: a run with `--selftest-report` neither reads nor writes the saved window state, and no option sets another size. A second pass at 720 × 480 is optional, labelled, and possible only where the window can be sized (the browser surface). |
 | Network | `--network offline`. Keys in memory. |
 
 ## Configurations
 
 `version` (baseline, candidate) × `view` (rows, tiles) × `covers` (unprepared: the thumbnail folder removed and a `--port` no earlier launch used, so the webview's cache holds nothing for that address; prepared: thumbnails present and a second launch on the same `--port`) × `surface` (native, browser). Each configuration: at least 5 launches.
 
-The webview keeps its storage outside the config dir, in a folder an installed Musaic shares. The runner never deletes or moves it.
+The webview keeps its storage (the HTTP cache and the page's local storage) outside the config dir, in a folder an installed Musaic shares, keyed by the page's address, which includes the port. The runner never deletes or moves that folder. From this follows:
+
+- Cover addresses are the same for both versions and both views, so "a port no earlier launch used" means no launch of either version, in either view, of this or an earlier session: every unprepared launch gets a port of its own, and the prepared launch is the next launch of the same version and view on that port. The runner logs every port it used.
+- The runner cannot know what an installed Musaic or an earlier session left under a port. The probe therefore reports, before the app's own script runs, whether the page's local storage already holds any of the app's keys. An unprepared launch that finds one is invalid (the port was used before, and a stored choice such as a fixed tile column count would change what is measured): the runner reports it, does not average it, and repeats the launch on another port.
+- For every launch the runner also records `cover_requests_served`: how many distinct cover addresses the shell saw, counted from the `request` lines of the selftest report. It is kept as a sample and shows how much of a prepared launch the webview's cache really answered; it is not a pass criterion.
+- The probe sets the view through the address and nothing else; it writes no preference.
 
 ## Measures
 
@@ -31,7 +36,8 @@ The webview keeps its storage outside the config dir, in a folder an installed M
 | `scroll_reached` | ids | 2 | The id of the last album when the scroll reaches the end and of the first when it returns: proof that the whole collection was navigable. |
 | `search_paint_ms` | ms | 100 | For each of 100 edits of the search field from a fixed list: from the input event to two frames after the list next changes. |
 | `cover_requests` | count | 2 | Cover requests started and finished during the scripted scroll. |
-| `peak_memory_mb` | MiB | 1 | The largest resident memory of the app's process and its webview processes, sampled from outside every 100 ms. |
+| `cover_requests_served` | count | 1 | Distinct cover addresses the shell answered during the launch (see Configurations). Native surface only. |
+| `peak_memory_mb` | MiB | 1 | The largest resident memory of the app's process and its webview processes, sampled from outside every 100 ms. On Linux and Windows the webview's processes are children of the app's process. On macOS they are not (the system starts WebKit's content, networking and GPU processes), so the runner attributes the WebKit processes that appeared with the launch and says in `environment.json` how; no other Musaic may run during a measurement. Where they cannot be attributed the measure is reported as not measured for that platform, never as the shell's process alone. |
 
 Launches whose `scroll_reached` ids are not the expected ones are invalid and are reported, not averaged.
 
@@ -57,12 +63,19 @@ Decided by the owner on 2026-12-22 (plan, DECISION-1, option A).
 
 The probe posts each sample to `POST /__musaic/selftest/bench-sample` (same origin, launch cookie). The body is one JSON object. The shell appends it to the selftest report as an event named `bench-sample`.
 
+Checked in this order, the first that applies answers (the same order as the sibling routes in `musaic-desktop/src/gate.rs`):
+
 | Condition | Answer |
 | --- | --- |
-| The app was not started with `--selftest-report` | 404, as for every selftest control, whatever the body. |
-| Body larger than 1 MiB | 413, as for the shell's other bodies; nothing written. |
-| Body not a JSON object | 400; nothing written. |
+| No launch cookie, or a Host that is not the app's own | 403, in every kind of run. |
+| Not `POST`, or an Origin that is absent or not the app's own | 403, in every kind of run. |
+| The app was not started with `--selftest-report` | 404, as for every selftest control, whatever the body; the body is not read. |
+| Body larger than 1 MiB | 413, as `menu-state` and the dialog routes answer for theirs; nothing written. |
+| Body not a JSON object | 400, as `menu-state` answers a malformed body; nothing written. |
+| The report file cannot be written | 500; never 200. |
 | Accepted | 200; one line appended to the report file. |
+
+Every answer carries the app's CSP header.
 
 `--selftest-report` requires `--dev-memory-secrets`, which is refused unless the config dir is under the temp dir or a directory named `work`. The control reads nothing, starts nothing and touches no library file.
 

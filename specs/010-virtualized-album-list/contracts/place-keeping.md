@@ -2,6 +2,8 @@
 
 Builds on spec 009's `contracts/library-view-state.md`. That contract says what is kept (address, scroll per view, focus); this one says how the place survives when the list's layout or content changes, now that a scroll offset alone no longer names an album.
 
+Where spec 009's rules 3 and 6 say "the scroll position does not change", they mean what the collector sees. With a windowed list that is the place marker's position in the window: when albums arrive above the marker, the scroll offset in pixels grows so that the marker does not move. When nothing above the marker changes, the offset in pixels is equal too, which is what spec 009's tests assert.
+
 ## The place marker
 
 One album per view and where its row sits in the window:
@@ -34,6 +36,7 @@ One album per view and where its row sits in the window:
 - Value: `{"v":1,"id":"<album id>","offset":<px>,"top":<px>}`. A bare number (written by the code before this change) is read as `top`.
 - Restore: by `id` and `offset` when the album is in the results; else by `top`; clamped either way. Once per mount of the view, when the results and the geometry are known.
 - Not written while the list is empty, covered, or before the first restore.
+- While the geometry is not known (`known` false, as in jsdom without the fake layout): `id` and `offset` are left out and only `top` is written; `top` is restored as it is, not clamped; no marker is re-applied; and a reveal draws and focuses the entry without setting a scroll offset. This is what keeps spec 009's tests valid without a change to them.
 
 ## What tests assert (`pages/libraryPlace.test.tsx`, rows and tiles)
 

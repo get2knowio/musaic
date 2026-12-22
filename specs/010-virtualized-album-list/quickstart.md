@@ -47,6 +47,8 @@ Choose `work/bench/library` as the music folder (a copy, if anything else uses i
 | Look at the list after the scan | The first albums are there at once; the scrollbar thumb is small; the count says 10,000. |
 | Tab into the list, press End | Focus, visibly, on the last album (`Artist 400 - Album 10000`). Home returns to the first. |
 | Hold Tab for a while from the first album | Focus moves album by album without stopping at any edge and never disappears. Shift+Tab goes back the same way. |
+| Three times, with focus on an album far down: press `/`; press End and then Tab; press Home and then Shift+Tab | Each leaves the list: the search field, the control after the list, the control before it. Focus is never stuck in the list. On a Mac, do this with the system's keyboard navigation off and on (Option+Tab reaches links when it is off). |
+| Press `?` | The Keyboard Shortcuts dialog lists Tab / Shift+Tab, Home / End, Page Up / Page Down and how to leave the list. |
 | Page Down several times, Enter | The album opens; focus is on the panel's heading. |
 | Escape | Focus is back on that album's entry, in view. |
 | F6 twice with the panel open | Focus goes to the album's entry and back to the panel. |
@@ -86,4 +88,4 @@ scripts/validate_on_mac.sh --list        # shows the spec-010 checks
 scripts/validate_on_mac.sh
 ```
 
-The checks of `scripts/mac-checks/30-spec-010-virtualized-list.sh` cover the measurement in WKWebView, VoiceOver's position announcements, keyboard travel past the drawn range, focus return, place keeping while the panel docks, and enlarged text at both window sizes.
+The checks of `scripts/mac-checks/30-spec-010-virtualized-list.sh` cover the measurement in WKWebView, VoiceOver's position announcements, keyboard travel past the drawn range, leaving the list with the system's keyboard navigation off and on, focus return, place keeping while the panel docks, and enlarged text at both window sizes.

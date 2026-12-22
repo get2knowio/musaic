@@ -13,16 +13,33 @@
 | Enter | Open the album (the link's own activation); focus moves to the panel's heading, as today. |
 | Any other key | Not handled. No arrow keys. |
 
-Option+Tab counts as Tab, because WebKit on macOS reaches links that way unless keyboard navigation is on. Ctrl or Meta with any of these keys is not handled.
+Option+Tab counts as Tab, and Shift+Option+Tab as Shift+Tab, because WebKit on macOS reaches links that way unless keyboard navigation is on. Ctrl or Meta with Tab, and any modifier with Home, End, Page Up or Page Down, is not handled.
 
 With focus on the list region itself (not on a link), no key is handled: the browser's scrolling keys work as today.
+
+The handler prevents the default only for the keys of this table, and for Tab and Shift+Tab only when there is a neighbour. Every other key reaches the page as before, in particular `/` (the search shortcut), `?`, `,`, F6 and Escape.
+
+## One behaviour on every platform, and the way out
+
+Tab on a focused album link moves to the next album on macOS, Windows and Linux alike, whatever the system's keyboard navigation setting. What differs by platform is only how focus gets onto a link in the first place, which this feature does not change: on macOS, WebKit skips links on plain Tab unless keyboard navigation is on, and reaches them with Option+Tab. Focus also arrives on a link without any Tab: by Home, End, Page Up and Page Down, by closing the panel, by Back and by F6. A collector on a Mac with keyboard navigation off can therefore stand on an album link where WebKit's own plain Tab would have skipped every link. The list must not hold them there.
+
+From any album link, at any depth of the results, there is always a way out:
+
+| Keys | Focus goes to | Key presses |
+| --- | --- | --- |
+| `/` | The search field (the existing shortcut; the list's handler leaves the key alone). | 1 |
+| End, then Tab (or Option+Tab) | The control after the list: the browser's default from the last album. | 2 |
+| Home, then Shift+Tab (or Shift+Option+Tab) | The control before the list: the browser's default from the first album. | 2 |
+| F6, with a docked panel | The panel's heading. | 1 |
+
+Tab on the last album and Shift+Tab on the first are never prevented, so the browser's own rule decides where focus lands (on macOS with keyboard navigation off: the next control that is not a link). The four rows above, and the keys of the first table, are listed in the Keyboard Shortcuts dialog under "Library" and in `docs/desktop.md`.
 
 ## Focus that comes into the list
 
 | From | Lands on |
 | --- | --- |
-| Tab from the controls before the list | The first album link in page order: the first drawn entry, which the browser brings into view. |
-| Shift+Tab from the controls after the list (the panel) | The last album link in page order. |
+| Tab from the controls before the list | The first album link in page order: the first drawn entry, which the browser brings into view. On macOS with keyboard navigation off, plain Tab skips the links, as it does today, and Option+Tab lands here. |
+| Shift+Tab from the controls after the list (the panel) | The last album link in page order. The same platform rule applies. |
 | F6 from the docked panel | The open album's entry, revealed. If the open album is not in the results: the first entry in view; with no entry, the list region. |
 | Closing the panel (Escape, the close button) | The album's entry, revealed. If it is not in the results: the labelled list region, then `<main>` (spec 009's order). Never `<body>`. |
 | Browser Back that closes the panel while the panel had focus | The same. |
@@ -57,4 +74,10 @@ With focus on the list region itself (not on a link), no key is handled: the bro
 - F6 with the open album's entry not drawn: the entry is drawn and focused. F6 again: the panel's heading.
 - Close with the album filtered out: the active element is the list region.
 - A snapshot without the focused album: the active element is the list region.
+- The way out, from album 5,000 of 10,000 with the panel docked, in rows and in tiles: `/` puts focus on the search field; End then Tab puts focus inside the panel; Home then Shift+Tab puts focus on the last control before the list. The same with Alt held on the Tab. The list's handler did not prevent `/`, `?`, `,`, F6 or Escape.
+- The Keyboard Shortcuts dialog lists, under "Library", Tab / Shift+Tab, Home / End, Page Up / Page Down and how to leave the list.
 - At no step is `document.activeElement` the body.
+
+## What a Mac must show (`scripts/mac-checks/30-spec-010-virtualized-list.sh`)
+
+jsdom has no platform Tab rule, so the tests above prove the handler, not WebKit. On a Mac, with keyboard navigation off and again with it on: Option+Tab (and plain Tab when it is on) enters the list and travels past the drawn range in both directions; with focus on a deep album put there by closing the panel, plain Tab moves to the next album; `/`, End then Tab, Home then Shift+Tab and F6 each leave the list, and focus is visible where it lands.
