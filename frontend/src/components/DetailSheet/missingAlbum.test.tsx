@@ -37,6 +37,8 @@ let fetchMock: ReturnType<typeof vi.fn>;
 
 let scanStatus: string;
 let research: unknown[];
+/** The album as the server has it now. */
+let stored: Album;
 
 beforeEach(() => {
   resetApplyRegistryForTests();
@@ -44,10 +46,12 @@ beforeEach(() => {
   resetScanSession();
   scanStatus = "idle";
   research = [];
+  stored = MISSING;
   fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     if (url === "/api/albums/gone" && init?.method === "DELETE") {
       return json({ ok: true, deleted_album_id: "gone" });
     }
+    if (url === "/api/albums/gone") return json(stored);
     if (url === "/api/scan/status") return json({ status: scanStatus, total: 0, scanned: 0, error: null });
     if (url === "/api/scan/start") return json({ status: "running", total: 0, scanned: 0, error: null });
     if (url === "/api/research/work") return json(research);
@@ -72,7 +76,7 @@ function renderPanel(album: Album, jobs: Job[] = [], lastScanned: string | null 
       </MemoryRouter>
     </QueryClientProvider>,
   );
-  return { onClose };
+  return { onClose, qc };
 }
 
 const START = { type: "start", library_dir: "/music", total: 8, cached_count: 8, force: false } as const;
@@ -200,6 +204,33 @@ describe("album panel for a Missing album", () => {
     expect(deleteCalls()).toHaveLength(0);
   });
 
+  it("refuses when the folder is back although the panel does not know yet", async () => {
+    stored = { ...MISSING, missing_since: null };
+    renderPanel(MISSING);
+    const dialog = await openRemoval();
+    confirmRemoval(dialog);
+    await waitFor(() => expect(within(dialog).getByRole("alert")).toHaveTextContent("folder is back"));
+    expect(deleteCalls()).toHaveLength(0);
+  });
+
+  it("closes the confirmation when the album returns, for good", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+    const at = (album: Album) => (
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <AlbumPanel album={album} onClose={vi.fn()} lastScanned={null} />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(at(MISSING));
+    await openRemoval();
+    rerender(at({ ...MISSING, missing_since: null }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    rerender(at(MISSING));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(deleteCalls()).toHaveLength(0);
+  });
+
   it("a refusal by the server is shown in the dialog, which stays open", async () => {
     const answers = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
@@ -261,24 +292,36 @@ describe("Check again", () => {
 
   it("joins a running scan", async () => {
     act(() => noteScanEvent(START));
-    renderPanel(MISSING);
+    const { qc } = renderPanel(MISSING);
     fireEvent.click(checkAgain());
     await act(async () => {});
     expect(starts()).toHaveLength(0);
     act(() => noteScanEvent({ type: "done", count: 8, marked_missing_count: 1, scanned_at: "x" } as never));
+    act(() => void qc.setQueryData(["albums-snapshot"], [MISSING]));
     await waitFor(() => expect(result()).toHaveTextContent("Still not found."));
   });
 
   it("says it is still not found after a saved scan", async () => {
-    renderPanel(MISSING, [], "2026-11-20T09:00:00Z");
+    const { qc } = renderPanel(MISSING, [], "2026-11-20T09:00:00Z");
     fireEvent.click(checkAgain());
     await waitFor(() => expect(starts()).toHaveLength(1));
     act(() => noteScanEvent({ type: "done", count: 7, marked_missing_count: 1, scanned_at: "x" } as never));
+    act(() => void qc.setQueryData(["albums-snapshot"], [MISSING]));
     await waitFor(() =>
       expect(result()).toHaveTextContent(
         `Still not found. Last checked ${new Date("2026-11-20T09:00:00Z").toLocaleString()}.`,
       ),
     );
+  });
+
+  it("does not call the album missing before the list was read again, nor when the scan found it", async () => {
+    const { qc } = renderPanel(MISSING);
+    fireEvent.click(checkAgain());
+    await waitFor(() => expect(starts()).toHaveLength(1));
+    act(() => noteScanEvent({ type: "done", count: 8, marked_missing_count: 0, scanned_at: "x" } as never));
+    expect(result()).toBeEmptyDOMElement();
+    act(() => void qc.setQueryData(["albums-snapshot"], [{ ...MISSING, missing_since: null }]));
+    expect(result()).toBeEmptyDOMElement();
   });
 
   it.each(["cancelled", "aborted", "error"] as const)(

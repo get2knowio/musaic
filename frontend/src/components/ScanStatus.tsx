@@ -1,14 +1,15 @@
 /**
- * The library scan's status above the list: one polite region, always
- * present so a change of status is announced once; its progress numbers are
- * not. It never moves focus or navigates by itself (lib/scanStatus.ts).
+ * The library scan's status above the list. What is shown follows the
+ * numbers (folders read, findings, albums); what is announced does not: a
+ * separate polite region says each status of a scan once. It never moves
+ * focus or navigates by itself (lib/scanStatus.ts).
  */
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, Loader2, RotateCcw, TriangleAlert, X } from "lucide-react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 
-import { useFindings } from "@/hooks/useChecks";
+import { useChecks, useFindings } from "@/hooks/useChecks";
 import { useCheckSweepStatus } from "@/hooks/useCheckSweepStatus";
 import { useReview } from "@/hooks/useReview";
 import { checkScanStatus } from "@/hooks/useScanFollower";
@@ -41,9 +42,12 @@ export function useScanStatus(input: {
   const sweep = useCheckSweepStatus();
   const review = useReview();
   const findings = useFindings();
+  const { data: checks = [] } = useChecks();
   // "Nothing to review" needs findings read after the checks that followed
-  // this scan reported; the ones cached from before it prove nothing.
+  // this scan reported; the ones cached from before it prove nothing, and
+  // neither does a check whose last run failed.
   const checked =
+    !checks.some((c) => c.last_run?.status === "failed") &&
     record.endedAt !== null &&
     record.checksReportedAt !== null &&
     record.checksReportedAt >= record.endedAt &&
@@ -76,6 +80,37 @@ const BUTTON =
 const QUIET =
   "h-8 px-3 border border-line rounded text-sm text-fg-2 hover:bg-bg-3 transition whitespace-nowrap inline-flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent";
 
+/**
+ * What the live region holds: each status of a scan once. The shown text
+ * changes with every finding fixed or album removed, and a later check sweep
+ * brings "checking" back; none of that is news about the scan.
+ */
+function useAnnouncement({ kind, headline, detail }: ShownScan): { headline: string; detail: string } {
+  const [text, setText] = useState({ headline: "", detail: "" });
+  const said = useRef<Set<string> | null>(null);
+  const last = useRef(kind);
+  useEffect(() => {
+    // A status already there when the page is opened is read, not announced.
+    const opening = said.current === null;
+    if (said.current === null || (kind === "scanning" && last.current !== "scanning")) said.current = new Set();
+    last.current = kind;
+    const seen = said.current;
+    const once = (key: string, words: string | null) => {
+      if (!words || seen.has(key)) return null;
+      seen.add(key);
+      return opening ? null : words;
+    };
+    // Checking and complete share their headline; only the detail is new.
+    const saved = kind === "checking" || kind === "complete";
+    const newHeadline = once(saved ? "saved" : kind === "scanning" ? headline : kind, headline);
+    const newDetail = once(`${kind} detail`, detail);
+    if (kind === "none") setText({ headline: "", detail: "" });
+    else if (newHeadline !== null) setText({ headline: newHeadline, detail: newDetail ?? "" });
+    else if (newDetail !== null) setText((t) => ({ ...t, detail: newDetail }));
+  }, [kind, headline, detail]);
+  return text;
+}
+
 export default function ScanStatus({
   shown,
   onRefused,
@@ -87,6 +122,7 @@ export default function ScanStatus({
   const { kind, action } = shown;
   // The empty folder is the page's own empty state; here it is only said.
   const hidden = kind === "none" || kind === "verified-empty";
+  const announcement = useAnnouncement(shown);
 
   const scanAgain = async () => {
     const r = await startScan("scan-again");
@@ -115,28 +151,28 @@ export default function ScanStatus({
     );
 
   return (
-    <div
-      role="status"
-      aria-label="Scan status"
-      data-scan-status={kind}
-      className={
-        hidden
-          ? "sr-only"
-          : // Capped so enlarged text in a small window leaves the list in view.
+    <>
+      {/* Not atomic: a new detail is said without repeating the headline. */}
+      <div role="status" aria-label="Scan announcements" aria-atomic="false" className="sr-only">
+        <span>{announcement.headline}</span> <span>{announcement.detail}</span>
+      </div>
+      {!hidden && (
+        <div
+          role="group"
+          aria-label="Scan status"
+          data-scan-status={kind}
+          className={
+            // Capped so enlarged text in a small window leaves the list in view.
             "flex flex-wrap items-start gap-x-3 gap-y-2 px-4 py-2.5 border-b border-line bg-panel-2 shrink-0 max-h-[40vh] [@media(max-height:300px)]:max-h-[20vh] overflow-y-auto"
-      }
-    >
-      {kind === "verified-empty" ? (
-        shown.headline
-      ) : hidden ? null : (
-        <>
+          }
+        >
           {icon}
           <p className="flex-1 min-w-[min(12rem,100%)] text-sm text-fg-2 leading-relaxed">
             <span className="font-medium text-fg">{shown.headline}</span>
             {shown.progress && (
               <>
                 {" "}
-                <span aria-live="off">{shown.progress}</span>
+                <span>{shown.progress}</span>
               </>
             )}
             {shown.detail && <> {shown.detail}</>}
@@ -176,8 +212,8 @@ export default function ScanStatus({
               </button>
             )}
           </div>
-        </>
+        </div>
       )}
-    </div>
+    </>
   );
 }

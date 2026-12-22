@@ -109,6 +109,15 @@ export function useRememberedLibraryUrl(): string {
 }
 
 /**
+ * Whether `url` is the Library address last left (or a reload of it), as
+ * opposed to a new place in it. Only meaningful before `useTrackLibraryUrl`
+ * notes the visit, so while the Library page first renders.
+ */
+export function isRememberedLibraryUrl(url: string): boolean {
+  return url === readSaved();
+}
+
+/**
  * The address (pathname and query string) of the page an album route's
  * history entry was opened from, when that was not the library; null
  * otherwise. The query string names the view to return to ("Back to Track

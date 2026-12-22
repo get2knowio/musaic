@@ -184,9 +184,13 @@ export function noteScanNotRunning(): void {
   emit();
 }
 
-/** The folder changed: an ended scan of the old one says nothing now. */
-export function forgetEndedScan(): void {
-  if (isScanActive(scan.phase) || scan.phase === "idle") return;
+/**
+ * The folder changed: a scan of the old one says nothing now. Also one the
+ * record still has running: the server refuses the change while a scan runs,
+ * so that one has ended and its last events are only still on their way.
+ */
+export function forgetScan(): void {
+  if (scan.phase === "idle") return;
   followWanted = false;
   scan = IDLE_SCAN;
   emit();

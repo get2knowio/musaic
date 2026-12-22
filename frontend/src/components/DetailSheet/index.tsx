@@ -32,9 +32,11 @@ import {
 } from "@/hooks/useJobs";
 import { DELEGATED_WORK_QUERY_KEY, useDelegatedWork } from "@/hooks/useDelegatedWork";
 import { useAlbumLookup, useStoredResolution } from "@/hooks/useAlbumResolution";
+import { useAlbumsSnapshot } from "@/hooks/useAlbumsSnapshot";
 import { useApplyStream } from "@/hooks/useApplyStream";
 import { useResizableWidth } from "@/hooks/useResizableWidth";
 import {
+  getAlbum,
   getScanStatus,
   listDelegatedWork,
   removeAlbumFromLibrary,
@@ -260,8 +262,10 @@ function SheetBody({
   const [pendingType, setPendingType] = useState<JobType | null>(null);
   // "Remove from library" confirmation (Missing albums only).
   const [confirmRemove, setConfirmRemove] = useState(false);
-  // The user asked for the MusicBrainz cover on an album that has one.
+  // The user asked for the MusicBrainz cover.
   const [coverRequested, setCoverRequested] = useState(false);
+  // The user asked for a lookup since this album was opened.
+  const [lookedUp, setLookedUp] = useState(false);
   // The user discarded the resolver's corrections; they come back when the
   // album is opened again.
   const [resolverDismissed, setResolverDismissed] = useState(false);
@@ -274,6 +278,7 @@ function SheetBody({
     setPendingType(null);
     setConfirmRemove(false);
     setCoverRequested(false);
+    setLookedUp(false);
     setResolverDismissed(false);
     setJobDismissed(null);
   }, [album.id]);
@@ -302,6 +307,7 @@ function SheetBody({
     resolution,
     tracks: tracks.data?.tracks ?? (tracks.isError ? [] : undefined),
     coverRequested,
+    lookedUp,
     resolverDismissed,
     suppressed: isMissing || isApplying,
   });
@@ -401,7 +407,7 @@ function SheetBody({
   // "Use MusicBrainz cover" adds the cover row to the corrections, where it
   // is previewed and applied with the rest. Offered while nothing else is
   // under review from a job, when the resolver has a cover and it is not
-  // already proposed (an album with no cover gets the row on its own).
+  // already proposed (a lookup of an album with no cover proposes it).
   const coverAlreadyProposed = corrections.rows.some((r) => r.kind === "cover");
   const offerMusicBrainzCover =
     !isMissing && !isApplying && !hasUnresolvedRequest && resolverOffersCover(resolution) && !coverAlreadyProposed;
@@ -458,12 +464,20 @@ function SheetBody({
     if (!confirmRemove) setRefusal(null);
   }, [confirmRemove]);
 
+  // The folder came back while the dialog was open: there is no removal to
+  // confirm any more, now or if the album goes missing again.
+  if (confirmRemove && !isMissing && !removing) setConfirmRemove(false);
+
   const reasonNotToRemove = async (): Promise<string | null> => {
     // Read, not remembered: an assistant may have started a scan.
     const scan = await getScanStatus();
     noteScanStatus(scan);
     if (scan.status === "running" || scan.status === "cancelling" || isScanActive(getScanActivity().phase)) {
       return "A scan is running. Wait for it to finish, then remove the album.";
+    }
+    // The panel may still show the album as it was before a scan found it.
+    if (!(await getAlbum(album.id)).missing_since) {
+      return "This album's folder is back, so the album was not removed.";
     }
     const items = await qc.fetchQuery({
       queryKey: DELEGATED_WORK_QUERY_KEY,
@@ -565,6 +579,7 @@ function SheetBody({
         {isMissing && displayAlbum.missing_since && (
           <MissingNotice
             key={album.id}
+            albumId={album.id}
             since={displayAlbum.missing_since}
             path={displayAlbum.path}
             lastScanned={lastScanned}
@@ -670,7 +685,14 @@ function SheetBody({
         {/* The explicit lookup, its answer, and the proposed corrections. */}
         <div ref={lookupRef}>
           {!isMissing && (
-            <LookupSection key={album.id} lookup={lookup} onLookup={() => setResolverDismissed(false)} />
+            <LookupSection
+              key={album.id}
+              lookup={lookup}
+              onLookup={() => {
+                setLookedUp(true);
+                setResolverDismissed(false);
+              }}
+            />
           )}
         </div>
 
@@ -873,10 +895,12 @@ function jobNotes(job: Job): string | null {
 }
 
 function MissingNotice({
+  albumId,
   since,
   path,
   lastScanned,
 }: {
+  albumId: string;
   since: string;
   path: string;
   lastScanned: string | null;
@@ -887,6 +911,13 @@ function MissingNotice({
   // When Check again was asked for, and why it was refused if it was.
   const [asked, setAsked] = useState<{ at: number; refused: string | null } | null>(null);
   const running = isScanActive(record.phase);
+  // A saved scan's answer for this album is in the list read after it ended;
+  // until then the album still reads as missing, found or not.
+  const snapshot = useAlbumsSnapshot();
+  const stillMissing =
+    record.endedAt !== null &&
+    snapshot.dataUpdatedAt >= record.endedAt &&
+    !!snapshot.data?.find((a) => a.id === albumId)?.missing_since;
 
   const check = async () => {
     const at = Date.now();
@@ -905,7 +936,9 @@ function MissingNotice({
   } else if (asked && !running && record.endedAt !== null && record.endedAt >= asked.at) {
     outcome =
       record.phase === "done"
-        ? `Still not found. Last checked ${lastChecked}.`
+        ? stillMissing
+          ? `Still not found. Last checked ${lastChecked}.`
+          : ""
         : `The check did not finish: ${(record.message ?? "the scan stopped").replace(/\.$/, "")}. Nothing was changed.`;
   }
 

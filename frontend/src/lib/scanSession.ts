@@ -4,6 +4,7 @@
  * Watching a scan is `GET /api/scan/follow` (lib/scanActivity.ts).
  */
 import { getScanStatus, rescanLibrary, startScan as postStartScan } from "@/lib/api";
+import { clearRestoreScan, restoreAwaitsScan } from "@/lib/restoreReload";
 import {
   getScanActivity,
   isScanActive,
@@ -38,6 +39,7 @@ function begin(reason: StartReason, send: () => Promise<ScanStatusResponse | nul
     try {
       const state = await send();
       lastStart = { reason, at: Date.now() };
+      clearRestoreScan();
       noteScanStarting();
       if (state) noteScanStatus(state);
       requestScanFollow();
@@ -66,19 +68,22 @@ export function rescanAll(): Promise<StartResult> {
 
 export type StartupDecision = "start" | "join" | "none";
 
+/** `restored`: the database was restored after the scan the status tells of. */
 export function decideStartupScan(
   config: Pick<AppConfig, "exists">,
   status: ScanStatusResponse,
+  restored = false,
 ): StartupDecision {
   if (!config.exists) return "none";
-  if (status.status === "idle") return "start";
   if (status.status === "running" || status.status === "cancelling") return "join";
+  if (status.status === "idle" || restored) return "start";
   return "none";
 }
 
 /**
  * The app opening, decided once per page load: scan a folder the server has
- * not scanned yet, join a scan that runs. A refusal is returned, not retried.
+ * not scanned yet (or not since a database restore), join a scan that runs.
+ * A refusal is returned, not retried.
  */
 export async function runStartupScan(config: AppConfig): Promise<StartResult | null> {
   if (startupDecided) return null;
@@ -90,8 +95,9 @@ export async function runStartupScan(config: AppConfig): Promise<StartResult | n
   } catch {
     return null; // unknown: nothing is started on a guess
   }
-  const decision = decideStartupScan(config, status);
+  const decision = decideStartupScan(config, status, restoreAwaitsScan());
   if (decision === "join") {
+    clearRestoreScan(); // no restore can happen while a scan runs
     noteScanStatus(status);
     requestScanFollow();
   }
@@ -100,7 +106,7 @@ export async function runStartupScan(config: AppConfig): Promise<StartResult | n
 
 /**
  * "Check again" found an unreachable folder back: scan it if the server has
- * run no scan since it started.
+ * run no scan since it started, or none since a database restore.
  */
 export async function scanReturnedFolder(config: AppConfig): Promise<StartResult | null> {
   if (!config.exists) return null;
@@ -110,7 +116,7 @@ export async function scanReturnedFolder(config: AppConfig): Promise<StartResult
   } catch {
     return null;
   }
-  return decideStartupScan(config, status) === "start" ? startScan("check-again") : null;
+  return decideStartupScan(config, status, restoreAwaitsScan()) === "start" ? startScan("check-again") : null;
 }
 
 /** Test hook. */

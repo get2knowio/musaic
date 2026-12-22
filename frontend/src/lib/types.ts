@@ -172,6 +172,8 @@ export interface TrackResolution {
 export interface AlbumResolution {
   /** A catalog request failed during the lookup that answered this. */
   incomplete?: boolean;
+  /** Matching by audio was tried and did not finish. */
+  audio_incomplete?: boolean;
   album_id: string;
   anchor: FieldFact | null;
   /** "cache" | "dir-search" | "fingerprint-vote" | "ai" | "user" | "none" */

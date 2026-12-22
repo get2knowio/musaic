@@ -247,6 +247,10 @@ const DELTAS: &[(&str, &str)] = &[
         "deliberate change: a resolution whose MusicBrainz request failed says \"incomplete\": true, so the UI never reports an unreachable catalog as no match",
     ),
     (
+        "resolution_audio_incomplete",
+        "deliberate change: a resolution whose matching by audio was tried (the capture sets a dummy AcoustID key) and did not finish says \"audio_incomplete\": true, so the UI never reports it as no match by audio",
+    ),
+    (
         "v17",
         "this build's schema (v17, plus later additive steps)",
     ),
@@ -522,6 +526,8 @@ fn apply_deltas(
         use_delta(used, "resolution");
         want["json"]["incomplete"] = json!(true);
         use_delta(used, "resolution_incomplete");
+        want["json"]["audio_incomplete"] = json!(true);
+        use_delta(used, "resolution_audio_incomplete");
     }
     if name.contains("get-api-db-info") {
         assert_eq!(want["json"]["current_schema"], 16);

@@ -24,7 +24,7 @@ Unchanged: `GET /api/scan/status`, `GET /api/scan/follow`, `GET /api/scan/stream
 1. **Only `lib/scanSession.ts` starts a scan.** It sends `POST /api/scan/start` (incremental) or `POST /api/scan/rescan` (forced, from the rescan command). No other module calls either.
 2. **A start has a reason**: `folder-chosen`, `startup`, `scan-again`, `check-again`, `rescan`. Nothing else starts a scan: not mounting a page, not opening an album, not a reconnect, not a status "Check again" on lost contact.
 3. **One at a time**: while the scan record is active or a start request is unanswered, a further call sends nothing and resolves as joined.
-4. **Startup** is decided once per page load from `GET /api/config` and `GET /api/scan/status`: start when the folder exists and the status is `idle`; join when `running` or `cancelling`; nothing otherwise.
+4. **Startup** is decided once per page load from `GET /api/config` and `GET /api/scan/status`: start when the folder exists and the status is `idle`; join when `running` or `cancelling`; nothing otherwise, except once on the reload after a database restore, whose rows no scan has compared with the disk yet.
 5. **Watching** uses `GET /api/scan/follow` only. The UI never opens `GET /api/scan/stream`.
 6. **After a lost connection**: `GET /api/scan/status`, then `follow` (to rejoin, or to replay the ended scan). Never a start.
 7. **A refused start** shows the server's reason and is not retried by the UI.

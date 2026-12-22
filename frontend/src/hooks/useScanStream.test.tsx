@@ -131,6 +131,23 @@ describe("useScanStream and starting a scan", () => {
     expect(openedStreams()).toHaveLength(0);
   });
 
+  it("a stream that keeps breaking after its replay is not reopened forever", async () => {
+    const hook = inApp();
+    await act(async () => void (await startScan("startup")));
+    await reading();
+    await tick();
+    server.status = { status: "running", total: 3, scanned: 1, error: null };
+    for (let i = 0; i < 5; i++) {
+      if (!liveFollow()) break;
+      emit("start", { library_dir: "/music", total: 3, cached_count: 1, force: false });
+      emit("error");
+      await tick();
+    }
+    expect(liveFollow()).toBeUndefined();
+    expect(hook.result.current.scan.status).toBe("lost");
+    expect(scanPosts(server)).toHaveLength(1);
+  });
+
   it("lost just as the scan ended: the replay shows its outcome, counts and skipped items", async () => {
     const hook = inApp();
     await act(async () => void (await startScan("startup")));
@@ -331,6 +348,30 @@ describe("useScanStream: scans that end without saving", () => {
     expect(scan.message).toContain("Nothing was saved");
     // Said once, by the status region, not by a toast as well.
     expect(toast).not.toHaveBeenCalled();
+  });
+
+  it("failed: reloads from the cache, and goes on following the bus, also after a remount", async () => {
+    const { qc, hook } = setup();
+    await reading();
+    await tick();
+    emit("start", { library_dir: "/music", total: 3, cached_count: 1, force: false });
+    emit("album", makeAlbum({ id: "unsaved" }));
+    expect(hook.result.current.albums.map((a) => a.id)).toContain("unsaved");
+    emit("error", { detail: "disk I/O error" });
+    await waitFor(() => expect(hook.result.current.albums.map((a) => a.id)).toEqual(["a"]));
+    expect(hook.result.current.scan.status).toBe("error");
+
+    const changed = async (list: { current: { albums: { id: string }[] } }, id: string) => {
+      server.albums = [makeAlbum({ id })];
+      await tick();
+      await act(() => qc.invalidateQueries({ queryKey: ["albums-snapshot"] }));
+      await waitFor(() => expect(list.current.albums.map((a) => a.id)).toEqual([id]));
+    };
+    await changed(hook.result, "b");
+    hook.unmount();
+    const again = mount(qc);
+    await waitFor(() => expect(again.result.current.loaded).toBe(true));
+    await changed(again.result, "c");
   });
 
   it("a cancel that comes too late leaves the scan to finish", async () => {

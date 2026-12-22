@@ -16,6 +16,7 @@ Applies to opening, switching between and closing albums in the Library, by mous
 | Request | Why |
 | --- | --- |
 | `GET /api/albums/{id}/resolution` | searches MusicBrainz, can fingerprint and query AcoustID, stores the anchor |
+| `GET /api/albums/{id}/cover-preview` | fetches the image from the Cover Art Archive; only after the collector asked for the MusicBrainz cover, or for a lookup of an album with no cover |
 | `POST /api/albums/{id}/analyze/stream` | writes tags |
 | `POST /api/scan/start`, `POST /api/scan/rescan`, `GET /api/scan/stream` | starts a scan |
 | `POST /api/ai/jobs`, any `/fix`, `/quick-fix-all` | creates research or writes |
@@ -45,13 +46,13 @@ Decided (owner, 2026-12-22): option A of OPEN-2 in [plan.md](../plan.md).
 | Control | a button in the panel, "Look up this album" |
 | Description (always visible beside it) | "Contacts MusicBrainz to find this album. If you have set up matching by audio, it may also identify tracks by their audio. The match it finds is saved. No file is changed." (from `lib/actionEffects.ts`, action `lookup`) |
 | Request | one `GET /api/albums/{id}/resolution` per activation, for the open album; a second activation while it runs sends nothing |
-| Answer | as today, plus `"incomplete": true` when a request to the catalog failed during the lookup, and only then (the usual body is unchanged). The operation `library.resolution` returns the flag typed; the route only renders it |
+| Answer | as today, plus `"incomplete": true` when a request to the catalog failed during the lookup, and only then (the usual body is unchanged). Likewise `"audio_incomplete": true` when matching by audio was tried and did not finish (AcoustID down or refusing the key, or the album could not be fingerprinted). The operation `library.resolution` returns both flags typed; the route only renders them |
 | While running | the button is busy; the panel stays usable; switching albums does not cancel it and never shows its result on another album |
 | Result: found | the match and any proposed corrections; nothing is applied until Apply. With `incomplete` set and something to propose, it also says that part of the catalog could not be reached |
 | Result: no match | no `incomplete` key and no match: "No match found by name." and the action "Match by audio" |
 | Result: unreachable | `incomplete` set and nothing to propose: "MusicBrainz could not be reached." and Try again; never "no match" |
 | Refused (409) | the server's reason (for example a restore is running) |
-| Shown again | on reopening the album in the same session, while the album record is still what the lookup saw: the same `dir_mtime`, path and presence, and a `mb_release_group_mbid` equal to the one before the lookup or to the one the lookup found. The lookup's own `AlbumMbAnchorSet` and `TrackFingerprinted`, a scan that changes nothing and a reconnect keep it; a tag write, a cover change, a rename or a cleared match withdraw it |
+| Shown again | on reopening the album in the same session, while the album record is still what the lookup saw: the same `dir_mtime`, path and presence, and a `mb_release_group_mbid` equal to the one before the lookup or to the one the lookup found (only the latter once the album has it: rejecting the match withdraws the answer that proposed it). The lookup's own `AlbumMbAnchorSet` and `TrackFingerprinted`, a scan that changes nothing and a reconnect keep it; a tag write, a cover change, a rename or a cleared match withdraw it |
 | Kept | under its own query key (`["album-lookup", id]`), not in the event stream's invalidation map, with `staleTime: Infinity` and `gcTime: Infinity` and a comment saying why: under `["album-resolution", id]` a successful lookup would be invalidated by its own event, and the default `gcTime` would drop it five minutes after the panel closes |
 | Refetched | only by the collector activating the button again; no event causes a request to this route |
 | Not offered | for a Missing album |
@@ -61,7 +62,7 @@ Decided (owner, 2026-12-22): option A of OPEN-2 in [plan.md](../plan.md).
 | AcoustID key | Result |
 | --- | --- |
 | not set | an explanation of what the key is for, that it is free for non-commercial use, and a link "Add a key in Settings" (`/settings#acoustid-key`). No request is made |
-| set | one `GET /api/albums/{id}/resolution?force=true` |
+| set | one `GET /api/albums/{id}/resolution?force=true`. No match: "No match found by name or by audio."; with `audio_incomplete` set: "No match found by name. Matching by audio did not finish. Check your connection and the AcoustID key in Settings.", and "Match by audio" again |
 
 ## Order of the panel body
 

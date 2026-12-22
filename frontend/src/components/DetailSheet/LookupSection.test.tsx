@@ -142,6 +142,23 @@ describe("Look up this album", () => {
     );
   });
 
+  it("does not say no match by audio when matching by audio did not finish", async () => {
+    keySet = true;
+    setup();
+    fireEvent.click(button());
+    await respond(json(answer("a1", null, { audio_incomplete: true })));
+    // Only the name was asked about here.
+    await waitFor(() => expect(outcome()).toHaveTextContent("No match found by name."));
+    await act(async () => {});
+    fireEvent.click(screen.getByRole("button", { name: "Match by audio" }));
+    await respond(json(answer("a1", null, { audio_incomplete: true })));
+    await waitFor(() => expect(outcome()).toHaveTextContent(/Matching by audio did not finish/));
+    expect(outcome()).not.toHaveTextContent("by audio.");
+    // It can be asked for again.
+    fireEvent.click(screen.getByRole("button", { name: "Match by audio" }));
+    await waitFor(() => expect(lookups()).toHaveLength(3));
+  });
+
   it("never calls an unreachable catalog no match, and offers Try again", async () => {
     setup();
     fireEvent.click(button());

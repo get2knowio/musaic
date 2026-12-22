@@ -143,7 +143,8 @@ a link away. Choosing saves the folder and starts the first scan.
 **The startup scan** is decided once per session, from the server and not from the page
 that happens to be open: when the configured folder is there and no scan has run since the
 app started (`GET /api/scan/status` answers `idle`), the UI starts one
-(`POST /api/scan/start`); a running scan is joined; a finished one is left alone. Opening an
+(`POST /api/scan/start`); a running scan is joined; a finished one is left alone, except
+after a database restore, whose reload starts one scan of the restored library. Opening an
 album, moving between pages or losing the event connection starts nothing: the UI watches
 `GET /api/scan/follow`.
 

@@ -1452,7 +1452,6 @@ fn scan_body(
     if shared.cancel_requested() {
         return Ok(cancelled_payload(shared, "albums"));
     }
-    // Pushed by `ScanJob::run` together with the terminal status.
     // The folder went away (a drive disconnected, a share dropped): the walk
     // saw nothing, or only part of it, however few albums that is.
     if std::fs::read_dir(library_dir).is_err() {
@@ -1462,6 +1461,7 @@ fn scan_body(
             library_dir,
         )));
     }
+    // Pushed by `ScanJob::run` together with the terminal status.
     if let Some(abort) =
         musaic_db::albums::scan_sanity_check(present_count, removed.len(), library_dir)
     {

@@ -4,7 +4,7 @@
  * which searches MusicBrainz (and may fingerprint), stores the match, and so
  * runs only when the collector asks for it.
  */
-import { useCallback } from "react";
+import { useCallback, useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { getAlbumResolution, getStoredResolution } from "@/lib/api";
@@ -24,7 +24,8 @@ export function useStoredResolution(albumId: string) {
   });
 }
 
-/** What the album record said when the lookup was asked for. */
+/** What the album record said when the lookup was asked for; `mbid` becomes
+ *  the lookup's own match once the album has it. */
 interface Seen {
   dir_mtime: number;
   path: string;
@@ -94,6 +95,15 @@ export function useAlbumLookup(album: Album) {
     },
     [qc, album],
   );
+
+  // The album has the match this lookup found: from here on, an album without
+  // it is one whose match was rejected, not one still as it was before.
+  const held = query.data;
+  const saved = album.mb_release_group_mbid ?? null;
+  useEffect(() => {
+    if (!held || saved === null || saved !== held.answer.anchor?.value || held.seen.mbid === saved) return;
+    qc.setQueryData<LookupRecord>(ALBUM_LOOKUP_KEY(album.id), { ...held, seen: { ...held.seen, mbid: saved } });
+  }, [qc, album.id, held, saved]);
 
   const record = query.data && stillCurrent(query.data, album) ? query.data : null;
   const isRunning = query.fetchStatus === "fetching";

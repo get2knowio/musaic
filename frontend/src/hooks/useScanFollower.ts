@@ -35,18 +35,27 @@ export async function checkScanStatus(): Promise<void> {
   }
 }
 
-/** Losses in a row, so a stream that breaks at once is not reopened forever. */
+/**
+ * Losses in quick succession, so a stream that keeps breaking is not reopened
+ * forever. Counted by time, not reset by an event: every follow first replays
+ * the scan from its start, so events arrive even on a stream about to break.
+ */
 let losses = 0;
+let lastLossAt = 0;
+const LOSS_WINDOW_MS = 30_000;
 
 /**
  * A scan stream dropped: ask the server what became of the scan. After a
- * second loss in a row nothing more is asked unprompted.
+ * second loss in quick succession nothing more is asked unprompted.
  */
 export function noteContactLost(): void {
-  losses++;
+  const now = Date.now();
+  losses = now - lastLossAt < LOSS_WINDOW_MS ? losses + 1 : 1;
+  lastLossAt = now;
   if (losses <= 2) void checkScanStatus();
 }
 
+/** The scan was read to its end. */
 export function noteContactKept(): void {
   losses = 0;
 }
@@ -68,6 +77,9 @@ export function useScanFollower(): void {
         stop();
         return;
       }
+      // The record was dropped (another folder was chosen): the scan being
+      // read is not the one to show.
+      if (handle && !scanFollowWanted() && !isScanActive(getScanActivity().phase)) stop();
       if (handle || !scanFollowWanted()) return;
       handle = openScanStream(
         "/api/scan/follow",
@@ -75,9 +87,9 @@ export function useScanFollower(): void {
           noteStreamLive("scan");
           const lost = ev.type === "error" && ev.lost;
           if (lost) noteStreamLost("scan");
-          else noteContactKept();
           noteScanEvent(ev);
           if (!isScanActive(getScanActivity().phase)) {
+            if (!lost) noteContactKept();
             clearScanFollow();
             stop();
           }

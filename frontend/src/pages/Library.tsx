@@ -14,7 +14,7 @@ import {
   focusMain,
 } from "@/components/DetailSheet/panelFocus";
 import { panelFillsRow } from "@/components/DetailSheet/layout";
-import { albumOpenedFrom } from "@/hooks/useRememberedLibraryUrl";
+import { albumOpenedFrom, isRememberedLibraryUrl } from "@/hooks/useRememberedLibraryUrl";
 import { useChecks } from "@/hooks/useChecks";
 import { reviewViewName } from "@/lib/reviewLinks";
 import {
@@ -58,12 +58,13 @@ export default function LibraryPage() {
   usePageTitle("Library");
   const config = useLibraryConfig();
   const enabled = config.data?.exists === true;
-  const { albums: scannedAlbums, scan, libraryDir, snapshotSyncs } = useScanStream({
+  const { albums: scannedAlbums, scan, libraryDir, loaded, snapshotSyncs } = useScanStream({
     enabled,
     folder: config.data?.library_dir,
   });
   const scanShown = useScanStatus({
-    albumCount: scan.status === "loading-cache" || scan.status === "idle" ? null : scannedAlbums.length,
+    // Not a count while the list is unread, also when reading it failed.
+    albumCount: loaded ? scannedAlbums.length : null,
     scannedAt: scan.scannedAt,
     folder: config.data?.library_dir ?? "",
   });
@@ -156,6 +157,10 @@ export default function LibraryPage() {
   // with the same filters (a direct album link). Focus goes to the album's
   // tile, or to <main> when leaving the page or the tile is filtered out.
   const openedFrom = albumId ? albumOpenedFrom(location.key) : null;
+  const isDetour = useCallback(
+    () => !!albumId && albumOpenedFrom(location.key) !== null,
+    [albumId, location.key],
+  );
   const { data: checks = [] } = useChecks();
   const returnLabel = openedFrom
     ? `Back to ${originName(openedFrom, (id) => checks.find((c) => c.meta.id === id)?.meta.label ?? id)}`
@@ -208,10 +213,19 @@ export default function LibraryPage() {
   // Keep the open album's tile in view: on deep-link opens, when the grid
   // reflows narrower as the panel appears, and when the grid comes back from
   // under a full-width panel. Not while covered: the grid keeps its scroll.
+  // Nor on the way back to the Library with an album open: the list's own
+  // position is restored then, which may be away from that album.
   const openTileListed = !!openId && filtered.some((a) => a.id === openId);
+  const [returnedTo] = useState(() =>
+    albumId && isRememberedLibraryUrl(location.pathname + location.search) ? albumId : null,
+  );
+  const keepScrollFor = useRef(returnedTo);
   useEffect(() => {
     if (!openId || !openTileListed || panelCoversGrid) return;
     const raf = requestAnimationFrame(() => {
+      const keep = keepScrollFor.current === openId;
+      keepScrollFor.current = null;
+      if (keep) return;
       findAlbumTile(openId, gridRef.current ?? document)?.scrollIntoView?.({ block: "nearest" });
     });
     return () => cancelAnimationFrame(raf);
@@ -319,7 +333,13 @@ export default function LibraryPage() {
       {/* Above the list, outside what an album panel makes inert. */}
       <ScanStatus shown={scanShown} onRefused={() => void config.refetch()} />
       <div ref={rowRef} className="relative flex-1 min-h-0 flex">
-        <ScrollPersistedArea ref={gridRef} inert={panelCoversGrid} storageKey={`mm.library.scroll.${view}`}>
+        <ScrollPersistedArea
+          ref={gridRef}
+          inert={panelCoversGrid}
+          storageKey={`mm.library.scroll.${view}`}
+          complete={loaded && !scan.canCancel}
+          isDetour={isDetour}
+        >
           {scanShown.kind === "verified-empty" ? (
             <EmptyLibrary dir={libraryDir ?? config.data.library_dir} onSaved={onFolderSaved} />
           ) : filtered.length === 0 && (query || filterKey) ? (
@@ -601,15 +621,24 @@ function originName(from: string, checkLabel: (id: string) => string): string {
  * sessionStorage, so leaving the Library and coming back (or a reload) finds
  * the same place. The position is restored once, when the content first has
  * the height for it; until then the clamped offset of a short list is not
- * stored over it.
+ * stored over it. A complete list that no longer has the height (albums gone,
+ * a larger window) goes as far down as it can. An album opened from another
+ * page scrolls the list to itself; that is not where the collector left it.
  */
 function ScrollPersistedArea({
   storageKey,
+  complete,
+  isDetour,
   children,
   ref: outerRef,
   inert = false,
 }: {
   storageKey: string;
+  /** The list is loaded and no scan is adding to it. */
+  complete: boolean;
+  /** Whether the page shows an album opened from elsewhere. Asked at each
+   *  scroll: the visit is noted only after this has rendered. */
+  isDetour: () => boolean;
   children: React.ReactNode;
   ref?: React.Ref<HTMLDivElement>;
   /** Covered by a full-width album panel: out of the tab order and the
@@ -621,7 +650,10 @@ function ScrollPersistedArea({
   const pending = useRef<number | null>(null);
 
   useLayoutEffect(() => {
-    pending.current = parseInt(sessionStorage.getItem(storageKey) ?? "", 10) || null;
+    // 0 is a position too: the element is shared by both views, so the other
+    // view's offset has to be undone.
+    const saved = parseInt(sessionStorage.getItem(storageKey) ?? "", 10);
+    pending.current = Number.isNaN(saved) ? null : saved;
   }, [storageKey]);
 
   // After every render: the content may have just arrived.
@@ -634,6 +666,22 @@ function ScrollPersistedArea({
     }
   });
 
+  // A complete list still too short stays so: go to its end (the browser
+  // clamps). Two frames on, since rows get their final height only once their
+  // width is measured (useElementWidth), after the first.
+  useEffect(() => {
+    if (!complete) return;
+    let raf = requestAnimationFrame(() => {
+      raf = requestAnimationFrame(() => {
+        const el = ref.current;
+        if (!el || pending.current === null || el.scrollHeight <= el.clientHeight) return;
+        el.scrollTop = pending.current;
+        pending.current = null;
+      });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [complete, storageKey]);
+
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -641,11 +689,12 @@ function ScrollPersistedArea({
       // A scroll of a list that can be scrolled is the collector's.
       if (pending.current !== null && el.scrollHeight <= el.clientHeight) return;
       pending.current = null;
+      if (isDetour()) return;
       sessionStorage.setItem(storageKey, String(el.scrollTop));
     };
     el.addEventListener("scroll", onScroll, { passive: true });
     return () => el.removeEventListener("scroll", onScroll);
-  }, [storageKey]);
+  }, [storageKey, isDetour]);
 
   return (
     // tabIndex -1: F6 and a closing panel can land here when no tile does.

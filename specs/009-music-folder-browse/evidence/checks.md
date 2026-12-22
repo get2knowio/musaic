@@ -197,5 +197,9 @@ Announcements: after a scan the complete status changes as check results arrive 
   "child survived": the survivor is an exited WebKit process that the container's first
   process never reaps. With a parent that reaps orphans, both tests pass.
 - No change under `rust/testdata/golden/`, `docs/agent-*` or `skills/`; no TODO added.
-- Not done: `origin/main` is two commits ahead (#405, squashed, whose branch is already
-  merged here, and #406). It was not merged, so these results are for the branch as it is.
+- `origin/main` (#405, squashed, and #406) was merged afterwards, at `133da92`.
+
+After the merge and the review that followed it: `cargo fmt` and workspace clippy clean; the
+tests of `musaic-services`, `musaic-app`, `musaic-api` and `musaic-checks` pass but for nine
+of the 17 above, which need a read-only file; frontend lint 0 errors (38 warnings), both
+typechecks, 935 tests in 77 files, build. The other crates' tests were not run again.

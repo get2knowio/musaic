@@ -174,6 +174,30 @@ describe("useAlbumLookup", () => {
     expect(result.current.answer).toBeNull();
   });
 
+  it.each([
+    ["while the panel is open", false],
+    ["also when the match reached the album after the panel closed", true],
+  ])("rejecting the match the lookup itself found withdraws it (%s)", async (_name, reopened) => {
+    const first = setup();
+    act(() => first.result.current.lookup());
+    await waitFor(() => expect(release).not.toBeNull());
+    await respond(json(answer("mb-1")));
+    await waitFor(() => expect(first.result.current.answer).not.toBeNull());
+    const matched: Album = { ...ALBUM, mb_release_group_mbid: "mb-1" };
+    let hook: Pick<typeof first, "result" | "rerender"> = first;
+    if (reopened) {
+      first.unmount();
+      hook = renderHook((a: Album) => useAlbumLookup(a), { wrapper: first.wrapper, initialProps: matched });
+    } else {
+      first.rerender(matched);
+    }
+    expect(hook.result.current.answer?.anchor?.value).toBe("mb-1");
+    // "Wrong match?": the album is unmatched again, as it was before the lookup.
+    hook.rerender({ ...ALBUM });
+    expect(hook.result.current.answer).toBeNull();
+    expect(lookups()).toHaveLength(1);
+  });
+
   it("a scan that changes nothing and a reconnect keep it, past the panel closing", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {

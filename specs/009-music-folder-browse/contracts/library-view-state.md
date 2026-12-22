@@ -19,7 +19,7 @@ Builds on the address contract of `frontend/src/lib/libraryLinks.ts` as changed 
 2. After closing, focus is on the album's entry in the list. If that entry is not in the list any more (filtered out, removed), focus is on the list region, which is focusable and labelled. Focus is never left on `<body>`.
 3. The scroll position of the list is the same after closing as before opening, also when the panel covered the list (narrow window).
 4. Returning to the Library through the Sidebar restores the remembered address and then the scroll position, once the list has content. The list is drawn from the cached snapshot at once; it is not shown empty first.
-5. An album opened from another page (Review, Settings, a notification) is not remembered as the Library's state. Closing it returns to that page, as today.
+5. An album opened from another page (Review, Settings, a notification) is not remembered as the Library's state, neither its address nor where it scrolls the list. Closing it returns to that page, as today.
 6. A scan, a snapshot refresh or any event that updates the list does not close the open album, move focus or change the scroll position.
 7. "All albums" remains the full reset (clears collection, search and the open album; keeps sort and view).
 

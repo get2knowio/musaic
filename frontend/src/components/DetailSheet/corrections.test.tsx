@@ -151,6 +151,20 @@ const rowLabels = () =>
 const box = (name: string) => within(diff()!).getByRole("checkbox", { name });
 const footerButton = (name: string | RegExp) => within(panel()).queryByRole("button", { name });
 const sentPayload = () => vi.mocked(postSse).mock.calls.at(-1)?.[1];
+const previewRequests = () => fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/cover-preview"));
+
+/** The hero's Cover menu, opened by keyboard. */
+const openCoverMenu = async (name: string) => {
+  const trigger = within(panel()).getByRole("button", { name });
+  fireEvent.keyDown(trigger, { key: "Enter" });
+  return screen.findByRole("menu");
+};
+/** Ask for the MusicBrainz cover of an album that has none. */
+const askForCover = async () => {
+  const menu = await openCoverMenu("Add cover");
+  fireEvent.click(within(menu).getByRole("menuitem", { name: "Use MusicBrainz cover" }));
+  await waitFor(() => expect(box("Apply cover correction")).toBeInTheDocument());
+};
 
 /** Answer the apply stream: one file written, then the rewritten album. */
 function applySucceeds() {
@@ -164,6 +178,7 @@ function applySucceeds() {
 describe("one diff, two feeds", () => {
   it("resolver data: per-field rows with ticks, genre and the cover; Apply / Discard in the footer", async () => {
     renderPanel({ album: NO_COVER });
+    await askForCover();
     expect(diff()).toHaveAccessibleName("MusicBrainz corrections");
     expect(rowLabels()).toEqual([
       "Apply title correction",
@@ -308,6 +323,7 @@ describe("the cover row", () => {
   it("resolver: previews through the album route and applies the cover when ticked", async () => {
     applySucceeds();
     renderPanel({ album: NO_COVER, res: resolution({ canonical_title: fact("So Much In Love"), canonical_genre: null, tracks: [] }) });
+    await askForCover();
     const img = await within(diff()!).findByAltText("proposed cover");
     expect(img.getAttribute("src")).toBe("data:image/jpeg;base64,/9j/");
     expect(fetchMock).toHaveBeenCalledWith("/api/albums/a1/cover-preview", expect.anything());
@@ -337,6 +353,7 @@ describe("the cover row", () => {
   it("404: nothing to preview, and nothing to tick", async () => {
     previewAnswers = [() => json({ detail: "This album has no MusicBrainz cover to preview" }, 404)];
     renderPanel({ album: NO_COVER });
+    await askForCover();
     await within(diff()!).findByText(/No cover to preview/);
     expect(box("Apply cover correction")).toBeDisabled();
     expect(box("Apply cover correction")).not.toBeChecked();
@@ -347,6 +364,7 @@ describe("the cover row", () => {
   it("409: the album is Missing as far as the server knows", async () => {
     previewAnswers = [() => json({ detail: "missing" }, 409)];
     renderPanel({ album: NO_COVER });
+    await askForCover();
     await within(diff()!).findByText(/cannot change/);
     expect(box("Apply cover correction")).toBeDisabled();
   });
@@ -354,6 +372,7 @@ describe("the cover row", () => {
   it("502: unavailable, not applied unseen, and Retry fetches again", async () => {
     previewAnswers = [() => json({ detail: "refused" }, 502), () => jpeg()];
     renderPanel({ album: NO_COVER });
+    await askForCover();
     await within(diff()!).findByText(/Preview unavailable/);
     expect(box("Apply cover correction")).toBeDisabled();
     fireEvent.click(within(diff()!).getByRole("button", { name: "Retry preview" }));
@@ -363,12 +382,6 @@ describe("the cover row", () => {
 });
 
 describe("the hero's Cover control", () => {
-  const openCoverMenu = async (name: string) => {
-    const trigger = within(panel()).getByRole("button", { name });
-    fireEvent.keyDown(trigger, { key: "Enter" });
-    return screen.findByRole("menu");
-  };
-
   it("an album with a cover: 'Change cover'; 'Use MusicBrainz cover' adds the cover row to the diff", async () => {
     renderPanel({ res: resolution({ canonical_title: fact("So Much In Love"), canonical_genre: null, tracks: [] }) });
     expect(diff()).toBeNull();
@@ -385,11 +398,23 @@ describe("the hero's Cover control", () => {
     expect(footerButton("Apply 1 change")).toBeInTheDocument();
   });
 
-  it("an album without a cover: 'Add cover', the MusicBrainz cover is already proposed, upload opens 'Add cover'", async () => {
+  it("an album without a cover: a held match fetches no preview by itself; the menu offers the cover", async () => {
+    renderPanel({ album: NO_COVER });
+    await act(async () => {});
+    expect(rowLabels()).not.toContain("Apply cover correction");
+    expect(previewRequests()).toHaveLength(0);
+    await askForCover();
+    await within(diff()!).findByAltText("proposed cover");
+    expect(previewRequests()).toHaveLength(1);
+    // Proposed now, so not offered again.
+    const menu = await openCoverMenu("Add cover");
+    expect(within(menu).queryByRole("menuitem", { name: "Use MusicBrainz cover" })).toBeNull();
+  });
+
+  it("an album without a cover: 'Add cover', upload opens 'Add cover'", async () => {
     renderPanel({ album: NO_COVER });
     const button = within(panel()).getByRole("button", { name: "Add cover" });
     const menu = await openCoverMenu("Add cover");
-    expect(within(menu).queryByRole("menuitem", { name: "Use MusicBrainz cover" })).toBeNull();
     fireEvent.click(within(menu).getByRole("menuitem", { name: "Upload, paste or URL…" }));
     const dialog = await screen.findByRole("dialog", { name: "Add cover" });
     // Focus goes into the dialog, and back to the Cover button after it.
@@ -421,6 +446,19 @@ describe("corrections after a lookup", () => {
     expect(diff()).toBeNull();
     fireEvent.click(within(panel()).getByRole("button", { name: "Look up this album" }));
     await waitFor(() => expect(diff()).toHaveAccessibleName("MusicBrainz corrections"));
+  });
+
+  it("proposes the cover of an album that has none", async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.endsWith("/resolution/stored")) return json(null);
+      if (url.endsWith("/resolution")) return json(resolution());
+      if (url.endsWith("/cover-preview")) return jpeg();
+      return json({ detail: "not found" }, 404);
+    });
+    renderPanel({ album: NO_COVER, res: null });
+    fireEvent.click(within(panel()).getByRole("button", { name: "Look up this album" }));
+    await waitFor(() => expect(box("Apply cover correction")).toBeChecked());
+    expect(previewRequests()).toHaveLength(1);
   });
 });
 

@@ -1,6 +1,7 @@
 //! `GET /api/albums/{id}/resolution` says when the catalog was not reached:
-//! `"incomplete": true`, and only then (spec 009). The transport is an
-//! in-process stub; nothing touches the network.
+//! `"incomplete": true`, and only then (spec 009); and when matching by audio
+//! did not finish: `"audio_incomplete": true`. The transport is an in-process
+//! stub; nothing touches the network.
 
 mod common;
 
@@ -22,9 +23,18 @@ enum Catalog {
     HasTheAlbum,
 }
 
+#[derive(Clone, Copy, Default)]
+enum Audio {
+    #[default]
+    FindsNothing,
+    Down,
+    RefusesTheKey,
+}
+
 #[derive(Default)]
 struct Stub {
     catalog: Mutex<Catalog>,
+    audio: Mutex<Audio>,
     /// The album's duration and track count, so the found release agrees.
     millis: AtomicU64,
     tracks: AtomicU64,
@@ -32,6 +42,21 @@ struct Stub {
 
 impl Transport for Stub {
     fn send(&self, request: &Request) -> Result<Response, TransportError> {
+        if request.host().ends_with("acoustid.org") {
+            let (status, body) = match *self.audio.lock().unwrap() {
+                Audio::FindsNothing => (200, json!({"status": "ok", "results": []})),
+                Audio::Down => (503, Value::Null),
+                Audio::RefusesTheKey => (
+                    200,
+                    json!({"status": "error", "error": {"code": 4, "message": "invalid API key"}}),
+                ),
+            };
+            return Ok(Response {
+                status,
+                headers: vec![("content-type".into(), "application/json".into())],
+                body: serde_json::to_vec(&body).unwrap(),
+            });
+        }
         let catalog = *self.catalog.lock().unwrap();
         let tracks = self.tracks.load(Ordering::SeqCst);
         let each = self.millis.load(Ordering::SeqCst) / tracks.max(1);
@@ -142,4 +167,69 @@ async fn the_lookup_says_when_the_catalog_was_not_reached() {
         .await
         .json();
     assert_eq!(after["mb_release_group_mbid"], RG, "the match is stored");
+}
+
+struct Fixed;
+
+impl musaic_services::fingerprint::Fingerprinter for Fixed {
+    fn fingerprint(&self, _path: &std::path::Path) -> Result<(String, u64), String> {
+        Ok(("AQAAstub".into(), 180))
+    }
+    fn implementation(&self) -> &str {
+        musaic_db::FINGERPRINT_IMPL_RUST
+    }
+}
+
+/// AcoustID down, or refusing the key, says nothing about the album: the
+/// answer must not read as "no match by audio". It says so apart from
+/// `incomplete`, since MusicBrainz did answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_lookup_says_when_matching_by_audio_did_not_finish() {
+    let sb = Sandbox::new();
+    let stub = Arc::new(Stub::default());
+    *stub.catalog.lock().unwrap() = Catalog::FindsNothing;
+    let secrets = Arc::new(musaic_secrets::MemoryStore::new());
+    musaic_secrets::set_secret(secrets.as_ref(), "acoustid_api_key", "stub-key").unwrap();
+    let st = AppState::builder(&sb.cfg)
+        .secrets(secrets)
+        .network(Network::Live(stub.clone()))
+        .fingerprinting(musaic_api::Fingerprinting::Local(Arc::new(Fixed)))
+        .subscribers(false)
+        .auto_snapshot(false)
+        .check_sweep(false)
+        .build()
+        .unwrap();
+    let app = router(st);
+    let r = call(
+        &app,
+        "POST",
+        "/api/config",
+        Some(&json!({"library_dir": Sandbox::s(&sb.lib)})),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    assert_eq!(
+        call(&app, "GET", "/api/scan/stream", None).await.status,
+        200
+    );
+    let albums = call(&app, "GET", "/api/albums", None).await.json();
+    let id = albums["albums"][0]["id"].as_str().unwrap().to_owned();
+    let by_audio = async || {
+        let path = format!("/api/albums/{id}/resolution?force=true");
+        let r = call(&app, "GET", &path, None).await;
+        assert_eq!(r.status, 200, "{}", r.text());
+        let body = r.json();
+        assert_eq!(body["anchor"], Value::Null, "{body:#}");
+        assert!(body.get("incomplete").is_none(), "{body:#}");
+        body
+    };
+
+    for audio in [Audio::Down, Audio::RefusesTheKey] {
+        *stub.audio.lock().unwrap() = audio;
+        let body = by_audio().await;
+        assert_eq!(body["audio_incomplete"], json!(true), "{body:#}");
+    }
+    *stub.audio.lock().unwrap() = Audio::FindsNothing;
+    let body = by_audio().await;
+    assert!(body.get("audio_incomplete").is_none(), "{body:#}");
 }

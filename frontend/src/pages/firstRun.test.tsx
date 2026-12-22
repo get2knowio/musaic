@@ -24,7 +24,13 @@ vi.mock("sonner", () => ({
 import LibraryPage from "@/pages/Library";
 import { resetScanSession } from "@/lib/scanSession";
 import { markFirstScan } from "@/lib/firstScan";
-import { getScanActivity, isScanActive, noteScanStarting, resetScanActivity } from "@/lib/scanActivity";
+import {
+  getScanActivity,
+  isScanActive,
+  noteScanEvent,
+  noteScanStarting,
+  resetScanActivity,
+} from "@/lib/scanActivity";
 import { MockEventSource } from "@/test/setup";
 import { makeAlbum } from "@/test/fixtures";
 import type { Album, AppConfig, CheckSweepStatus, Finding } from "@/lib/types";
@@ -139,7 +145,7 @@ const scanStream = async () => {
 };
 const starts = () => calls.filter((c) => c.url === "/api/scan/start" && c.method === "POST");
 const report = () => {
-  const region = screen.queryByRole("status", { name: "Scan status" });
+  const region = screen.queryByRole("group", { name: "Scan status" });
   return region?.textContent ? region : null;
 };
 
@@ -184,6 +190,14 @@ describe("choosing the folder", () => {
       expect(primary).toHaveLength(1);
       view.unmount();
     }
+  });
+
+  it("scans the chosen folder although the page still reads the last scan of the old one", async () => {
+    desktop();
+    act(() => noteScanStarting());
+    renderLibrary(client({ library_dir: null, exists: false } as AppConfig));
+    fireEvent.click(screen.getByRole("button", { name: "Choose music folder…" }));
+    await waitFor(() => expect(starts()).toHaveLength(1));
   });
 
   it("from first launch to the end of the first scan, names no AcoustID, mode or assistant", async () => {
@@ -302,6 +316,26 @@ describe("a folder with no FLAC albums", () => {
     act(() => stream.emit("done", { count: 0, scanned_at: "2026-01-01T00:00:00Z" }));
     fireEvent.click(await screen.findByRole("button", { name: "Choose another folder…" }));
     expect((field() as HTMLInputElement).value).toBe("/srv/empty");
+  });
+});
+
+describe("an album list that could not be read", () => {
+  it("is not called a folder with no FLAC albums", async () => {
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    let failed = 0;
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      if (!String(url).startsWith("/api/albums")) return answer(url as string, init);
+      failed++;
+      return json({ detail: "database is locked" }, 500);
+    });
+    act(() => {
+      noteScanStarting();
+      noteScanEvent({ type: "done", count: 3, marked_missing_count: 0, scanned_at: "2026-01-01T00:00:00Z" } as never);
+    });
+    renderLibrary(client({ library_dir: PICKED, exists: true } as AppConfig));
+    await waitFor(() => expect(failed).toBeGreaterThan(0));
+    await act(async () => {});
+    expect(screen.queryByText("No FLAC albums in this folder")).toBeNull();
   });
 });
 

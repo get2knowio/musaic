@@ -96,13 +96,19 @@ pub fn resolution(r: &Resolution) -> serde_json::Value {
 }
 
 /// [`resolution`] for a lookup. `incomplete` appears only when a request to
-/// the catalog failed, so the usual body is unchanged.
+/// the catalog failed, `audio_incomplete` only when matching by audio did not
+/// finish, so the usual body is unchanged.
 pub fn lookup(l: &Lookup) -> serde_json::Value {
     let mut body = resolution(&l.resolution);
-    if l.incomplete
-        && let Some(o) = body.as_object_mut()
-    {
-        o.insert("incomplete".into(), true.into());
+    if let Some(o) = body.as_object_mut() {
+        for (key, set) in [
+            ("incomplete", l.incomplete),
+            ("audio_incomplete", l.audio_incomplete),
+        ] {
+            if set {
+                o.insert(key.into(), true.into());
+            }
+        }
     }
     body
 }

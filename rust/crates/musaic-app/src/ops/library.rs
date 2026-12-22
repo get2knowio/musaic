@@ -9,15 +9,6 @@
 use std::path::{Path, PathBuf};
 
 pub use musaic_resolve::AlbumResolution as Resolution;
-
-/// What [`Library::resolution`] found.
-#[derive(Debug, Clone)]
-pub struct Lookup {
-    pub resolution: Resolution,
-    /// A MusicBrainz request failed during the lookup: what is missing from
-    /// the resolution may be there all the same.
-    pub incomplete: bool,
-}
 use musaic_services::ResolvedAlbum;
 use musaic_services::covers::{self, FullCover};
 use musaic_services::library_ops;
@@ -26,6 +17,17 @@ pub use musaic_services::library_ops::LibraryChoice;
 use super::error::OpError;
 use super::record::{AlbumRecord, TrackRecord};
 use crate::App;
+
+/// What [`Library::resolution`] found.
+#[derive(Debug, Clone)]
+pub struct Lookup {
+    pub resolution: Resolution,
+    /// A MusicBrainz request failed during the lookup: what is missing from
+    /// the resolution may be there all the same.
+    pub incomplete: bool,
+    /// Matching by audio was tried and did not finish.
+    pub audio_incomplete: bool,
+}
 
 /// The configured library folder and whether it is there.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -258,7 +260,7 @@ impl Library<'_> {
     pub fn resolution(&self, id: &str, force: bool, hint: &str) -> Result<Lookup, OpError> {
         let _guard = self.app.gate().begin_work()?;
         let conn = self.conn()?;
-        let (mut r, incomplete) = library_ops::album_resolution(
+        let found = library_ops::album_resolution(
             &conn,
             &|| self.app.library_dir(),
             self.app.0.track_order,
@@ -269,10 +271,12 @@ impl Library<'_> {
         )?;
         // The memoized trace note keeps the Python app's text; it is shown
         // without naming AI.
+        let mut r = (*found.resolution).clone();
         r.reword_notes();
         Ok(Lookup {
             resolution: r,
-            incomplete,
+            incomplete: found.incomplete,
+            audio_incomplete: found.audio_incomplete,
         })
     }
 

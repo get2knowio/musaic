@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getConfig, setLibraryDir } from "@/lib/api";
-import { forgetEndedScan } from "@/lib/scanActivity";
+import { forgetScan } from "@/lib/scanActivity";
 
 const CONFIG_KEY = ["config"] as const;
 
@@ -27,8 +27,8 @@ export function useSetLibraryDir() {
   return useMutation({
     mutationFn: setLibraryDir,
     onSuccess: (data) => {
-      // Before the new folder shows: the old one's scan end is not its own.
-      forgetEndedScan();
+      // Before the new folder shows: the old one's scan is not its own.
+      forgetScan();
       folderChosenAt = Date.now();
       // The Library loads the new folder's list on the change of
       // `library_dir`; the scan's events refresh it.

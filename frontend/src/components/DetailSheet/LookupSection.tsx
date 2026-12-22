@@ -35,6 +35,9 @@ export default function LookupSection({ lookup, onLookup }: Props) {
 
   const unreachable = !!answer?.incomplete && !answer.anchor;
   const noMatch = !!answer && !answer.anchor && !answer.incomplete;
+  // Asked for, but AcoustID did not answer (offline, a wrong key) or the
+  // tracks could not be read: nothing is known about their audio.
+  const audioUnfinished = noMatch && forced && !!answer.audio_incomplete;
 
   let outcome = "";
   if (!isRunning) {
@@ -43,6 +46,9 @@ export default function LookupSection({ lookup, onLookup }: Props) {
       outcome = `The lookup ${refused ? "was refused" : "failed"}: ${error.message}`;
     } else if (unreachable) {
       outcome = "MusicBrainz could not be reached.";
+    } else if (audioUnfinished) {
+      outcome =
+        "No match found by name. Matching by audio did not finish. Check your connection and the AcoustID key in Settings.";
     } else if (noMatch) {
       outcome = forced ? "No match found by name or by audio." : "No match found by name.";
     } else if (answer) {
@@ -85,7 +91,7 @@ export default function LookupSection({ lookup, onLookup }: Props) {
           Try again
         </button>
       )}
-      {!isRunning && !error && noMatch && !forced && (
+      {!isRunning && !error && noMatch && (!forced || audioUnfinished) && (
         <button type="button" className={BUTTON} onClick={onMatchByAudio}>
           Match by audio
         </button>

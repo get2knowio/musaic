@@ -64,7 +64,9 @@ function mount() {
   return { ...view, client: qc };
 }
 
-const region = () => screen.getByRole("status", { name: "Scan status" });
+/** What is shown; an empty element while there is no status. */
+const region = () => screen.queryByRole("group", { name: "Scan status" }) ?? document.createElement("div");
+const announcer = () => screen.getByRole("status", { name: "Scan announcements" });
 const note = (ev: ScanEvent) => act(() => noteScanEvent(ev));
 const start: ScanEvent = { type: "start", library_dir: "/music", total: 9, cached_count: 0, force: false };
 const done = (skipped?: number): ScanEvent => ({
@@ -90,21 +92,18 @@ describe("ScanStatus", () => {
     const button = screen.getByRole("button", { name: "elsewhere" });
     button.focus();
     expect(screen.getAllByRole("status")).toHaveLength(1);
-    const first = region();
+    const first = announcer();
     note(start);
     note({ type: "progress", scanned: 3, total: 9 });
-    const progress = screen.getByText("3 of 9 folders read.");
-    expect(progress.closest("[aria-live]")).toHaveAttribute("aria-live", "off");
-    const announced = () => {
-      const copy = region().cloneNode(true) as HTMLElement;
-      copy.querySelectorAll('[aria-live="off"]').forEach((e) => e.remove());
-      return copy.textContent;
-    };
-    const before = announced();
+    expect(region()).toHaveTextContent("3 of 9 folders read.");
+    const before = announcer().textContent;
+    expect(before).toContain("Scanning your music…");
+    expect(before).not.toContain("folders read");
     note({ type: "progress", scanned: 4, total: 9 });
-    expect(announced()).toBe(before);
+    expect(announcer().textContent).toBe(before);
     note(done());
-    expect(region()).toBe(first);
+    expect(announcer()).toBe(first);
+    expect(announcer()).toHaveTextContent("Scan complete: 2 albums in your library.");
     expect(region()).toHaveTextContent("Scan complete: 2 albums in your library.");
     expect(document.activeElement).toBe(button);
     expect(screen.queryByText("REVIEW PAGE")).toBeNull();
@@ -190,6 +189,67 @@ describe("ScanStatus", () => {
     await waitFor(() => expect(region()).toHaveTextContent("Checks found nothing to review."));
   });
 
+  it("claims nothing while a check's last run failed", async () => {
+    const view = mount();
+    view.client.setQueryData(["checks"], [
+      { meta: { id: "track-gaps", label: "Track gaps" }, open_count: 0, last_run: { status: "failed" } },
+    ]);
+    note(start);
+    note(done());
+    act(() => {
+      noteChecksFinished();
+      view.client.setQueryData(["findings"], []);
+    });
+    await act(() => new Promise<void>((r) => setTimeout(r, 10)));
+    expect(region()).toHaveTextContent("Scan complete");
+    expect(region()).not.toHaveTextContent("nothing to review");
+  });
+
+  it("announces each status of a scan once, however the numbers and the checks move after it", async () => {
+    const view = mountWithFinding();
+    const heard: string[] = [];
+    const observer = new MutationObserver((ms) => {
+      for (const m of ms) heard.push(m.target.textContent ?? "");
+    });
+    observer.observe(announcer(), { childList: true, characterData: true, subtree: true });
+    const sweep = (status: string) =>
+      act(async () => {
+        view.client.setQueryData(["check-sweep-status"], { status });
+        await new Promise((r) => setTimeout(r, 5));
+      });
+    note(start);
+    await sweep("running");
+    note(done());
+    await sweep("idle");
+    expect(announcer()).toHaveTextContent("Checks found 1 item to review.");
+    await sweep("idle");
+    heard.length = 0;
+
+    const finding = view.client.getQueryData<object[]>(["findings"])![0];
+    await act(async () => {
+      view.client.setQueryData(["findings"], [finding, { ...finding, id: 2 }]);
+      await new Promise((r) => setTimeout(r, 5));
+    });
+    expect(region()).toHaveTextContent("Checks found 2 items to review.");
+    await sweep("running");
+    expect(region()).toHaveTextContent("Checks are running");
+    await sweep("idle");
+    expect(heard).toEqual([]);
+
+    // A newer scan is news again.
+    note(start);
+    expect(announcer()).toHaveTextContent("Scanning your music…");
+    observer.disconnect();
+  });
+
+  it("a status already there when the page opens is shown, not announced", () => {
+    note(start);
+    note(cancelled);
+    mount();
+    expect(region()).toHaveTextContent("Scan cancelled.");
+    expect(announcer()).toHaveTextContent("");
+  });
+
   it("Review findings is a link to Review", () => {
     mount().unmount();
     sessionStorage.clear();
@@ -236,11 +296,12 @@ function mountWithFinding() {
   qc.setQueryData(["checks"], []);
   qc.setQueryData(["jobs"], []);
   qc.setQueryData(["agent", "approvals", "pending"], []);
-  return render(
+  const view = render(
     <QueryClientProvider client={qc}>
       <MemoryRouter>
         <Region />
       </MemoryRouter>
     </QueryClientProvider>,
   );
+  return { ...view, client: qc };
 }

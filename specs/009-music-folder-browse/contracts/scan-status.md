@@ -1,6 +1,6 @@
 # Contract: the scan status shown on the Library page
 
-One region (`role="status"`, polite) above the list, rendered by `components/ScanStatus.tsx` from `lib/scanStatus.ts`. Exactly one status is shown at a time. The headline changes only when the status changes; progress numbers are not announced.
+One status above the list, rendered by `components/ScanStatus.tsx` from `lib/scanStatus.ts`. Exactly one status is shown at a time. What is announced is a separate visually hidden region (`role="status"`, polite): each status of a scan once. Changing numbers (folders read, items to review, albums), a later check sweep and coming back to the page announce nothing.
 
 Counts are written as "1 album" / "N albums". `<reason>` is the scan's own message. `<folder>` is the configured path.
 
@@ -8,7 +8,7 @@ Counts are written as "1 album" / "N albums". `<reason>` is the scan's own messa
 | --- | --- | --- | --- | --- | --- |
 | scanning | a scan is starting, running or being cancelled | "Scanning your music…" ("Cancelling…" once asked) | "N of M folders read. You can browse what is already here." | Cancel | no |
 | checking | the scan saved; checks are running or waiting | "Scan complete: N albums in your library." | "Checks are running in the background; what they find is listed in Review." | Review findings, once there is something to review | yes |
-| complete | the scan saved; nothing skipped; checks idle | "Scan complete: N albums in your library." | "Checks found K items to review." or "Checks found nothing to review." | Review findings, when K > 0 | yes |
+| complete | the scan saved; nothing skipped; checks idle | "Scan complete: N albums in your library." | "Checks found K items to review." or "Checks found nothing to review." (only from findings read after the checks reported, and with no check whose last run failed) | Review findings, when K > 0 | yes |
 | verified empty | the scan saved and the collection has no album; also, with no scan in this session, a stored collection that has a scan time and no album (one never scanned is not verified empty) | "No FLAC albums in this folder" | "Musaic read `<folder>` and found no folders with FLAC files. Each album should be a folder of .flac files somewhere inside it." | Choose another folder… (and a typed path) | no (it is the page's empty state) |
 | partial | the scan saved and skipped items | "Scan saved: N albums. S items were skipped." | "Their names cannot be stored (not valid text). They are listed in the app's log. Everything else was read." | Review findings, when there is something to review | yes |
 | cancelled | the collector stopped the scan | "Scan cancelled. Nothing was saved." | "The library still shows its previous scan (N albums)." when there is one | Scan again | no, until acted on or replaced |

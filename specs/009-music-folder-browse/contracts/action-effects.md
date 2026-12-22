@@ -28,7 +28,8 @@ Follows the conventions of spec 008's confirmations: a separate dialog; its own 
 | If it returns | "If the folder comes back, the next scan adds it as a new album, without its previous match and fingerprints. Its My Tags come back if the small file that holds them is still in the folder." |
 | Buttons | Cancel (focused first), "Remove from library" |
 | While removing | both buttons disabled; the dialog cannot be dismissed |
-| Refused by the window | while a scan is running (the scan's state is read once before sending, so a scan an assistant started is seen) or the album has unresolved research: the reason in the dialog; nothing is sent; nothing removed; the dialog stays open |
+| Refused by the window | while a scan is running (the scan's state is read once before sending, so a scan an assistant started is seen) or the album has unresolved research, or the album is no longer missing (its record is read once before sending): the reason in the dialog; nothing is sent; nothing removed; the dialog stays open |
+| The folder comes back while it is open | the dialog closes; nothing is removed |
 | Refused by the server | the server's reason in the dialog; nothing removed; the dialog stays open |
 
 Offered only from the panel of a Missing album, after its notice (last path, missing since, last checked, "Check again").
@@ -37,7 +38,7 @@ The lost-records list is pinned by a database test of what deleting an album row
 
 **The wording about My Tags follows a test** (`musaic-app/tests/ops_library.rs`, `a_removed_album_that_returns_is_new_but_keeps_its_my_tags`). Removing the album deletes its My Tags rows, but My Tags are also kept in the small file in the album's folder, and a scan imports that file for a row it inserts. A folder that returns gets its My Tags back, so the first draft ("without its previous … My Tags") was wrong and is corrected above.
 
-**The two refusals by the window are made in the UI only.** `library.remove_album` itself does not refuse while a scan runs or research is unresolved, so another client is not covered. Making the operation refuse is deferred work, filed as an issue; it is not part of this feature.
+**The refusals by the window are made in the UI only.** `library.remove_album` itself does not refuse while a scan runs, research is unresolved or the album is present, so another client is not covered. Making the operation refuse is deferred work, filed as an issue; it is not part of this feature.
 
 ## "Check again" on a Missing album
 

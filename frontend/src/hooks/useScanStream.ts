@@ -66,14 +66,13 @@ export interface UseScanStreamResult {
   libraryDir: string | null;
   /** Ask the running scan to stop (`POST /api/scan/cancel`). */
   cancel: () => Promise<void>;
+  /** The list holds what the server listed for this folder; false while it
+   *  loads and after it could not be loaded (an empty list then says nothing
+   *  about the folder). */
+  loaded: boolean;
   /** Counts the times the list was replaced by a newer ["albums-snapshot"]
    *  fetch (see the sync effect); Library drops its apply overrides then. */
   snapshotSyncs: number;
-}
-
-/** The scan is over and the list holds what the database holds. */
-export function isSettled(status: ScanState["status"]): boolean {
-  return status === "done" || status === "cancelled" || status === "aborted";
 }
 
 /** A scan is in progress (Rescan is disabled). */
@@ -230,9 +229,9 @@ export function useScanStream(opts: {
         const lost = ev.type === "error" && ev.lost === true;
         noteStreamLive("scan");
         if (lost) noteStreamLost("scan");
-        else noteContactKept();
         noteScanEvent(ev);
         if (ev.type === "done" || ev.type === "cancelled" || ev.type === "aborted" || ev.type === "error") {
+          if (!lost) noteContactKept();
           shownEnd.current = getScanActivity().endedAt;
           detach();
         }
@@ -269,8 +268,11 @@ export function useScanStream(opts: {
             setScannedAt(ev.scanned_at);
             break;
 
+          // A scan that failed saved nothing either; a lost connection says
+          // nothing about it, so the list stays until the server answers.
           case "error":
             if (lost) noteContactLost();
+            else void reloadFromCache();
             break;
         }
       },
@@ -294,10 +296,11 @@ export function useScanStream(opts: {
     void reloadFromCache();
   }, [ready, active, record.endedAt, reloadFromCache]);
 
+  const seeded = !!seed && seed.folder === folder;
   const status: ScanState["status"] =
     load.state === "idle"
       ? "idle"
-      : load.state === "loading" && !(seed && seed.folder === folder)
+      : load.state === "loading" && !seeded
         ? "loading-cache"
         : load.state === "error"
           ? "error"
@@ -336,14 +339,19 @@ export function useScanStream(opts: {
   // local state, so without this it kept the old rows. Only a snapshot
   // fetched AFTER this list last settled is taken: an older cached one
   // (from before the scan that just finished) must not replace newer rows.
+  //
+  // Settled is about the list, not the outcome: the record keeps a failed or
+  // lost scan for the session, and the list must go on following the bus.
   const snapshot = useAlbumsSnapshot();
+  const loaded = ready || (seeded && load.state !== "idle");
+  const settled = loaded && load.state !== "error" && !active;
   const settledAt = useRef(0);
   const [snapshotSyncs, setSnapshotSyncs] = useState(0);
   useEffect(() => {
-    if (isSettled(scan.status)) settledAt.current = Date.now();
-  }, [scan.status, scan.scannedAt]);
+    if (settled) settledAt.current = Date.now();
+  }, [settled, scan.status, scan.scannedAt]);
   useEffect(() => {
-    if (!enabled || !isSettled(scan.status)) return;
+    if (!enabled || !settled) return;
     if (!snapshot.data || snapshot.isFetching) return;
     if (snapshot.dataUpdatedAt <= settledAt.current) return;
     settledAt.current = snapshot.dataUpdatedAt;
@@ -351,7 +359,7 @@ export function useScanStream(opts: {
     for (const a of snapshot.data) map.set(a.id, a);
     setAlbumsById(map);
     setSnapshotSyncs((n) => n + 1);
-  }, [enabled, scan.status, snapshot.data, snapshot.dataUpdatedAt, snapshot.isFetching]);
+  }, [enabled, settled, scan.status, snapshot.data, snapshot.dataUpdatedAt, snapshot.isFetching]);
 
   // While a scan runs the list is not replaced: it holds rows the scan read
   // that the database does not have yet. But an album changed meanwhile (a
@@ -377,5 +385,5 @@ export function useScanStream(opts: {
     });
   }, [enabled, scan.status, snapshot.data, snapshot.dataUpdatedAt, snapshot.isFetching]);
 
-  return { albums, scan, libraryDir, cancel, snapshotSyncs };
+  return { albums, scan, libraryDir, cancel, loaded, snapshotSyncs };
 }

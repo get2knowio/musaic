@@ -508,6 +508,67 @@ describe("keeping one's place", () => {
     await waitFor(() => expect(list().scrollTop).toBe(300));
   });
 
+  it("a view last left at the top opens at the top, not at the other view's offset", async () => {
+    sessionStorage.setItem("mm.library.scroll.list", "0");
+    renderAt("/library");
+    await loaded();
+    scrollTo(120);
+    fireEvent.click(screen.getByRole("button", { name: "List view" }));
+    await waitFor(() => expect(where()).toBe("/library?view=list"));
+    expect(list().scrollTop).toBe(0);
+  });
+
+  it("a list that got shorter than the position kept goes to its end, not its top", async () => {
+    // 1600 is as far as the list goes; jsdom does not clamp what is set.
+    sessionStorage.setItem("mm.library.scroll.tiles", "1700");
+    renderAt("/library");
+    await loaded();
+    await waitFor(() => expect(list().scrollTop).toBe(1700));
+  });
+
+  it("coming back with an album open keeps the list's position; opening one from elsewhere shows its entry", async () => {
+    const reveal = vi.fn();
+    Element.prototype.scrollIntoView = reveal;
+    const frames = () => act(() => new Promise<void>((r) => setTimeout(r, 50)));
+    try {
+      renderAt("/library/a1");
+      await loaded();
+      scrollTo(150);
+      await frames();
+      fireEvent.click(screen.getByRole("link", { name: /^Settings/ }));
+      reveal.mockClear();
+      fireEvent.click(screen.getByRole("link", { name: "Library" }));
+      await frames();
+      expect(where()).toBe("/library/a1");
+      expect(reveal).not.toHaveBeenCalled();
+      expect(list().scrollTop).toBe(150);
+
+      fireEvent.click(screen.getByRole("link", { name: /^Settings/ }));
+      fireEvent.click(screen.getByText("open from settings"));
+      await frames();
+      expect(reveal).toHaveBeenCalled();
+    } finally {
+      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
+  });
+
+  it("an album opened from another page does not replace the list's position", async () => {
+    renderAt("/library");
+    await loaded();
+    scrollTo(150);
+    fireEvent.click(screen.getByRole("link", { name: /^Settings/ }));
+    fireEvent.click(screen.getByText("open from settings"));
+    await loaded();
+    // Its entry is brought into view, far from where the list was left.
+    scrollTo(900);
+    fireEvent.click(screen.getByRole("button", { name: /^Back to/ }));
+    await waitFor(() => expect(where()).toBe("/settings"));
+    fireEvent.click(screen.getByRole("link", { name: "Library" }));
+    await loaded();
+    expect(where()).toBe("/library");
+    expect(list().scrollTop).toBe(150);
+  });
+
   it("an album filtered out closes to the list region", async () => {
     renderAt("/library/a1?q=nothing-matches");
     await waitFor(() => expect(panel()).not.toBeNull());
@@ -561,6 +622,7 @@ describe("removing a Missing album", () => {
         if (init?.method === "DELETE") return json({ removed: true });
         if (url === "/api/scan/status") return json({ status: "idle" });
         if (url === "/api/research/work") return json({ items: [] });
+        if (url === "/api/albums/a4") return json(ALBUMS.find((x) => x.id === "a4"));
         if (String(url).startsWith("/api/albums?") || url === "/api/albums") {
           return json({ albums: ALBUMS, count: ALBUMS.length, library_dir: "/music", scanned_at: null });
         }

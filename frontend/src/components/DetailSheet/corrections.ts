@@ -30,10 +30,10 @@ import type { Album, AlbumResolution, ApplyPayload, Job, Track } from "@/lib/typ
 
 /**
  * The resolver's proposal, or null when the album has no MusicBrainz
- * anchor. The cover is part of it only when `includeCover` (the album has
- * no cover, or the user asked for the MusicBrainz one) and the resolver's
- * Cover Art Archive cover clears the same confidence bar the research
- * synthesis uses.
+ * anchor. The cover is part of it only when `includeCover` (the user asked
+ * for the MusicBrainz one, or looked up an album that has none) and the
+ * resolver's Cover Art Archive cover clears the same confidence bar the
+ * research synthesis uses.
  */
 export function resolverProposal(
   resolution: AlbumResolution | null | undefined,
@@ -108,8 +108,10 @@ export interface CorrectionsInput {
   /** The album's tracks; undefined while they load (rows wait for them, so
    *  an apply never starts without its track rows). */
   tracks: Track[] | undefined;
-  /** The user asked for the MusicBrainz cover (album already has one). */
+  /** The user asked for the MusicBrainz cover. */
   coverRequested: boolean;
+  /** The user asked for a lookup while the album is open. */
+  lookedUp: boolean;
   /** The user discarded the resolver's proposal for this album. */
   resolverDismissed: boolean;
   /** Missing album, or an apply is running: nothing is under review. */
@@ -122,6 +124,7 @@ export function useCorrections({
   resolution,
   tracks,
   coverRequested,
+  lookedUp,
   resolverDismissed,
   suppressed,
 }: CorrectionsInput): Corrections {
@@ -136,7 +139,12 @@ export function useCorrections({
       source = "job";
       proposal = jobProposal(finishedJob);
     } else if (!jobPending && !resolverDismissed) {
-      proposal = resolverProposal(resolution, { includeCover: !albumHasCover || coverRequested });
+      // Showing the cover row fetches its preview from the Cover Art Archive,
+      // and opening an album contacts nobody (spec 009): a held match alone
+      // does not bring the row; the hero's Cover menu offers it.
+      proposal = resolverProposal(resolution, {
+        includeCover: coverRequested || (lookedUp && !albumHasCover),
+      });
       if (proposal) source = "resolver";
     }
   }
