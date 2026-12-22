@@ -197,10 +197,6 @@ fn the_extra_route_list_is_exactly_this() {
             // Deliberate addition: abandoning an unfinished multi-disc
             // conversion (issue #296).
             "POST /api/checks/multi-disc-layout/findings/{finding_id}/abandon-conversion",
-            // Deliberate additions: the one-time AcoustID prompt's dismissal
-            // (issue #194), kept on the server.
-            "GET /api/prompts/acoustid",
-            "POST /api/prompts/acoustid/dismiss",
             // Deliberate additions: the theme and tile size, kept on the server.
             "GET /api/ui-prefs",
             "PUT /api/ui-prefs",

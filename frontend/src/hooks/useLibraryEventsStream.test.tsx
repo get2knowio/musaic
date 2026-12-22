@@ -246,9 +246,9 @@ describe("useLibraryEventsStream", () => {
     expect(keys).not.toContainEqual(["settings"]);
   });
 
-  it("SettingsChanged refreshes the settings, the AcoustID prompt and the UI preferences", () => {
+  it("SettingsChanged refreshes the settings and the UI preferences", () => {
     const { invalidate, es } = setup();
-    es.emit("SettingsChanged", { keys: ["acoustid_prompt_dismissed"] });
+    es.emit("SettingsChanged", { keys: ["ui_theme"] });
     expect(keysOf(invalidate)).toEqual([["settings"], ["ui-prefs"]]);
   });
 

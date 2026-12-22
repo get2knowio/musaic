@@ -1,8 +1,7 @@
 /**
- * The fingerprinting status line in Settings, and when the one-time
- * "add an AcoustID key" prompt is due. Both are plain functions of what the
+ * The fingerprinting status line in Settings: a plain function of what the
  * API already reports (the settings' "key is set" flag and the
- * fingerprint-pool status); neither ever sees a key value.
+ * fingerprint-pool status). It never sees a key value.
  */
 import type { FingerprintPoolStatus } from "@/lib/types";
 

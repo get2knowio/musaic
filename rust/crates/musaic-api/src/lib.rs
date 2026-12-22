@@ -123,16 +123,6 @@ pub const EXTRA_ROUTES: &[(&str, &str, &str)] = &[
     ),
     (
         "GET",
-        ACOUSTID_PROMPT_ROUTE,
-        "whether the one-time \"add an AcoustID key\" prompt was dismissed; kept on the server because the desktop window's address changes on every launch, so browser storage would forget it; not a route of the Python app",
-    ),
-    (
-        "POST",
-        ACOUSTID_PROMPT_DISMISS_ROUTE,
-        "dismiss that prompt for good; not a route of the Python app",
-    ),
-    (
-        "GET",
         UI_PREFS_ROUTE,
         "the light/dark theme and Library tile size, kept on the server because the desktop window's address changes on every launch, so browser storage would forget them; not a route of the Python app",
     ),
@@ -325,12 +315,6 @@ pub const AGENT_SKILL_ARCHIVE_ROUTE: &str = "/api/agent/skill-archive";
 /// `GET` / `PUT /api/ui-prefs` ([`EXTRA_ROUTES`]).
 pub const UI_PREFS_ROUTE: &str = "/api/ui-prefs";
 
-/// `GET /api/prompts/acoustid` ([`EXTRA_ROUTES`]).
-pub const ACOUSTID_PROMPT_ROUTE: &str = "/api/prompts/acoustid";
-
-/// `POST /api/prompts/acoustid/dismiss` ([`EXTRA_ROUTES`]).
-pub const ACOUSTID_PROMPT_DISMISS_ROUTE: &str = "/api/prompts/acoustid/dismiss";
-
 /// `GET /api/checks/multi-disc-layout/findings/{finding_id}/conversion-preview`
 /// ([`EXTRA_ROUTES`]).
 pub const MULTI_DISC_PREVIEW_ROUTE: &str =
@@ -484,12 +468,6 @@ fn routes() -> (Router<AppState>, Vec<RouteRow>) {
         .route(
             "/api/settings",
             get(settings::get_settings).patch(settings::patch_settings),
-        )
-        // Not Python app routes: the AcoustID prompt's dismissal ([`EXTRA_ROUTES`]).
-        .route(ACOUSTID_PROMPT_ROUTE, get(settings::acoustid_prompt))
-        .route(
-            ACOUSTID_PROMPT_DISMISS_ROUTE,
-            post(settings::dismiss_acoustid_prompt),
         )
         // Not Python app routes: the UI preferences ([`EXTRA_ROUTES`]).
         .route(

@@ -253,7 +253,7 @@ export function useLibraryEventsStream() {
       qc.invalidateQueries({ queryKey: ["check"] }, reuse);
     });
     es.addEventListener("SettingsChanged", () => {
-      // Another window saved a key or dismissed the AcoustID prompt.
+      // Another window saved a setting, a key or a UI preference.
       qc.invalidateQueries({ queryKey: SETTINGS_QUERY_KEY });
       qc.invalidateQueries({ queryKey: UI_PREFS_QUERY_KEY });
     });

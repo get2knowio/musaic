@@ -1,5 +1,5 @@
-//! The `settings` group: the settings (keys in the OS keyring), the one-time
-//! AcoustID prompt, and the UI preferences.
+//! The `settings` group: the settings (keys in the OS keyring) and the UI
+//! preferences.
 //!
 //! A write takes the work guard itself (a restore running makes it `Busy`, with
 //! nothing changed) and publishes `SettingsChanged` (names only, never a
@@ -13,10 +13,6 @@ use super::error::OpError;
 pub use super::record::SettingsRecord;
 use crate::App;
 
-/// The settings row that remembers the one-time "add an AcoustID key"
-/// prompt was dismissed. It is not part of the settings, and no check reads it.
-const ACOUSTID_PROMPT_DISMISSED: &str = "acoustid_prompt_dismissed";
-
 /// The settings rows holding the UI preferences. They are not part of the
 /// settings, and no check reads them.
 const UI_THEME: &str = "ui_theme";
@@ -25,12 +21,6 @@ const UI_TILE_COLUMNS: &str = "ui_tile_columns";
 /// The Library tile-size slider's range.
 const TILE_COLUMNS_MIN: i64 = 3;
 const TILE_COLUMNS_MAX: i64 = 7;
-
-/// Whether the AcoustID prompt was dismissed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AcoustidPrompt {
-    pub dismissed: bool,
-}
 
 /// The UI preferences; `None`: never chosen (or a stored value out of range).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,26 +91,6 @@ impl Settings<'_> {
         }
         out.result?;
         self.get()
-    }
-
-    /// Whether the AcoustID prompt was dismissed.
-    pub fn acoustid_prompt(&self) -> Result<AcoustidPrompt, OpError> {
-        let conn = self.conn()?;
-        let dismissed = musaic_db::settings::get_bool(&conn, ACOUSTID_PROMPT_DISMISSED, false)?;
-        Ok(AcoustidPrompt { dismissed })
-    }
-
-    /// Remember the dismissal (idempotent) and publish `SettingsChanged` so
-    /// open windows refresh.
-    pub fn dismiss_acoustid_prompt(&self) -> Result<AcoustidPrompt, OpError> {
-        let _guard = self.app.gate().begin_work()?;
-        let conn = self.conn()?;
-        musaic_db::settings::set_raw(&conn, ACOUSTID_PROMPT_DISMISSED, "1")?;
-        drop(conn);
-        self.app.bus().publish(&Event::SettingsChanged {
-            keys: vec![ACOUSTID_PROMPT_DISMISSED.to_owned()],
-        });
-        self.acoustid_prompt()
     }
 
     /// The UI preferences (a stored value out of range reads as unset).
