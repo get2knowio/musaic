@@ -283,6 +283,8 @@ fn a_refused_folder_choice_changes_nothing() {
     let in_use = app.ops().library().config().library_dir;
     let file = s.tmp.path().join("a-file");
     std::fs::write(&file, b"x").unwrap();
+    // Only Unix adds a third folder below.
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut bad = vec![s.tmp.path().join("no-such-folder"), file];
     #[cfg(unix)]
     {
