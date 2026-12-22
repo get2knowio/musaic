@@ -1,5 +1,6 @@
 import { AlertTriangle, ArrowLeft, CheckCircle2, CloudOff, Loader2, Sparkles, Trash2, X } from "lucide-react";
 import { useEffect, useId, useRef, useState, type Ref } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 
@@ -16,6 +17,7 @@ import MyTagsSection from "./MyTagsSection";
 import Section from "./Section";
 import { ResearchGroup } from "../ResearchGroup";
 import HintDialog from "./HintDialog";
+import LookupSection from "./LookupSection";
 import RemoveAlbumDialog from "./RemoveAlbumDialog";
 import { subscribePanelFocus, takePanelFocusRequest } from "./panelFocus";
 import { PANEL_MIN_WIDTH, panelFillsRow } from "./layout";
@@ -28,11 +30,18 @@ import {
   useJobs,
   usePriorCoverAttempts,
 } from "@/hooks/useJobs";
-import { useDelegatedWork } from "@/hooks/useDelegatedWork";
-import { useAlbumResolution } from "@/hooks/useAlbumResolution";
+import { DELEGATED_WORK_QUERY_KEY, useDelegatedWork } from "@/hooks/useDelegatedWork";
+import { useAlbumLookup, useStoredResolution } from "@/hooks/useAlbumResolution";
 import { useApplyStream } from "@/hooks/useApplyStream";
 import { useResizableWidth } from "@/hooks/useResizableWidth";
-import { removeAlbumFromLibrary, type DelegatedWorkItem } from "@/lib/api";
+import {
+  getScanStatus,
+  listDelegatedWork,
+  removeAlbumFromLibrary,
+  type DelegatedWorkItem,
+} from "@/lib/api";
+import { getScanActivity, isScanActive, noteScanStatus, useScanActivity } from "@/lib/scanActivity";
+import { startScan } from "@/lib/scanSession";
 import { isApplyInFlight } from "@/lib/applyRegistry";
 import type { Album, AlbumResolution, Job, JobConflictDetail, JobType } from "@/lib/types";
 
@@ -46,6 +55,10 @@ export interface AlbumPanelProps {
   /** Where closing leads, when not to the list beside it ("Back to Track
    *  gaps"): shown as the panel's return action. */
   returnLabel?: string;
+  /** Closes the panel after its album was removed (`onClose` without it). */
+  onRemoved?: () => void;
+  /** When the library was last scanned and saved; shown for a Missing album. */
+  lastScanned?: string | null;
   /** Called when an apply rewrote the album, so the owner can update its list. */
   onAlbumUpdated?: (album: Album) => void;
   /** Width of the row the panel is docked in, when known. */
@@ -78,6 +91,8 @@ export default function AlbumPanel({
   onClose,
   returnLabel,
   onAlbumUpdated,
+  lastScanned = null,
+  onRemoved,
   availableWidth = null,
   listMinWidth = 320,
   ref,
@@ -173,6 +188,8 @@ export default function AlbumPanel({
         album={album}
         focusFindingId={focusFindingId}
         onAlbumUpdated={onAlbumUpdated}
+        lastScanned={lastScanned}
+        onRemoved={onRemoved}
         onClose={onClose}
         returnLabel={returnLabel}
         headingId={headingId}
@@ -186,6 +203,8 @@ function SheetBody({
   album,
   focusFindingId,
   onAlbumUpdated,
+  lastScanned,
+  onRemoved,
   onClose,
   returnLabel,
   headingId,
@@ -194,6 +213,8 @@ function SheetBody({
   album: Album;
   focusFindingId: number | null;
   onAlbumUpdated?: (a: Album) => void;
+  lastScanned: string | null;
+  onRemoved?: () => void;
   onClose: () => void;
   returnLabel?: string;
   headingId: string;
@@ -228,7 +249,11 @@ function SheetBody({
     (i) => i.albumId === album.id && !!i.batchId && UNRESOLVED.has(i.state),
   );
 
-  const { data: resolution } = useAlbumResolution(album.id);
+  // Opening an album reads what is held and looks nothing up; the lookup is
+  // the collector's to ask for (LookupSection).
+  const stored = useStoredResolution(album.id);
+  const lookup = useAlbumLookup(apply.state.updatedAlbum ?? album);
+  const resolution = lookup.answer ?? stored.data ?? undefined;
 
   // Hint dialog state. `pendingType` is the request type the user is about
   // to make once they submit a hint.
@@ -281,6 +306,19 @@ function SheetBody({
     suppressed: isMissing || isApplying,
   });
   const reviewing = corrections.source !== null;
+
+  // A lookup answer or apply progress appears below the tracks: bring it into
+  // view when it arrives, not when an album showing one is opened.
+  const lookupRef = useRef<HTMLDivElement>(null);
+  const progressRef = useRef<HTMLDivElement>(null);
+  const arriving = useRef({ albumId: album.id, running: lookup.isRunning, applying: showApplying });
+  useEffect(() => {
+    const before = arriving.current;
+    arriving.current = { albumId: album.id, running: lookup.isRunning, applying: showApplying };
+    if (before.albumId !== album.id) return;
+    if (before.running && !lookup.isRunning) lookupRef.current?.scrollIntoView?.({ block: "nearest" });
+    if (!before.applying && showApplying) progressRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [album.id, lookup.isRunning, showApplying]);
   const reviewedJob = corrections.job;
   const isQueued = !isMissing && (activeJob?.status === "queued" || activeJob?.status === "running");
 
@@ -411,11 +449,46 @@ function SheetBody({
   // "Remove from library" (`DELETE /api/albums/{id}`): the only path that
   // drops the album's row, with its fingerprints, My Tags and MusicBrainz
   // blocklist. Confirmed in RemoveAlbumDialog; on success the panel closes.
+  // The operation itself refuses neither a running scan nor unresolved
+  // research, so this window asks first (other clients are not covered).
+  const qc = useQueryClient();
   const [removing, setRemoving] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
+  useEffect(() => {
+    if (!confirmRemove) setRefusal(null);
+  }, [confirmRemove]);
+
+  const reasonNotToRemove = async (): Promise<string | null> => {
+    // Read, not remembered: an assistant may have started a scan.
+    const scan = await getScanStatus();
+    noteScanStatus(scan);
+    if (scan.status === "running" || scan.status === "cancelling" || isScanActive(getScanActivity().phase)) {
+      return "A scan is running. Wait for it to finish, then remove the album.";
+    }
+    const items = await qc.fetchQuery({
+      queryKey: DELEGATED_WORK_QUERY_KEY,
+      queryFn: listDelegatedWork,
+      staleTime: 0,
+    });
+    const unresolved =
+      (Array.isArray(items) && items.some((i) => i.albumId === album.id && UNRESOLVED.has(i.state))) ||
+      activeJob?.status === "queued" ||
+      activeJob?.status === "running";
+    return unresolved
+      ? "This album has research that is not finished. Cancel it or resolve it in Review, then remove the album."
+      : null;
+  };
+
   const onRemoveFromLibrary = async () => {
     if (removing) return;
     setRemoving(true);
+    setRefusal(null);
     try {
+      const reason = await reasonNotToRemove();
+      if (reason) {
+        setRefusal(reason);
+        return;
+      }
       await removeAlbumFromLibrary(album.id);
       toast.success("Removed from library", { duration: 3000 });
       // The album_id is gone from the snapshot now; useLibraryEvents-
@@ -423,9 +496,9 @@ function SheetBody({
       // snapshot'], so closing lands on the refreshed list with this
       // album absent.
       setConfirmRemove(false);
-      onClose();
+      (onRemoved ?? onClose)();
     } catch (err) {
-      toast.error((err as Error).message || "Couldn't remove album");
+      setRefusal(`The album was not removed: ${(err as Error).message || "no reason given"}`);
     } finally {
       setRemoving(false);
     }
@@ -480,6 +553,7 @@ function SheetBody({
       <div className="flex-1 overflow-y-auto">
         <AlbumHero
           album={displayAlbum}
+          resolution={resolution}
           onUseMusicBrainzCover={offerMusicBrainzCover ? onUseMusicBrainzCover : undefined}
           onRequestCoverResearch={researchEntry && !hasUnresolvedRequest ? () => onRequestResearch("cover") : undefined}
         />
@@ -489,8 +563,46 @@ function SheetBody({
             everything attached) is Present again; a folder at a new path
             hashes to a new id and is scanned in as a separate album. */}
         {isMissing && displayAlbum.missing_since && (
-          <MissingNotice since={displayAlbum.missing_since} path={displayAlbum.path} />
+          <MissingNotice
+            key={album.id}
+            since={displayAlbum.missing_since}
+            path={displayAlbum.path}
+            lastScanned={lastScanned}
+          />
         )}
+
+        {/* Tracks are read from the files, so a Missing album has none
+            to show; the hero keeps the stored track count. */}
+        {!isMissing && (
+        <Section
+          id="tracks"
+          title="Tracks"
+          defaultOpen
+          meta={
+            tracks.data
+              ? <span>{tracks.data.tracks.length} tracks</span>
+              : null
+          }
+        >
+          {tracks.data ? (
+            <TrackList
+              album={displayAlbum}
+              tracks={tracks.data.tracks}
+              applyState={showApplying ? apply.state.filesByIndex : undefined}
+              resolution={resolution}
+            />
+          ) : (
+            <div className="px-4 py-3 text-xs text-fg-4">Loading tracks…</div>
+          )}
+        </Section>
+        )}
+
+        <Section id="album-info" title="Album info">
+          <PropTable album={displayAlbum} />
+        </Section>
+
+        {/* Apply progress, then the research banners. */}
+        <div ref={progressRef}>{showApplying && <ApplyProgress state={apply.state} />}</div>
 
         {/* In-flight request banner — shown while a request for THIS album
             is waiting or in progress. Cancel cancels the research behind
@@ -555,8 +667,12 @@ function SheetBody({
           </div>
         )}
 
-        {/* Apply progress lives at top of body when active */}
-        {showApplying && <ApplyProgress state={apply.state} />}
+        {/* The explicit lookup, its answer, and the proposed corrections. */}
+        <div ref={lookupRef}>
+          {!isMissing && (
+            <LookupSection key={album.id} lookup={lookup} onLookup={() => setResolverDismissed(false)} />
+          )}
+        </div>
 
         {/* The proposed corrections: the one place they are shown and
             picked. Apply / Discard are in the footer. */}
@@ -580,10 +696,6 @@ function SheetBody({
             disabled={isApplying}
           />
         )}
-
-        <Section id="album-info" title="Album info">
-          <PropTable album={displayAlbum} />
-        </Section>
 
         {/* Findings. Hidden on Missing albums: their open findings persist
             (findings stay real across the Present → Missing transition),
@@ -626,32 +738,6 @@ function SheetBody({
               <div className="px-4 py-3 text-xs text-fg-4">Loading…</div>
             )}
           </Section>
-        )}
-
-        {/* Tracks are read from the files, so a Missing album has none
-            to show; the hero keeps the stored track count. */}
-        {!isMissing && (
-        <Section
-          id="tracks"
-          title="Tracks"
-          defaultOpen
-          meta={
-            tracks.data
-              ? <span>{tracks.data.tracks.length} tracks</span>
-              : null
-          }
-        >
-          {tracks.data ? (
-            <TrackList
-              album={displayAlbum}
-              tracks={tracks.data.tracks}
-              applyState={showApplying ? apply.state.filesByIndex : undefined}
-              resolution={resolution}
-            />
-          ) : (
-            <div className="px-4 py-3 text-xs text-fg-4">Loading tracks…</div>
-          )}
-        </Section>
         )}
       </div>
 
@@ -743,6 +829,7 @@ function SheetBody({
         open={confirmRemove}
         albumTitle={displayAlbum.title || displayAlbum.dir_name}
         removing={removing}
+        refusal={refusal}
         onConfirm={() => void onRemoveFromLibrary()}
         onCancel={() => setConfirmRemove(false)}
       />
@@ -785,15 +872,52 @@ function jobNotes(job: Job): string | null {
   return notes.length > 0 ? [...new Set(notes)].join(" ") : null;
 }
 
-function MissingNotice({ since, path }: { since: string; path: string }) {
+function MissingNotice({
+  since,
+  path,
+  lastScanned,
+}: {
+  since: string;
+  path: string;
+  lastScanned: string | null;
+}) {
+  const titleId = useId();
+  const checkId = useId();
+  const record = useScanActivity();
+  // When Check again was asked for, and why it was refused if it was.
+  const [asked, setAsked] = useState<{ at: number; refused: string | null } | null>(null);
+  const running = isScanActive(record.phase);
+
+  const check = async () => {
+    const at = Date.now();
+    setAsked({ at, refused: null });
+    // A running scan is joined: the outcome is that scan's.
+    if (running) return;
+    const result = await startScan("check-again");
+    if (result.outcome === "refused") setAsked({ at, refused: result.reason });
+  };
+
+  const lastChecked = lastScanned ? new Date(lastScanned).toLocaleString() : "not known";
+  // Only the outcome of a check asked for here; ScanStatus announces scans.
+  let outcome = "";
+  if (asked?.refused) {
+    outcome = `The check did not finish: ${asked.refused.replace(/\.$/, "")}. Nothing was changed.`;
+  } else if (asked && !running && record.endedAt !== null && record.endedAt >= asked.at) {
+    outcome =
+      record.phase === "done"
+        ? `Still not found. Last checked ${lastChecked}.`
+        : `The check did not finish: ${(record.message ?? "the scan stopped").replace(/\.$/, "")}. Nothing was changed.`;
+  }
+
   return (
     <div
-      role="status"
+      role="group"
+      aria-labelledby={titleId}
       className="mx-4 my-3 rounded-md border border-warn/40 bg-warn-soft p-3 text-sm flex items-start gap-2.5"
     >
       <CloudOff className="w-4 h-4 text-warn shrink-0 mt-0.5" aria-hidden="true" />
       <div className="flex-1 min-w-0">
-        <div className="font-medium text-fg">Folder not found</div>
+        <div id={titleId} className="font-medium text-fg">Folder not found</div>
         <p className="text-xs text-fg-3 mt-1 leading-relaxed">
           The library scan on {formatMissingDate(since)} did not find this album at{" "}
           <code className="mono text-fg-2 break-all">{path}</code>. Musaic still has
@@ -804,6 +928,32 @@ function MissingNotice({ since, path }: { since: string; path: string }) {
           with its MusicBrainz match, fingerprints and My Tags. A folder moved or
           renamed inside the library is added as a separate album, and this one
           stays here until you remove it.
+        </p>
+        <p className="text-xs text-fg-4 mt-1.5">
+          {lastScanned ? `Last checked ${lastChecked}` : "Last checked: not known"}
+        </p>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void check()}
+            aria-describedby={checkId}
+            aria-disabled={running}
+            className="h-7 px-2.5 border border-line bg-panel rounded text-xs text-fg-2 hover:bg-bg-3 hover:text-fg transition aria-disabled:opacity-60"
+          >
+            Check again
+          </button>
+          {running && (
+            <span className="text-xs text-fg-3 inline-flex items-center gap-1.5">
+              <Loader2 className="w-3 h-3 spin" aria-hidden="true" />
+              {record.total > 0 ? `Scanning: ${record.scanned} of ${record.total} folders` : "Scanning…"}
+            </span>
+          )}
+        </div>
+        <p id={checkId} className="text-xs text-fg-4 mt-1">
+          Scans your music folder again to look for this album.
+        </p>
+        <p role="status" aria-label="Check result" className="text-xs text-fg-2 mt-1.5 empty:hidden">
+          {outcome}
         </p>
       </div>
     </div>

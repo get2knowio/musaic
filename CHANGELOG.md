@@ -24,6 +24,21 @@ Security.
 
 ### Changed
 
+- **Opening an album changes nothing and contacts nobody.** The MusicBrainz lookup is now
+  the **Look up this album** button, which says what it does; "no match" and "MusicBrainz
+  could not be reached" are told apart. The tracks come first in the album panel.
+- A scan starts when you choose a folder, when the app opens, when you ask (Rescan, **Check
+  again**), and not because a page was opened or the connection dropped. What a scan did is
+  shown once in the Library, including partial, cancelled and stopped scans.
+- The first-run and unreachable-folder screens say what Musaic reads and keeps. The
+  AcoustID key prompt on the Library is gone; the explanation appears where matching by audio
+  is asked for.
+- My Tags, cover changes, analysis, showing the folder and backups say what they write
+  beside the action. Removing a Missing album lists what is removed and kept, and the window
+  refuses while a scan runs or research for the album is unfinished. **Check again** scans
+  from the Missing notice.
+- Returning to the Library keeps your place; an album opened from Review or Settings no
+  longer replaces it.
 - **Review** offers a check's bulk action only when the whole check is shown, never while it is
   narrowed to an album, a finding or a request. The bulk confirmation names the check, the
   number and what happens to files and to your assistant, and the run starts only for that
@@ -38,6 +53,8 @@ Security.
 
 ### Fixed
 
+- A full rescan of a library folder that went away could mark every album Missing; such a
+  scan now ends without saving.
 - A bulk fix started from a narrowed Review view acted on the whole library.
 - Pressing Enter could write tags or add a tag nobody typed.
 - `quick-fix-all` ignored query parameters it did not know; it now refuses them.

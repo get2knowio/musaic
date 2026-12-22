@@ -282,3 +282,229 @@ fn follow_is_not_refused_while_a_restore_guard_is_held() {
     let _restore = common::hold_restore(&app);
     assert!(matches!(app.ops().scan().follow(), ScanFollow::Idle(_)));
 }
+
+/// Two `start` calls while a scan is parked are one scan. This pins behaviour
+/// that is already right (the service returns the running state unchanged);
+/// the route that starts scans relies on it.
+#[test]
+fn a_second_start_while_a_scan_runs_is_the_same_scan() {
+    let (app, s, park) = parking_app();
+    common::configure(&app, &s);
+    let completed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let c2 = Arc::clone(&completed);
+    app.bus().register(
+        Topic::Event,
+        Subscriber::from_fn(move |ev| {
+            if let Event::LibraryScanCompleted { .. } = ev {
+                c2.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(())
+        }),
+    );
+    let first = app.ops().scan().start(false).unwrap();
+    assert_eq!(first.status, ScanStatus::Running);
+    eventually("the first album", || app.ops().scan().status().scanned >= 1);
+    let second = app.ops().scan().start(false).unwrap();
+    assert_eq!(second.status, ScanStatus::Running);
+    assert_eq!(second.started_at, first.started_at, "no new scan");
+    let follower = app.ops().scan().follow();
+    park.store(false, Ordering::SeqCst);
+    let events = following(follower);
+    assert_eq!(terminals(&events), 1);
+    guard_released(&app);
+    assert!(app.bus().wait_background_idle(Duration::from_secs(30)));
+    assert_eq!(completed.load(Ordering::SeqCst), 1);
+}
+
+// ------------------------------------------------ a folder that goes away
+
+/// What a scan must not change when it does not save: each row's presence and
+/// match, and its fingerprints and tags.
+#[derive(Debug, Clone, PartialEq)]
+struct Rows {
+    albums: Vec<(String, Option<String>, Option<String>)>,
+    fingerprints: i64,
+    tags: i64,
+}
+
+fn rows(app: &App) -> Rows {
+    let conn = musaic_db::open_connection(app.db_path()).unwrap();
+    let mut q = conn
+        .prepare("SELECT id, missing_since, mb_release_group_mbid FROM albums ORDER BY id")
+        .unwrap();
+    let albums = q
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let count = |table: &str| -> i64 {
+        conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    };
+    Rows {
+        albums,
+        fingerprints: count("track_fingerprints"),
+        tags: count("track_tags"),
+    }
+}
+
+/// An app with the synthetic library scanned, one album matched and tagged, and
+/// every album fingerprinted. Parking is off.
+fn settled_library() -> (App, common::Scratch, std::path::PathBuf, Arc<AtomicBool>) {
+    let (app, s, park) = parking_app();
+    park.store(false, Ordering::SeqCst);
+    let lib = common::configure(&app, &s);
+    let events: Vec<ScanEvent> = app.ops().scan().subscribe(false).unwrap().collect();
+    assert!(matches!(events.last(), Some(ScanEvent::Done(_))));
+    common::wait_for_fingerprints(&app);
+    guard_released(&app);
+    let id = app.ops().library().list_albums(false).unwrap().albums[0]
+        .id()
+        .to_string();
+    let conn = musaic_db::open_connection(app.db_path()).unwrap();
+    assert!(
+        musaic_db::mb_anchor::set_album_mb_anchor(&conn, &id, "rg-1", None, 90, "2026-01-01")
+            .unwrap()
+    );
+    app.ops()
+        .tags()
+        .add_album_tag(&id, "Cocktail Hour", None)
+        .unwrap();
+    guard_released(&app);
+    (app, s, lib, park)
+}
+
+fn stops(app: &App) -> Arc<std::sync::Mutex<Vec<String>>> {
+    let ends = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let e2 = Arc::clone(&ends);
+    app.bus().register(
+        Topic::Event,
+        Subscriber::from_fn(move |ev| {
+            match ev {
+                Event::LibraryScanStopped { reason, .. } => {
+                    e2.lock().unwrap().push(reason.clone());
+                }
+                Event::AlbumMarkedMissing { .. } => {
+                    e2.lock().unwrap().push("marked_missing".into());
+                }
+                _ => {}
+            }
+            Ok(())
+        }),
+    );
+    ends
+}
+
+fn move_albums(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::rename(entry.path(), to.join(entry.file_name())).unwrap();
+    }
+}
+
+/// The scan ended without saving: `aborted`, one `LibraryScanStopped`, and no
+/// row changed.
+fn assert_saved_nothing(
+    app: &App,
+    events: &[ScanEvent],
+    before: &Rows,
+    ends: &Arc<std::sync::Mutex<Vec<String>>>,
+) {
+    assert!(
+        matches!(events.last(), Some(ScanEvent::Aborted(_))),
+        "{events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, ScanEvent::MarkedMissing { .. })),
+        "{events:?}"
+    );
+    assert_eq!(app.ops().scan().status().status, ScanStatus::Aborted);
+    guard_released(app);
+    eventually("the stop published", || !ends.lock().unwrap().is_empty());
+    assert!(app.bus().wait_background_idle(Duration::from_secs(30)));
+    assert_eq!(*ends.lock().unwrap(), ["vanish_ratio_exceeded"]);
+    assert_eq!(&rows(app), before);
+}
+
+/// The folder is back: a scan leaves every album Present, with what was
+/// recorded about it.
+fn assert_back(app: &App, before: &Rows) {
+    let events: Vec<ScanEvent> = app.ops().scan().subscribe(false).unwrap().collect();
+    assert!(
+        matches!(events.last(), Some(ScanEvent::Done(d)) if d.marked_missing_count == 0),
+        "{events:?}"
+    );
+    guard_released(app);
+    common::wait_for_fingerprints(app);
+    let after = rows(app);
+    assert_eq!(&after, before);
+    assert!(
+        after
+            .albums
+            .iter()
+            .all(|a| a.1.as_deref().unwrap_or("").is_empty())
+    );
+}
+
+/// A guard that passes without the fix: the sanity check already catches this.
+#[test]
+fn album_folders_that_vanish_before_an_incremental_scan_abort_it() {
+    let (app, s, lib, _park) = settled_library();
+    let before = rows(&app);
+    assert_eq!(before.albums.len(), 13);
+    let away = s.tmp.path().join("away");
+    move_albums(&lib, &away);
+    let ends = stops(&app);
+    let events: Vec<ScanEvent> = app.ops().scan().subscribe(false).unwrap().collect();
+    assert_saved_nothing(&app, &events, &before, &ends);
+    move_albums(&away, &lib);
+    assert_back(&app, &before);
+}
+
+#[test]
+fn a_library_that_goes_away_after_discovery_saves_nothing() {
+    let (app, s, lib, park) = settled_library();
+    let before = rows(&app);
+    let ends = stops(&app);
+    park.store(true, Ordering::SeqCst);
+    let sub = app.ops().scan().subscribe(false).unwrap();
+    eventually("the first album", || app.ops().scan().status().scanned >= 1);
+    let away = s.tmp.path().join("library-away");
+    std::fs::rename(&lib, &away).unwrap();
+    park.store(false, Ordering::SeqCst);
+    let events: Vec<ScanEvent> = sub.collect();
+    assert_saved_nothing(&app, &events, &before, &ends);
+    std::fs::rename(&away, &lib).unwrap();
+    assert_back(&app, &before);
+}
+
+#[test]
+fn a_full_rescan_of_a_library_that_is_gone_saves_nothing() {
+    let (app, s, lib, _park) = settled_library();
+    let before = rows(&app);
+    let ends = stops(&app);
+    let away = s.tmp.path().join("library-away");
+    std::fs::rename(&lib, &away).unwrap();
+    app.ops().scan().rescan().unwrap();
+    let events = following(app.ops().scan().follow());
+    assert_saved_nothing(&app, &events, &before, &ends);
+    std::fs::rename(&away, &lib).unwrap();
+    assert_back(&app, &before);
+}
+
+#[test]
+fn a_full_rescan_of_an_emptied_library_saves_nothing() {
+    let (app, s, lib, _park) = settled_library();
+    let before = rows(&app);
+    let ends = stops(&app);
+    let away = s.tmp.path().join("away");
+    move_albums(&lib, &away);
+    app.ops().scan().rescan().unwrap();
+    let events = following(app.ops().scan().follow());
+    assert_saved_nothing(&app, &events, &before, &ends);
+    move_albums(&away, &lib);
+    assert_back(&app, &before);
+}

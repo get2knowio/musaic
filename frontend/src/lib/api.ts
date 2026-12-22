@@ -105,6 +105,13 @@ export function getAlbumResolution(
   );
 }
 
+/** What the resolver already holds for the album, or `null`: looks nothing up. */
+export function getStoredResolution(id: string): Promise<AlbumResolution | null> {
+  return request<AlbumResolution | null>(
+    `/api/albums/${encodeURIComponent(id)}/resolution/stored`,
+  );
+}
+
 /**
  * Explicit user-initiated removal of an album from the cache. Drops
  * the row + cascade-deletes its fingerprints, track tags, and
@@ -155,6 +162,12 @@ export function rescanLibrary(): Promise<{ status: string; library_dir: string }
   return request("/api/scan/rescan", { method: "POST" });
 }
 
+/** Start a scan unless one runs; answers the scan's state and streams nothing.
+ *  Only `lib/scanSession.ts` calls it. */
+export function startScan(): Promise<ScanStatusResponse> {
+  return request<ScanStatusResponse>("/api/scan/start", { method: "POST" });
+}
+
 /** The scan's state now (one read; its progress arrives on the scan stream). */
 export function getScanStatus(): Promise<ScanStatusResponse> {
   return request<ScanStatusResponse>("/api/scan/status");
@@ -167,15 +180,6 @@ export function cancelScan(): Promise<ScanCancelResponse> {
 
 export function getFingerprintPoolStatus(): Promise<FingerprintPoolStatus> {
   return request<FingerprintPoolStatus>("/api/fingerprint-pool/status");
-}
-
-/** Whether the one-time "add an AcoustID key" prompt was dismissed. */
-export function getAcoustidPrompt(): Promise<{ dismissed: boolean }> {
-  return request("/api/prompts/acoustid");
-}
-
-export function dismissAcoustidPrompt(): Promise<{ dismissed: boolean }> {
-  return request("/api/prompts/acoustid/dismiss", { method: "POST" });
 }
 
 /** The light/dark theme and Library tile size; null: never chosen. */

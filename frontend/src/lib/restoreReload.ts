@@ -6,13 +6,13 @@
  * the open page that every album, track, finding, job, setting and
  * vocabulary row may have changed. The App-level SSE connections do
  * survive, but state outside TanStack Query does not refresh by
- * invalidation: the Library grid's scan-stream state and its once-per-
- * session scan flag (hooks/useScanStream.ts), the remembered library URL
+ * invalidation: the Library grid's scan-stream state and the scan
+ * session (lib/scanSession.ts), the remembered library URL
  * (it may name an album the restored database no longer has) and the
  * open dialogs. The restore also stops the fingerprint pool, which only a
  * scan starts again. A reload resets all of it, reconnects the streams,
- * and the first Library visit runs the session's scan, which is what the
- * Python version's "refresh the page" advice did.
+ * and the reload runs the startup scan (hooks/useStartupScan.ts), which is
+ * what the Python version's "refresh the page" advice did.
  *
  * The confirmation is carried across the reload in sessionStorage and
  * shown once by `takeRestoreNotice()`.

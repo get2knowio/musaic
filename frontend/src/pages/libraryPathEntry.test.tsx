@@ -16,7 +16,11 @@ vi.mock("sonner", () => ({
   toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn(), warning: vi.fn() }),
 }));
 
+import { toast } from "sonner";
+
 import LibraryPage from "@/pages/Library";
+import { resetScanSession } from "@/lib/scanSession";
+import { resetScanActivity } from "@/lib/scanActivity";
 import SettingsPage from "@/pages/Settings";
 import { MockEventSource } from "@/test/setup";
 import type { AppConfig } from "@/lib/types";
@@ -42,6 +46,8 @@ function json(body: unknown, status = 200): Response {
 beforeEach(() => {
   calls = [];
   configRefusal = null;
+  resetScanSession();
+  resetScanActivity();
   MockEventSource.instances.length = 0;
   configAfterSave = { library_dir: PICKED, exists: true } as AppConfig;
   vi.stubGlobal(
@@ -53,6 +59,7 @@ beforeEach(() => {
       if (url === "/api/config" && method === "POST") {
         return configRefusal ? json({ detail: configRefusal }, 400) : json(configAfterSave);
       }
+      if (url === "/api/scan/start") return json({ status: "running", total: 0, scanned: 0, error: null });
       if (String(url).startsWith("/api/albums")) {
         return json({ albums: [], count: 0, library_dir: PICKED, scanned_at: null });
       }
@@ -86,7 +93,8 @@ function renderLibrary(config: AppConfig = { library_dir: null, exists: false } 
   );
 }
 
-const scanStreams = () => MockEventSource.instances.filter((e) => e.url.startsWith("/api/scan/stream"));
+const scanStarts = () => calls.filter((c) => c.url === "/api/scan/start" && c.method === "POST");
+const openedStreams = () => MockEventSource.instances.filter((e) => e.url.startsWith("/api/scan/stream"));
 
 describe("library path entry", () => {
   it("browser: the empty state has the text field (no Settings link, no picker) and saving scans at once", async () => {
@@ -100,11 +108,12 @@ describe("library path entry", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
-    await waitFor(() => expect(scanStreams().length).toBe(1));
+    await waitFor(() => expect(scanStarts().length).toBe(1));
+    expect(openedStreams()).toHaveLength(0);
     const post = calls.find((c) => c.url === "/api/config" && c.method === "POST");
     expect(post?.body).toEqual({ library_dir: PICKED });
     // The grid replaced the empty state.
-    expect(screen.queryByText("Configure your library")).toBeNull();
+    expect(screen.queryByText("Where's your music?")).toBeNull();
   });
 
   it("desktop window: a native folder picker saves the chosen folder; no browser help text", async () => {
@@ -113,7 +122,8 @@ describe("library path entry", () => {
     expect(screen.queryByText(BROWSER_HELP)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Choose music folder…" }));
 
-    await waitFor(() => expect(scanStreams().length).toBe(1));
+    await waitFor(() => expect(scanStarts().length).toBe(1));
+    expect(openedStreams()).toHaveLength(0);
     const order = calls.filter((c) => c.method === "POST").map((c) => c.url);
     expect(order.slice(0, 2)).toEqual(["/__musaic/dialog/folder", "/api/config"]);
     expect(calls.find((c) => c.url === "/api/config")?.body).toEqual({ library_dir: PICKED });
@@ -123,14 +133,65 @@ describe("library path entry", () => {
     (window as { __musaicDesktop?: unknown }).__musaicDesktop = Object.freeze({ folderPicker: true });
     vi.mocked(fetch).mockImplementation(async (url, init) => {
       calls.push({ url: String(url), method: init?.method ?? "GET", body: undefined });
-      return json({ path: null });
+      return url === "/__musaic/dialog/folder" ? json({ path: null }) : json({ detail: "not found" }, 404);
     });
     renderLibrary();
     fireEvent.click(screen.getByRole("button", { name: "Choose music folder…" }));
     await waitFor(() => expect(calls.some((c) => c.url === "/__musaic/dialog/folder")).toBe(true));
     await new Promise((r) => setTimeout(r, 20));
     expect(calls.some((c) => c.url === "/api/config")).toBe(false);
-    expect(screen.getByText("Configure your library")).toBeInTheDocument();
+    expect(screen.getByText("Where's your music?")).toBeInTheDocument();
+  });
+
+  it("a cancelled chooser sends nothing, shows nothing and returns focus to its button", async () => {
+    (window as { __musaicDesktop?: unknown }).__musaicDesktop = Object.freeze({ folderPicker: true });
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      calls.push({ url: String(url), method: init?.method ?? "GET", body: undefined });
+      return url === "/__musaic/dialog/folder" ? json({ path: null }) : json({ detail: "not found" }, 404);
+    });
+    renderLibrary();
+    const choose = screen.getByRole("button", { name: "Choose music folder…" });
+    choose.focus();
+    fireEvent.click(choose);
+    await waitFor(() => expect(choose).toHaveFocus());
+    expect(calls.filter((c) => c.method === "POST").map((c) => c.url)).toEqual(["/__musaic/dialog/folder"]);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Library directory path" })).toBeNull();
+  });
+
+  it("a chooser that cannot open says why and focuses the path field", async () => {
+    (window as { __musaicDesktop?: unknown }).__musaicDesktop = Object.freeze({ folderPicker: true });
+    vi.mocked(fetch).mockImplementation(async (url) =>
+      url === "/__musaic/dialog/folder" ? json({ detail: "no chooser" }, 500) : json({ detail: "not found" }, 404),
+    );
+    renderLibrary();
+    fireEvent.click(screen.getByRole("button", { name: "Choose music folder…" }));
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Library directory path" })).toHaveFocus());
+    expect(toast.error).toHaveBeenCalledWith("Couldn't open the folder picker", expect.anything());
+  });
+
+  it("a save refused because a scan runs says a scan is running", async () => {
+    configRefusal =
+      "Cannot restore the database while a scan, check run, apply or other change to the library is in progress. Try again when it finishes.";
+    renderLibrary();
+    const field = screen.getByRole("textbox", { name: "Library directory path" });
+    fireEvent.change(field, { target: { value: PICKED } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("A scan or other work on the library is running");
+    expect(alert).not.toHaveTextContent("restore");
+    await waitFor(() => expect(field).toHaveFocus());
+  });
+
+  it("after a save the list region has focus; choosing the folder in use starts at most one scan", async () => {
+    renderLibrary();
+    const field = screen.getByRole("textbox", { name: "Library directory path" });
+    fireEvent.change(field, { target: { value: PICKED } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    fireEvent.keyDown(field, { key: "Enter" });
+    await waitFor(() => expect(scanStarts()).toHaveLength(1));
+    await waitFor(() => expect(document.activeElement).toHaveAttribute("data-library-list"));
+    expect(scanStarts()).toHaveLength(1);
   });
 
   it("a refused path shows the reason beside the field, keeps what was typed, and a retry works", async () => {
@@ -143,15 +204,17 @@ describe("library path entry", () => {
     expect(alert).toHaveTextContent("Not saved. There is no folder at /nope.");
     expect(field).toHaveAttribute("aria-invalid", "true");
     expect(field).toHaveValue("/nope");
-    expect(scanStreams().length).toBe(0);
-    expect(screen.getByText("Configure your library")).toBeInTheDocument();
+    expect(scanStarts().length).toBe(0);
+    expect(screen.getByText("Where's your music?")).toBeInTheDocument();
+    await waitFor(() => expect(field).toHaveFocus());
 
     // Typing clears the message; a good path then saves and scans.
     configRefusal = null;
     fireEvent.change(field, { target: { value: PICKED } });
     expect(screen.queryByRole("alert")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(scanStreams().length).toBe(1));
+    await waitFor(() => expect(scanStarts().length).toBe(1));
+    expect(openedStreams()).toHaveLength(0);
   });
 
   it("an unreadable folder is explained in plain words", async () => {

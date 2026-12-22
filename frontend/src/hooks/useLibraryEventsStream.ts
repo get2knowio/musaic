@@ -9,7 +9,9 @@
  * Division of responsibility with useChecksStream:
  *
  *   useLibraryEventsStream owns the caches an event says changed —
- *     ["albums-snapshot"], ["tracks", id], ["album-resolution", id], and,
+ *     ["albums-snapshot"], ["tracks", id], ["album-resolution", id] (what
+ *     the resolver holds; ["album-lookup", id], the answer to a lookup the
+ *     collector asked for, is left alone: see useAlbumResolution.ts), and,
  *     on ChecksRerunFinished, ["findings"], ["checks"], ["check"]
  *   useChecksStream keeps what the bus does not carry: the live state of a
  *     running check (the ["checks"] summary on every run start / end),
@@ -56,7 +58,7 @@
  *                                       (prefix-matched; the payload names
  *                                       the checks and albums but every
  *                                       open findings view refetches).
- *   SettingsChanged(keys)             → ["settings"], ["acoustid-prompt"],
+ *   SettingsChanged(keys)             → ["settings"],
  *                                       ["ui-prefs"]
  *   AgentStateChanged(what, ids)      → ["agent", what] (pairings, approvals,
  *                                       activity or changes; prefix-matched,
@@ -91,7 +93,7 @@
 import { useEffect } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 
-import { ACOUSTID_PROMPT_QUERY_KEY } from "./useAcoustidPrompt";
+import { noteChecksFinished } from "@/lib/scanActivity";
 import { UI_PREFS_QUERY_KEY } from "./useUiPrefs";
 import { CHECKS_QUERY_KEY, FINDINGS_QUERY_KEY } from "./useChecks";
 import { SETTINGS_QUERY_KEY } from "./useJobs";
@@ -244,6 +246,7 @@ export function useLibraryEventsStream() {
     es.addEventListener("ChecksRerunFinished", () => {
       // Findings are written by the time this arrives. A refetch that
       // useChecksStream's run-ended invalidation already started is reused.
+      noteChecksFinished();
       const reuse = { cancelRefetch: false };
       qc.invalidateQueries({ queryKey: FINDINGS_QUERY_KEY }, reuse);
       qc.invalidateQueries({ queryKey: CHECKS_QUERY_KEY }, reuse);
@@ -252,7 +255,6 @@ export function useLibraryEventsStream() {
     es.addEventListener("SettingsChanged", () => {
       // Another window saved a key or dismissed the AcoustID prompt.
       qc.invalidateQueries({ queryKey: SETTINGS_QUERY_KEY });
-      qc.invalidateQueries({ queryKey: ACOUSTID_PROMPT_QUERY_KEY });
       qc.invalidateQueries({ queryKey: UI_PREFS_QUERY_KEY });
     });
     es.addEventListener("AgentStateChanged", (ev) => {

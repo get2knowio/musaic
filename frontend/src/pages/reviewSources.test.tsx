@@ -236,27 +236,27 @@ describe("library configuration", () => {
     answers["/api/config"] = FAIL;
     renderLibrary(client());
     expect(await screen.findByRole("heading", { name: "Couldn't load the library settings" })).toBeTruthy();
-    expect(screen.queryByText("Configure your library")).toBeNull();
+    expect(screen.queryByText("Where's your music?")).toBeNull();
     expect(screen.queryByRole("textbox", { name: "Library directory path" })).toBeNull();
     answers["/api/config"] = { library_dir: null, exists: false } satisfies AppConfig;
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByRole("heading", { name: "Configure your library" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Where's your music?" })).toBeTruthy();
   });
 
   it("an unconfigured library offers setup", () => {
     const qc = client();
     qc.setQueryData(["config"], { library_dir: null, exists: false });
     renderLibrary(qc);
-    expect(screen.getByRole("heading", { name: "Configure your library" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Where's your music?" })).toBeTruthy();
     expect(screen.getByRole("textbox", { name: "Library directory path" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
   });
 
   it("an unreachable folder offers recovery: try again, or choose another folder", async () => {
     const qc = client();
     qc.setQueryData(["config"], { library_dir: "/Volumes/Music", exists: false });
     renderLibrary(qc);
-    expect(screen.getByRole("heading", { name: "Library folder not found" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Can't reach your music folder" })).toBeTruthy();
     expect(screen.getByText("/Volumes/Music")).toBeTruthy();
     // Reconnecting leads; choosing another folder is a separate action.
     expect(screen.queryByRole("textbox", { name: "Library directory path" })).toBeNull();
@@ -266,7 +266,7 @@ describe("library configuration", () => {
     );
     answers["/api/config"] = { library_dir: "/Volumes/Music", exists: true } satisfies AppConfig;
     answers["/api/albums"] = { albums: [], count: 0, library_dir: "/Volumes/Music", scanned_at: null };
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-    await waitFor(() => expect(screen.queryByRole("heading", { name: "Library folder not found" })).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "Can't reach your music folder" })).toBeNull());
   });
 });

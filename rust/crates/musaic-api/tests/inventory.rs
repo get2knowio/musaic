@@ -179,6 +179,12 @@ fn the_extra_route_list_is_exactly_this() {
             // Deliberate addition: following a scan without starting one
             // (issue #332).
             "GET /api/scan/follow",
+            // Deliberate addition (spec 009): starting a scan without
+            // subscribing to it.
+            "POST /api/scan/start",
+            // Deliberate addition (spec 009): the held resolution, so opening
+            // an album looks nothing up.
+            "GET /api/albums/{album_id}/resolution/stored",
             // Deliberate addition: the background check sweep's progress
             // (issue #187).
             "GET /api/checks/sweep",

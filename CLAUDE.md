@@ -305,7 +305,13 @@ refreshed only on the event published after them. `useChecksStream.ts`
 (`/api/checks/stream`) stays for what the bus does not carry: a running check's state
 (every run start and end), ignore / unignore, and the sweep's progress; its invalidation
 of findings at the end of a run overlaps the bus path, so the bus handler reuses a
-refetch already in flight (`cancelRefetch: false`). Mutation
+refetch already in flight (`cancelRefetch: false`). One thing no event refreshes is the
+answer to an album lookup the user asked for (`GET /api/albums/{id}/resolution`, which
+contacts MusicBrainz and stores the match): it is kept under `["album-lookup", id]`
+(`frontend/src/hooks/useAlbumResolution.ts`), outside the invalidation map, because the
+lookup's own `AlbumMbAnchorSet` would discard it and no event may start a lookup. Opening an
+album reads only what is held (`…/resolution/stored`). The UI's only starter of a scan is
+`frontend/src/lib/scanSession.ts`. Mutation
 handlers in the UI do not call `invalidateQueries`. Caches kept fresh this way use
 `staleTime: Infinity`; any other stale time in `frontend/src/hooks/` needs a comment
 saying why.
@@ -325,8 +331,11 @@ nothing and nobody is marked Missing from a partial walk.
   the sanity check, cancellation and the scan stream's events (`start`, `album`,
   `progress`, `marked_missing`, `cancelling`, then exactly one of `done` / `aborted` /
   `cancelled` / `error`): `musaic-services/src/scan.rs` (module docs). Routes
-  `GET /api/scan/status`, `GET /api/scan/stream`, `POST /api/scan/rescan`,
-  `POST /api/scan/cancel`: `musaic-api/src/routes/library.rs`.
+  `GET /api/scan/status`, `GET /api/scan/stream`, `GET /api/scan/follow`,
+  `POST /api/scan/start`, `POST /api/scan/rescan`, `POST /api/scan/cancel`:
+  `musaic-api/src/routes/library.rs`. The UI starts with `start` / `rescan` and watches
+  with `follow`; watching never starts a scan there. A scan whose library folder goes away
+  (not listable when it would save) ends `aborted` and saves nothing.
 - Checks: `musaic-checks/src/runner.rs` drops Missing albums from scope and keeps their
   open findings; SQL-only checks filter `missing_since IS NULL` themselves.
 - Two paths drop a row, and nothing else may: the user's "Remove from library"

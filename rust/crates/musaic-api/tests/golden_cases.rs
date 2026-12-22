@@ -282,6 +282,21 @@ fn rules() -> Vec<Rule> {
             },
         },
         Rule {
+            why: "deliberate change: a resolution whose MusicBrainz request failed says \
+              \"incomplete\": true, so the UI never reports an unreachable catalog as \
+              no match (the recorded lookup is offline)",
+            count: 1,
+            applies: |c| {
+                c["request"]["path"]
+                    .as_str()
+                    .is_some_and(|p| p.ends_with("/resolution"))
+                    && c["response"]["status"] == 200
+            },
+            apply: |r| {
+                r["json"]["incomplete"] = json!(true);
+            },
+        },
+        Rule {
             why: "Musaic has no built-in model, so check descriptions, the unanchored trace \
               note and unanchored tags-out-of-sync summaries are shown without AI wording \
               (tests/common/ai_wording.rs)",

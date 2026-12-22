@@ -466,7 +466,8 @@ pub fn stored_album_resolution(
 /// here: with an AcoustID key the parts fingerprint the album (stored,
 /// `TrackFingerprinted`) and vote. `parts` builds the resolver's parts
 /// (reading the AcoustID key) only once the album has resolved. A resolver
-/// failure is `Internal`.
+/// failure is `Internal`. The flag says a MusicBrainz request failed on the
+/// way, so the resolution may be incomplete.
 pub fn album_resolution(
     conn: &Connection,
     library_dir: &dyn Fn() -> Option<String>,
@@ -475,13 +476,13 @@ pub fn album_resolution(
     album_id: &str,
     hint: &str,
     force: bool,
-) -> Result<musaic_resolve::AlbumResolution, OpError> {
+) -> Result<(musaic_resolve::AlbumResolution, bool), OpError> {
     let lib = library_dir();
     resolve_album_dict(conn, lib.as_deref(), album_id, order)?;
-    let r = parts()
-        .resolve(conn, lib.as_deref(), album_id, hint, force)
+    let (r, incomplete) = parts()
+        .resolve_checked(conn, lib.as_deref(), album_id, hint, force)
         .map_err(OpError::internal)?;
-    Ok((*r).clone())
+    Ok(((*r).clone(), incomplete))
 }
 
 // ---------------------------------------------------------------- renames

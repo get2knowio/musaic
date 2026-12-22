@@ -1,0 +1,157 @@
+/**
+ * The one status the Library shows above its list (spec 009,
+ * contracts/scan-status.md). Pure: the first row that matches wins.
+ */
+import type { ScanActivity } from "@/lib/scanActivity";
+import { itemsText } from "@/hooks/useReview";
+
+export type ScanStatusKind =
+  | "none"
+  | "scanning"
+  | "checking"
+  | "complete"
+  | "verified-empty"
+  | "partial"
+  | "cancelled"
+  | "failed"
+  | "lost-contact";
+
+export type ScanStatusAction = "cancel" | "review" | "scan-again" | "check-again" | "choose-folder";
+
+export interface ShownScanStatus {
+  kind: ScanStatusKind;
+  headline: string;
+  detail: string | null;
+  /** Numbers that change while the status does not; never announced. */
+  progress: string | null;
+  action: ScanStatusAction | null;
+  dismissible: boolean;
+}
+
+export interface ScanStatusInput {
+  record: ScanActivity;
+  /** Saved albums; null while the list is not loaded. */
+  albumCount: number | null;
+  /** When the stored snapshot was scanned. */
+  scannedAt: string | null;
+  sweep: string | undefined;
+  review: { count: number; lowerBound: boolean; allClear: boolean };
+  /** The first scan of a newly chosen folder. */
+  firstScan: boolean;
+  /** The `endedAt` of the scan whose status was dismissed. */
+  dismissed: number | null;
+  folder: string;
+}
+
+const NONE: ShownScanStatus = {
+  kind: "none",
+  headline: "",
+  detail: null,
+  progress: null,
+  action: null,
+  dismissible: false,
+};
+
+const albums = (n: number) => `${n} ${n === 1 ? "album" : "albums"}`;
+const sentence = (s: string) => s.replace(/\.?\s*$/, ".");
+
+export function shownStatus(input: ScanStatusInput): ShownScanStatus {
+  const { record, albumCount, review } = input;
+  const show = (kind: ScanStatusKind, rest: Partial<ShownScanStatus>): ShownScanStatus => ({
+    ...NONE,
+    kind,
+    ...rest,
+  });
+  const kept =
+    albumCount !== null && albumCount > 0
+      ? `The library still shows its previous scan (${albums(albumCount)}).`
+      : null;
+
+  switch (record.phase) {
+    case "lost":
+      return show("lost-contact", {
+        headline: "Lost contact with the scan.",
+        detail: "It may still be running. Nothing is started to find out.",
+        action: "check-again",
+      });
+    case "starting":
+    case "running":
+    case "cancelling":
+      return show("scanning", {
+        headline: record.phase === "cancelling" ? "Cancelling…" : "Scanning your music…",
+        progress: record.total > 0 ? `${record.scanned} of ${record.total} folders read.` : null,
+        detail: "You can browse what is already here.",
+        action: "cancel",
+      });
+    case "cancelled":
+      return show("cancelled", {
+        headline: "Scan cancelled. Nothing was saved.",
+        detail: kept,
+        action: "scan-again",
+      });
+    case "error":
+    case "aborted": {
+      const stopped = record.phase === "aborted";
+      return show("failed", {
+        headline: stopped ? "Scan stopped without saving." : "The scan failed. Nothing was saved.",
+        detail: [
+          record.message ? sentence(record.message) : null,
+          "No album was marked missing.",
+          kept,
+          stopped ? "Check that the drive is connected, then scan again." : null,
+        ]
+          .filter(Boolean)
+          .join(" "),
+        action: "scan-again",
+      });
+    }
+    case "done":
+    case "idle":
+      break;
+  }
+
+  if (albumCount === null) return NONE;
+  if (albumCount === 0) {
+    // A folder never scanned is not known to be empty.
+    if (record.phase !== "done" && !input.scannedAt) return NONE;
+    return show("verified-empty", {
+      headline: "No FLAC albums in this folder",
+      detail: `Musaic read ${input.folder} and found no folders with FLAC files. Each album should be a folder of .flac files somewhere inside it.`,
+      action: "choose-folder",
+    });
+  }
+  if (record.phase !== "done") return NONE;
+  if (input.dismissed !== null && input.dismissed === record.endedAt) return NONE;
+
+  const toReview = review.count > 0 ? ("review" as const) : null;
+  const complete = `${input.firstScan ? "First scan" : "Scan"} complete: ${albums(albumCount)} in your library.`;
+  if (record.skipped > 0) {
+    const s = record.skipped;
+    return show("partial", {
+      headline: `Scan saved: ${albums(albumCount)}. ${s} ${s === 1 ? "item was" : "items were"} skipped.`,
+      detail:
+        "Their names cannot be stored (not valid text). They are listed in the app's log. Everything else was read.",
+      action: toReview,
+      dismissible: true,
+    });
+  }
+  if (input.sweep === "running" || input.sweep === "waiting") {
+    return show("checking", {
+      headline: complete,
+      detail: "Checks are running in the background; what they find is listed in Review.",
+      action: toReview,
+      dismissible: true,
+    });
+  }
+  return show("complete", {
+    headline: complete,
+    detail:
+      review.count > 0
+        ? `Checks found ${itemsText(review.count, review.lowerBound)} to review.`
+        : input.sweep === "idle" && review.allClear
+          ? "Checks found nothing to review."
+          : null,
+    action: toReview,
+    dismissible: true,
+  });
+}

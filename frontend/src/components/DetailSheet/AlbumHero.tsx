@@ -1,16 +1,19 @@
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { ChevronDown, ImagePlus, Music, Sparkles, Tag as TagIcon, Upload } from "lucide-react";
+import { ACTION_EFFECTS } from "@/lib/actionEffects";
 import { coverUrl } from "@/lib/api";
 import GenreTags from "@/components/GenreTags";
 import { useAlbumTags } from "@/hooks/useVocabulary";
 import { displayArtist } from "@/lib/albumFields";
-import type { Album } from "@/lib/types";
+import type { Album, AlbumResolution } from "@/lib/types";
 import CoverUploadDialog from "./CoverUploadDialog";
 import ResolutionBadge from "./ResolutionBadge";
 
 interface AlbumHeroProps {
   album: Album;
+  /** The held or looked-up resolution, for the badge. */
+  resolution?: AlbumResolution;
   /** Show the MusicBrainz cover as a row in the corrections, to preview
    *  and apply there. Omitted when MusicBrainz has no cover to offer or it
    *  is already proposed. */
@@ -29,7 +32,7 @@ interface AlbumHeroProps {
  * upload / paste / URL (`CoverUploadDialog`) and cover research. A Missing album has no Cover control: its files cannot be
  * written.
  */
-export default function AlbumHero({ album, onUseMusicBrainzCover, onRequestCoverResearch }: AlbumHeroProps) {
+export default function AlbumHero({ album, resolution, onUseMusicBrainzCover, onRequestCoverResearch }: AlbumHeroProps) {
   const artist = album.is_compilation
     ? "Various Artists"
     : displayArtist(album, "Unknown artist");
@@ -43,9 +46,8 @@ export default function AlbumHero({ album, onUseMusicBrainzCover, onRequestCover
 
   const [uploadOpen, setUploadOpen] = useState(false);
   // Missing: a cover change is an apply (refused with 409), so there is no
-  // Cover control. The resolution chip is left out too: the resolver reads
-  // the tracks from disk, and it only steers the actions a Missing album
-  // does not offer.
+  // Cover control. The resolution chip is left out too: it only steers the
+  // actions a Missing album does not offer.
   const isMissing = !!album.missing_since;
 
   return (
@@ -91,7 +93,7 @@ export default function AlbumHero({ album, onUseMusicBrainzCover, onRequestCover
               Compilation
             </span>
           )}
-          {!isMissing && <ResolutionBadge albumId={album.id} />}
+          {!isMissing && <ResolutionBadge album={album} resolution={resolution} />}
         </div>
         {/* Not a heading: the panel's header carries the album title as
             its h2 (the panel's label and keyboard focus target). */}
@@ -151,6 +153,7 @@ function CoverMenu({
   // the button. A dialog opened earlier would lose focus to the menu's own
   // focus return, and would not know where to return it when it closes.
   const trigger = useRef<HTMLButtonElement>(null);
+  const effectId = useId();
   const pending = useRef<(() => void) | null>(null);
   return (
     <DropdownMenu.Root>
@@ -180,11 +183,11 @@ function CoverMenu({
           }}
         >
           {onUseMusicBrainzCover && (
-            <DropdownMenu.Item className={item} onSelect={() => { pending.current = onUseMusicBrainzCover; }}>
+            <DropdownMenu.Item className={item} aria-describedby={effectId} onSelect={() => { pending.current = onUseMusicBrainzCover; }}>
               <ImagePlus className="w-3.5 h-3.5" /> Use MusicBrainz cover
             </DropdownMenu.Item>
           )}
-          <DropdownMenu.Item className={item} onSelect={() => { pending.current = onUpload; }}>
+          <DropdownMenu.Item className={item} aria-describedby={effectId} onSelect={() => { pending.current = onUpload; }}>
             <Upload className="w-3.5 h-3.5" /> Upload, paste or URL…
           </DropdownMenu.Item>
           {onRequestCoverResearch && (
@@ -192,6 +195,9 @@ function CoverMenu({
               <Sparkles className="w-3.5 h-3.5" /> Request cover research…
             </DropdownMenu.Item>
           )}
+          <p id={effectId} className="px-2.5 py-1.5 mt-1 border-t border-line text-xs text-fg-3 leading-snug max-w-64">
+            {ACTION_EFFECTS.artwork.statement}
+          </p>
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>

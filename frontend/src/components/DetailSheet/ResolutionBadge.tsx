@@ -1,53 +1,35 @@
 /**
- * Compact chip showing the album's metadata-resolution status.
+ * Compact chip showing whether the album is matched in MusicBrainz. It reads
+ * what is already known — the album record's saved match, and the held or
+ * looked-up resolution — and asks for nothing: with neither, it says nothing.
  *
- * Green/anchored states mean the resolver can propose MusicBrainz
- * corrections in the panel; amber/unanchored means it cannot.
+ * Green means the resolver can propose MusicBrainz corrections in the panel;
+ * blue means an anchor without every track aligned.
  *
  * Hover shows a plain-language explanation of the chip's state plus
  * the resolver trace (`notes` array) so a curious user can see
  * exactly how Musaic got here without opening any other UI surface.
  */
-import { CheckCircle2, CircleSlash, Loader2, ShieldQuestion } from "lucide-react";
+import { CheckCircle2, ShieldQuestion } from "lucide-react";
 
-import { useAlbumResolution } from "@/hooks/useAlbumResolution";
+import type { Album, AlbumResolution } from "@/lib/types";
 
 interface Props {
-  albumId: string;
+  album: Album;
+  resolution?: AlbumResolution;
 }
 
-export default function ResolutionBadge({ albumId }: Props) {
-  const { data: resolution, isLoading, isFetching, error, refetch } = useAlbumResolution(albumId);
-
-  if (isLoading) {
+export default function ResolutionBadge({ album, resolution }: Props) {
+  if (!resolution?.anchor && album.mb_release_group_mbid) {
     return (
-      <Chip tone="neutral" title="Looking up this album in MusicBrainz and via per-track AcoustID fingerprints…">
-        <Loader2 className="w-3 h-3 spin" />
-        <span>Resolving</span>
+      <Chip tone="green" title="Matched to a MusicBrainz release group, saved for this album.">
+        <CheckCircle2 className="w-3 h-3" />
+        <span>Identified</span>
       </Chip>
     );
   }
-
-  if (error || !resolution) {
-    // The lookup didn't answer (409 while a database restore runs, or a
-    // transport failure). That says nothing about whether the album is
-    // identified, so don't claim "Not identified": say the lookup is
-    // unavailable, give the server's reason, and let a click retry it.
-    const detail = (error as Error)?.message ?? "Resolution unavailable";
-    const busy = (error as { status?: number } | null)?.status === 409;
-    return (
-      <button
-        type="button"
-        onClick={() => { void refetch(); }}
-        disabled={isFetching}
-        title={`${busy ? "Musaic is busy and couldn't look this album up." : "Couldn't fetch the resolver result for this album."}\n${detail}\n\nClick to try again.`}
-        className="mono text-[11px] inline-flex items-center gap-1 px-2 py-0.5 rounded-full whitespace-nowrap border bg-bg-3 text-fg-3 border-line hover:text-fg transition disabled:opacity-60"
-      >
-        {isFetching ? <Loader2 className="w-3 h-3 spin" /> : <CircleSlash className="w-3 h-3" />}
-        <span>{busy ? "Lookup busy" : "Lookup failed"}</span>
-      </button>
-    );
-  }
+  // Nothing held, or a lookup that could not reach the catalog: no claim.
+  if (!resolution || (!resolution.anchor && resolution.incomplete)) return null;
 
   const trace = resolution.notes.join("\n") || "No trace available";
 
@@ -109,7 +91,7 @@ function Chip({
   title,
   children,
 }: {
-  tone: "green" | "blue" | "amber" | "neutral";
+  tone: "green" | "blue" | "amber";
   title: string;
   children: React.ReactNode;
 }) {
@@ -117,7 +99,6 @@ function Chip({
     green:   "bg-emerald-500/10 text-emerald-400 border-emerald-500/30",
     blue:    "bg-accent/10 text-accent border-accent/30",
     amber:   "bg-amber-500/10 text-amber-400 border-amber-500/30",
-    neutral: "bg-bg-3 text-fg-3 border-line",
   }[tone];
 
   return (

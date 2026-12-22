@@ -5,7 +5,7 @@
  * library" asks in a dialog, then sends DELETE /api/albums/{id} and closes.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 
@@ -14,6 +14,8 @@ vi.mock("sonner", () => ({
 }));
 
 import AlbumPanel from "./index";
+import { noteScanEvent, resetScanActivity } from "@/lib/scanActivity";
+import { resetScanSession } from "@/lib/scanSession";
 import { resetApplyRegistryForTests } from "@/lib/applyRegistry";
 import { makeAlbum, makeJob } from "@/test/fixtures";
 import type { Album, AppConfig, Job } from "@/lib/types";
@@ -33,12 +35,22 @@ function json(body: unknown, status = 200): Response {
 
 let fetchMock: ReturnType<typeof vi.fn>;
 
+let scanStatus: string;
+let research: unknown[];
+
 beforeEach(() => {
   resetApplyRegistryForTests();
+  resetScanActivity();
+  resetScanSession();
+  scanStatus = "idle";
+  research = [];
   fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     if (url === "/api/albums/gone" && init?.method === "DELETE") {
       return json({ ok: true, deleted_album_id: "gone" });
     }
+    if (url === "/api/scan/status") return json({ status: scanStatus, total: 0, scanned: 0, error: null });
+    if (url === "/api/scan/start") return json({ status: "running", total: 0, scanned: 0, error: null });
+    if (url === "/api/research/work") return json(research);
     return json({ detail: "not found" }, 404);
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -48,7 +60,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function renderPanel(album: Album, jobs: Job[] = []) {
+function renderPanel(album: Album, jobs: Job[] = [], lastScanned: string | null = null) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   qc.setQueryData(["config"], { library_dir: "/music", exists: true } as AppConfig);
   qc.setQueryData(["jobs"], jobs);
@@ -56,27 +68,37 @@ function renderPanel(album: Album, jobs: Job[] = []) {
   render(
     <QueryClientProvider client={qc}>
       <MemoryRouter>
-        <AlbumPanel album={album} onClose={onClose} />
+        <AlbumPanel album={album} onClose={onClose} lastScanned={lastScanned} />
       </MemoryRouter>
     </QueryClientProvider>,
   );
   return { onClose };
 }
 
+const START = { type: "start", library_dir: "/music", total: 8, cached_count: 8, force: false } as const;
 const panel = () => screen.getByRole("complementary");
+const notice = () => within(panel()).getByRole("group", { name: "Folder not found" });
+const result = () => within(panel()).getByRole("status", { name: "Check result" });
+const starts = () => fetchMock.mock.calls.filter(([url]) => url === "/api/scan/start");
+const checkAgain = () => within(panel()).getByRole("button", { name: "Check again" });
+const openRemoval = async () => {
+  fireEvent.click(within(panel()).getByRole("button", { name: "Remove from library…" }));
+  return screen.findByRole("dialog");
+};
+const confirmRemoval = (dialog: HTMLElement) =>
+  fireEvent.click(within(dialog).getByRole("button", { name: "Remove from library" }));
 const deleteCalls = () =>
   fetchMock.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === "DELETE");
 
 describe("album panel for a Missing album", () => {
   it("says once that the folder is missing, where and since when, without promising an automatic return", () => {
     renderPanel(MISSING);
-    const notice = within(panel()).getByRole("status");
-    expect(notice).toHaveTextContent("Folder not found");
-    expect(notice).toHaveTextContent(
+    expect(notice()).toHaveTextContent("Folder not found");
+    expect(notice()).toHaveTextContent(
       `The library scan on ${new Date(MISSING.missing_since!).toLocaleDateString()} did not find this album at /music/Artist - Gone Album [FLAC].`,
     );
-    expect(notice).toHaveTextContent("If the folder is back at that path, the next scan brings the album back");
-    expect(notice).toHaveTextContent("A folder moved or renamed inside the library is added as a separate album");
+    expect(notice()).toHaveTextContent("If the folder is back at that path, the next scan brings the album back");
+    expect(notice()).toHaveTextContent("A folder moved or renamed inside the library is added as a separate album");
     expect(panel()).not.toHaveTextContent(/automatically|no action needed|Re-mount/i);
   });
 
@@ -117,11 +139,13 @@ describe("album panel for a Missing album", () => {
     fireEvent.click(remove);
 
     const dialog = await screen.findByRole("dialog", { name: "Remove “Gone Album” from Musaic?" });
-    expect(dialog).toHaveTextContent("This deletes Musaic’s record of the album from its database");
+    expect(dialog).toHaveTextContent("This removes Musaic's record of this one album. No other album is affected.");
     expect(dialog).toHaveTextContent("its MusicBrainz match, and the matches you rejected for it");
     expect(dialog).toHaveTextContent("its audio fingerprints");
-    expect(dialog).toHaveTextContent("the My Tags on its tracks");
+    expect(dialog).toHaveTextContent("Musaic's copy of the My Tags on its tracks");
     expect(dialog).toHaveTextContent("Your music files and folders are not touched.");
+    expect(dialog).toHaveTextContent("Findings and research history recorded for this album stay");
+    expect(dialog).toHaveTextContent("Its My Tags come back if the small file that holds them is still in the folder.");
     expect(dialog).not.toHaveTextContent(/blocklist/i);
     // A destructive confirm starts on Cancel.
     const cancel = within(dialog).getByRole("button", { name: "Cancel" });
@@ -145,23 +169,130 @@ describe("album panel for a Missing album", () => {
     expect(toast.success).toHaveBeenCalledWith("Removed from library", expect.anything());
   });
 
-  it("a failed removal keeps the panel and the dialog open and says why", async () => {
-    fetchMock.mockImplementation(async () => json({ detail: "Album 'gone' not in cache" }, 404));
+  it("Escape cancels: nothing is sent and focus returns", async () => {
+    renderPanel(MISSING);
+    const remove = within(panel()).getByRole("button", { name: "Remove from library…" });
+    remove.focus();
+    const dialog = await openRemoval();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(deleteCalls()).toHaveLength(0);
+    expect(document.activeElement).toBe(remove);
+  });
+
+  it.each(["running", "cancelling"])("refuses while a scan is %s, sending nothing", async (status) => {
+    scanStatus = status;
+    renderPanel(MISSING);
+    const dialog = await openRemoval();
+    confirmRemoval(dialog);
+    await waitFor(() =>
+      expect(within(dialog).getByRole("alert")).toHaveTextContent("A scan is running"),
+    );
+    expect(deleteCalls()).toHaveLength(0);
+  });
+
+  it("refuses while research for the album is unresolved", async () => {
+    research = [{ workId: "w1", albumId: "gone", state: "queued" }];
+    renderPanel(MISSING);
+    const dialog = await openRemoval();
+    confirmRemoval(dialog);
+    await waitFor(() => expect(within(dialog).getByRole("alert")).toHaveTextContent("research"));
+    expect(deleteCalls()).toHaveLength(0);
+  });
+
+  it("a refusal by the server is shown in the dialog, which stays open", async () => {
+    const answers = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      init?.method === "DELETE" ? json({ detail: "Album 'gone' not in cache" }, 404) : answers(url, init),
+    );
     const { onClose } = renderPanel(MISSING);
     fireEvent.click(within(panel()).getByRole("button", { name: "Remove from library…" }));
     const dialog = await screen.findByRole("dialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove from library" }));
 
-    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(within(dialog).getByRole("alert")).toHaveTextContent("Album 'gone' not in cache"),
+    );
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
 
   it("a Present album shows none of this", () => {
     renderPanel(makeAlbum({ id: "here", title: "Here" }));
-    expect(within(panel()).queryByRole("status")).toBeNull();
+    expect(within(panel()).queryByText("Folder not found")).toBeNull();
     expect(within(panel()).queryByRole("button", { name: /Remove from library/ })).toBeNull();
     expect(within(panel()).getByText("Tracks")).toBeInTheDocument();
     expect(within(panel()).getByRole("button", { name: "Change cover" })).toBeInTheDocument();
   });
+
+  it("offers no removal and no check for a Present album", () => {
+    renderPanel(makeAlbum({ id: "here" }));
+    expect(within(panel()).queryByRole("button", { name: /Check again|Remove from library/ })).toBeNull();
+  });
+});
+
+describe("Check again", () => {
+  it("says when the folder was last checked, and 'not known' without a saved scan", () => {
+    renderPanel(MISSING, [], "2026-11-20T09:00:00Z");
+    expect(notice()).toHaveTextContent(`Last checked ${new Date("2026-11-20T09:00:00Z").toLocaleString()}`);
+  });
+
+  it("says 'not known'", () => {
+    renderPanel(MISSING);
+    expect(notice()).toHaveTextContent("Last checked: not known");
+    expect(checkAgain()).toHaveAccessibleDescription("Scans your music folder again to look for this album.");
+    expect(result()).toBeEmptyDOMElement();
+  });
+
+  it("starts one scan however often it is activated, and shows progress without announcing it", async () => {
+    renderPanel(MISSING);
+    fireEvent.click(checkAgain());
+    fireEvent.click(checkAgain());
+    await waitFor(() => expect(starts()).toHaveLength(1));
+    act(() => {
+      noteScanEvent(START);
+      noteScanEvent({ type: "progress", scanned: 3, total: 8 });
+    });
+    expect(notice()).toHaveTextContent("Scanning: 3 of 8 folders");
+    expect(result()).toBeEmptyDOMElement();
+    fireEvent.click(checkAgain());
+    expect(starts()).toHaveLength(1);
+  });
+
+  it("joins a running scan", async () => {
+    act(() => noteScanEvent(START));
+    renderPanel(MISSING);
+    fireEvent.click(checkAgain());
+    await act(async () => {});
+    expect(starts()).toHaveLength(0);
+    act(() => noteScanEvent({ type: "done", count: 8, marked_missing_count: 1, scanned_at: "x" } as never));
+    await waitFor(() => expect(result()).toHaveTextContent("Still not found."));
+  });
+
+  it("says it is still not found after a saved scan", async () => {
+    renderPanel(MISSING, [], "2026-11-20T09:00:00Z");
+    fireEvent.click(checkAgain());
+    await waitFor(() => expect(starts()).toHaveLength(1));
+    act(() => noteScanEvent({ type: "done", count: 7, marked_missing_count: 1, scanned_at: "x" } as never));
+    await waitFor(() =>
+      expect(result()).toHaveTextContent(
+        `Still not found. Last checked ${new Date("2026-11-20T09:00:00Z").toLocaleString()}.`,
+      ),
+    );
+  });
+
+  it.each(["cancelled", "aborted", "error"] as const)(
+    "says the check did not finish when the scan ends %s",
+    async (type) => {
+      renderPanel(MISSING);
+      fireEvent.click(checkAgain());
+      await waitFor(() => expect(starts()).toHaveLength(1));
+      act(() => noteScanEvent({ type, detail: "the folder went away" } as never));
+      await waitFor(() =>
+        expect(result()).toHaveTextContent(
+          "The check did not finish: the folder went away. Nothing was changed.",
+        ),
+      );
+    },
+  );
 });

@@ -49,6 +49,7 @@ function setRowWidth(width: number) {
 
 import LibraryPage from "@/pages/Library";
 import { useTrackLibraryUrl } from "@/hooks/useRememberedLibraryUrl";
+import { useLibraryEventsStream } from "@/hooks/useLibraryEventsStream";
 import { postSse } from "@/lib/sse";
 import { resetApplyRegistryForTests, startApply } from "@/lib/applyRegistry";
 import { makeAlbum } from "@/test/fixtures";
@@ -368,5 +369,174 @@ describe("album panel at narrow widths", () => {
     expect(panel()).not.toHaveAttribute("data-fills-row");
     expect(separator()).not.toBeNull();
     expect(screen.getByText(/Writing FLAC tags/)).toBeInTheDocument();
+  });
+});
+
+/**
+ * Opening, switching and closing albums only reads what is held
+ * (specs/009-music-folder-browse/contracts/album-panel-requests.md).
+ */
+describe("what opening an album requests", () => {
+  const MANY = Array.from({ length: 100 }, (_, i) =>
+    makeAlbum({ id: `m${i}`, title: `Album ${i}`, dir_name: `Artist - Album ${i} [FLAC]` }),
+  );
+  /** Reads of stored data: the contract's table, and the My Tags reads. */
+  const ALLOWED = [
+    /^\/api\/albums(\?.*)?$/,
+    /^\/api\/albums\/m\d+\/(tracks|cover|tags|resolution\/stored)(\?.*)?$/,
+    /^\/api\/(tags|vocabulary|settings|config|prefs\/ui)(\/.*)?$/,
+    /^\/api\/ai\/(jobs|queue)(\/state)?(\?.*)?$/,
+    /^\/api\/(research|agent)\/.*$/,
+    /^\/api\/checks(\/(findings|sweep))?(\?.*)?$/,
+  ];
+  let requests: { method: string; url: string }[];
+  let sources: FakeSource[];
+
+  class FakeSource {
+    listeners = new Map<string, ((e: MessageEvent) => void)[]>();
+    constructor(public url: string) {
+      sources.push(this);
+    }
+    addEventListener(name: string, fn: (e: MessageEvent) => void) {
+      this.listeners.set(name, [...(this.listeners.get(name) ?? []), fn]);
+    }
+    removeEventListener() {}
+    close() {}
+    emit(name: string, data: unknown) {
+      for (const fn of this.listeners.get(name) ?? []) fn({ data: JSON.stringify(data) } as MessageEvent);
+    }
+  }
+
+  beforeEach(() => {
+    requests = [];
+    sources = [];
+    vi.stubGlobal("EventSource", FakeSource);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        requests.push({ method: init?.method ?? "GET", url: String(url) });
+        const path = String(url).split("?")[0];
+        if (path === "/api/albums") {
+          return json({ albums: MANY, count: MANY.length, library_dir: "/music", scanned_at: null });
+        }
+        if (path.endsWith("/tracks")) return json({ album_id: path.split("/")[3], tracks: [] });
+        if (path.endsWith("/resolution/stored")) return json(null);
+        return json({ detail: "not found" }, 404);
+      }),
+    );
+  });
+
+  function Events() {
+    useLibraryEventsStream();
+    return null;
+  }
+
+  function renderMany() {
+    const qc = client();
+    qc.setQueryData(["albums-snapshot"], MANY);
+    return render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/library"]}>
+          <Events />
+          <Shell />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  }
+
+  const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 20))));
+
+  function expectReadsOnly() {
+    for (const { method, url } of requests) {
+      expect(`${method} ${url}`).toMatch(/^GET /);
+      expect(url).not.toMatch(/\/resolution(\?|$)/);
+      expect(ALLOWED.some((a) => a.test(url)), url).toBe(true);
+    }
+    expect(sources.map((s) => s.url)).not.toContain("/api/scan/stream");
+  }
+
+  it("is only reads, by mouse, by keyboard and after a library event", async () => {
+    renderMany();
+    await waitFor(() => expect(tile("m0")).toBeTruthy());
+    mouseClick(tile("m0"));
+    await settle();
+    mouseClick(tile("m1"));
+    await settle();
+    keyboardClick(tile("m2"));
+    await settle();
+    fireEvent.keyDown(within(panel()!).getByRole("heading"), { key: "Escape" });
+    await settle();
+    keyboardClick(tile("m3"));
+    await settle();
+    for (const source of sources) {
+      act(() => {
+        source.emit("AlbumTagsChanged", { album_id: "m3" });
+        source.emit("AlbumMbAnchorSet", { album_id: "m3" });
+        source.emit("TrackFingerprinted", { album_id: "m3" });
+      });
+    }
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Close album panel" }));
+    await settle();
+
+    expect(requests.map((r) => r.url)).toContain("/api/albums/m3/resolution/stored");
+    expectReadsOnly();
+  });
+
+  it("one activation of the lookup is exactly one request for the resolution", async () => {
+    renderMany();
+    await waitFor(() => expect(tile("m0")).toBeTruthy());
+    mouseClick(tile("m0"));
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Look up this album" }));
+    await settle();
+    expect(requests.filter((r) => /\/resolution(\?|$)/.test(r.url))).toEqual([
+      { method: "GET", url: "/api/albums/m0/resolution" },
+    ]);
+  });
+});
+
+describe("the album panel's body", () => {
+  const track = {
+    filename: "01.flac",
+    tracknumber: "1",
+    title: "One",
+    artist: "",
+    duration: 60,
+    bpm: null,
+    replaygain_track_gain: null,
+    fingerprinted: true,
+  };
+
+  function renderWith(stored: unknown) {
+    vi.stubGlobal("EventSource", class { addEventListener() {} removeEventListener() {} close() {} });
+    const qc = client();
+    qc.setQueryData(["tracks", "a1"], { album_id: "a1", tracks: [track] });
+    qc.setQueryData(["album-resolution", "a1"], stored);
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/library/a1"]}>
+          <Shell />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  }
+
+  it("shows the tracks first, then album info, the lookup, findings, My Tags and analysis", async () => {
+    renderWith(null);
+    await waitFor(() => expect(panel()).not.toBeNull());
+    const text = panel()!.textContent!;
+    const order = ["1 tracks", "Album info", "Look up this album", "My Tags", "Audio analysis"].map((t) =>
+      text.indexOf(t),
+    );
+    expect(order.every((at) => at >= 0), text).toBe(true);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+  });
+
+  it("marks no track as matched or unmatched when nothing is held", async () => {
+    renderWith(null);
+    await waitFor(() => expect(panel()).not.toBeNull());
+    expect(within(panel()!).queryByTitle(/AcoustID/)).toBeNull();
+    expect(within(panel()!).queryByText("Not identified")).toBeNull();
   });
 });

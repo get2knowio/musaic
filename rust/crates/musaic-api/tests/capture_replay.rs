@@ -243,6 +243,10 @@ const DELTAS: &[(&str, &str)] = &[
         "resolution notes: the cascade traces the failed search",
     ),
     (
+        "resolution_incomplete",
+        "deliberate change: a resolution whose MusicBrainz request failed says \"incomplete\": true, so the UI never reports an unreachable catalog as no match",
+    ),
+    (
         "v17",
         "this build's schema (v17, plus later additive steps)",
     ),
@@ -516,6 +520,8 @@ fn apply_deltas(
             json!("Tier 0b: MusicBrainz search failed (network error: could not resolve host musicbrainz.org)"),
         );
         use_delta(used, "resolution");
+        want["json"]["incomplete"] = json!(true);
+        use_delta(used, "resolution_incomplete");
     }
     if name.contains("get-api-db-info") {
         assert_eq!(want["json"]["current_schema"], 16);

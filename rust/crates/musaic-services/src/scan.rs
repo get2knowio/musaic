@@ -12,8 +12,8 @@
 //! that with `std::thread`).
 //!
 //! `done`: the snapshot was saved. `aborted`: the sanity check judged the
-//! walk untrustworthy (too many albums vanished at once) and nothing was
-//! written. `cancelled`: [`ScanService::cancel`] stopped it and nothing was
+//! walk untrustworthy (too many albums vanished at once, or the library
+//! folder can no longer be listed) and nothing was written. `cancelled`: [`ScanService::cancel`] stopped it and nothing was
 //! written. `error`: the scan failed (a failed save is rolled back, so
 //! nothing was written either). The Python app had no `aborted` /
 //! `cancelled`: an aborted scan ended `done`, and a scan could not be
@@ -70,6 +70,15 @@
 //! minimum applies to that same Present count), and `marked_missing` /
 //! `marked_missing_count` / `removed_count` cover only Present -> Missing
 //! transitions. The Python app counted and re-announced already-Missing albums.
+//!
+//! Deliberate change: a scan whose folder goes away ends `aborted` and saves
+//! nothing, so it marks nobody Missing. "Vanished" is every Present row the
+//! save would mark Missing, so a folder the walk found but could not read
+//! afterwards counts (and is announced with the others). A forced scan reads
+//! every album afresh but takes its Present rows for this judgment from the
+//! stored snapshot, not from its empty cache. And whatever the number of
+//! albums, nothing is saved when the library folder itself can no longer be
+//! listed at the end of the walk.
 //!
 //! # Bus events and hooks
 //!
@@ -950,6 +959,29 @@ fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "panic".to_string())
 }
 
+/// The `aborted` event of a scan whose library folder can no longer be
+/// listed. Same shape and reason as the sanity check's.
+fn unlisted_library(
+    present_count: usize,
+    vanish_count: usize,
+    library_dir: &str,
+) -> musaic_db::albums::ScanAbort {
+    musaic_db::albums::ScanAbort {
+        vanish_ratio: if present_count > 0 {
+            vanish_count as f64 / present_count as f64
+        } else {
+            0.0
+        },
+        vanish_count,
+        cached_count: present_count,
+        threshold: 0.30,
+        detail: format!(
+            "Scan aborted: the music folder {library_dir} can no longer be read. No changes were \
+             written. Check that it is mounted and readable, then re-run the scan."
+        ),
+    }
+}
+
 /// `scanner.discover_album_dirs(root)`: `os.walk` top-down, dot-directories
 /// pruned, symlinked directories listed but not entered; a directory counts
 /// when any non-directory entry's name ends in `.flac` (any case) and does
@@ -1368,7 +1400,15 @@ fn scan_body(
             collected.push((r.album.path.clone(), r.album.clone()));
         }
     }
-    let present_count = cached_rows.iter().filter(was_present).count();
+    // A forced scan reads nothing from its cache, but what was Present
+    // before it is still what a save would mark Missing.
+    let stored_rows: Vec<albums::AlbumRow> = if force {
+        albums::load_snapshot(&conn, &resolved).map_err(|e| e.to_string())?
+    } else {
+        Vec::new()
+    };
+    let before_rows = if force { &stored_rows } else { &cached_rows };
+    let present_count = before_rows.iter().filter(was_present).count();
     let vanished: Vec<(String, String)> = cached_rows
         .iter()
         .filter(was_present)
@@ -1393,10 +1433,17 @@ fn scan_body(
         crate::scan_adopt::plan(&conn, &vanished, &found)
     };
     let adopted_ids: HashSet<&str> = adoptions.iter().map(|a| a.old_id.as_str()).collect();
-    let removed: Vec<(String, String)> = vanished
+    // Every Present row the save will mark Missing: its folder was not
+    // collected, whether the walk never found it or it could not be read
+    // afterwards.
+    let collected_paths: HashSet<&str> = collected.iter().map(|(p, _)| p.as_str()).collect();
+    let removed: Vec<(String, String)> = before_rows
         .iter()
-        .filter(|(id, _)| !adopted_ids.contains(id.as_str()))
-        .cloned()
+        .filter(was_present)
+        .filter(|r| !held.ids.contains(&r.album.id) && !held.paths.contains(&r.album.path))
+        .filter(|r| !collected_paths.contains(r.album.path.as_str()))
+        .filter(|r| !adopted_ids.contains(r.album.id.as_str()))
+        .map(|r| (r.album.id.clone(), r.album.path.clone()))
         .collect();
 
     // Refuse to write when a large part of the Present cache vanished
@@ -1406,6 +1453,15 @@ fn scan_body(
         return Ok(cancelled_payload(shared, "albums"));
     }
     // Pushed by `ScanJob::run` together with the terminal status.
+    // The folder went away (a drive disconnected, a share dropped): the walk
+    // saw nothing, or only part of it, however few albums that is.
+    if std::fs::read_dir(library_dir).is_err() {
+        return Ok(Outcome::Aborted(unlisted_library(
+            present_count,
+            removed.len(),
+            library_dir,
+        )));
+    }
     if let Some(abort) =
         musaic_db::albums::scan_sanity_check(present_count, removed.len(), library_dir)
     {

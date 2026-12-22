@@ -70,6 +70,10 @@ export function useTrackLibraryUrl(): void {
       }
     }
 
+    // An album opened from another page is that page's detour, not the
+    // Library's state: closing it returns there.
+    if (albumOpenedFrom(location.key)) return;
+
     try {
       sessionStorage.setItem(STORAGE_KEY, url);
     } catch {

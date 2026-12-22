@@ -55,10 +55,10 @@ requirement FR-019.
 ## The inventory
 
 The table below has one row per row of `musaic_api::route_table()`, in registration order.
-**114 rows**: 67 routes of the Python app (its provider list, queue resume, job retry and
+**116 rows**: 67 routes of the Python app (its provider list, queue resume, job retry and
 acted-on routes are removed: Musaic has no built-in model, research goes to an assistant
-the user added), the 45 `EXTRA_ROUTES` (the agent bridge's routes among them), and 2 routing aliases
-(`DELETE /api/ai/jobs/stream`, `POST /api/ai/jobs/active/{album_id}`). **110 rows are
+the user added), the 47 `EXTRA_ROUTES` (the agent bridge's routes among them), and 2 routing aliases
+(`DELETE /api/ai/jobs/stream`, `POST /api/ai/jobs/active/{album_id}`). **112 rows are
 operation-bearing** (each names exactly one operation, which `operations_inventory.rs`
 checks); 4 are HTTP face only (the two aliases and the two static-file routes).
 **11 rows are streamed**: the scan and its follow-only reader, 5 runs (apply, cover upload, analyze, quick-fix-all and
@@ -66,6 +66,10 @@ the conversion, which streams only when asked) and 4 feeds (library events, fing
 pool, check runs, research requests as job cards). That is 11 streamed operations by name; `apply_changes` and
 `upload_cover` are two entry points to one apply run (one event type), and `scan.follow`
 reads the same scan stream as `scan.subscribe`, so there are nine distinct streams.
+
+Who starts a scan and who watches one: watchers use `scan.follow`, which starts nothing;
+starters use `scan.start` or `scan.rescan`. `GET /api/scan/stream` (`scan.subscribe`) still
+starts a scan when none runs and has no caller in the UI.
 
 Columns: method, path, group, classification (thin adapter, or carries behaviour), what
 moves into the operation (or stays HTTP, where said), operation, result type, `OpError`
@@ -92,6 +96,7 @@ is `{*full_path}` and a path parameter keeps its name). Further cells are free t
 | `GET` | `/api/fingerprint-pool/status` | system | thin adapter | body construction | `system.pool_status` | PoolState | none | no | default |
 | `GET` | `/api/fingerprint-pool/stream` | system | carries behaviour | stream assembly: subscribe before the first read, coalesce, keepalive frame | `system.pool_feed` | Feed of PoolState | none | feed | default |
 | `GET` | `/api/scan/stream` | scan | carries behaviour | guard; library check; start-or-join the scan; stream assembly | `scan.subscribe` | ScanSubscription | Busy, NoLibrary, Internal | scan | query 422, guard, library configured and present, subscribe (a guard not needed is released at once) |
+| `POST` | `/api/scan/start` | scan | thin adapter | body construction (the scan state); starts a scan unless one runs, and streams nothing | `scan.start` | ScanState | Busy, NoLibrary, Internal | no | guard, then library check (no body to validate) |
 | `POST` | `/api/scan/rescan` | scan | carries behaviour | guard; library check; snapshot drop; start scan; body construction | `scan.rescan` | RescanStarted (library folder and ScanState) | Busy, NoLibrary, Internal | no | guard, then library check (no body to validate) |
 | `POST` | `/api/scan/cancel` | scan | thin adapter | body construction (`outcome`, `scan`); no guard, works during a restore | `scan.cancel` | CancelOutcome with ScanState | none | no | default |
 | `GET` | `/api/scan/follow` | scan | thin adapter | join the running scan or replay the last one, never start one (`Idle` with no scan since startup, rendered as one `idle` event); no guard, no library check, works during a restore | `scan.follow` | ScanFollow (Following ScanSubscription, or Idle ScanState) | none | scan | default |
@@ -100,7 +105,8 @@ is `{*full_path}` and a path parameter keeps its name). Further cells are free t
 | `GET` | `/api/albums/{album_id}/cover` | library | carries behaviour | album resolve; full-or-thumb choice; embedded-cover bytes. Stays HTTP: ETag, If-None-Match, 304, Cache-Control, file response | `library.cover` | CoverImage (path or bytes, mime) | NoLibrary, NotFound, Failed | no | album, then cover (404 when none) |
 | `GET` | `/api/albums/{album_id}/tracks` | library | carries behaviour | album resolve; body construction (`album_id`, `tracks`) | `library.tracks` | TrackList of TrackRecord | NoLibrary, NotFound, Failed | no | default |
 | `POST` | `/api/albums/{album_id}/mb-anchor/clear` | library | carries behaviour | guard; publish (inside `library_ops`); body construction (`blocked_mbid`) | `library.clear_mb_anchor` | ClearedAnchor | Busy, NoLibrary, NotFound, Failed, Internal | no | guard, library, album |
-| `GET` | `/api/albums/{album_id}/resolution` | library | carries behaviour | guard although a read (it can store fingerprints and an anchor); album resolve; wording of the notes | `library.resolution` | Resolution | Busy, NoLibrary, NotFound, Failed, Internal | no | query 422, guard, album |
+| `GET` | `/api/albums/{album_id}/resolution` | library | carries behaviour | guard although a read (it can store fingerprints and an anchor); album resolve; wording of the notes; says `incomplete` when a catalog request failed. Called only when someone asks for a lookup | `library.resolution` | Lookup (resolution and whether it is incomplete) | Busy, NoLibrary, NotFound, Failed, Internal | no | query 422, guard, album |
+| `GET` | `/api/albums/{album_id}/resolution/stored` | library | thin adapter | body construction (the resolution, or `null`); no guard, no network, no write. Opening an album reads this | `library.stored_resolution` | Option<Resolution> | NoLibrary, NotFound, Failed, Internal | no | library, then album |
 | `GET` | `/api/settings` | settings | carries behaviour | body construction (`keys_pending_removal` inserted after `keyring_available`, now in `SettingsRecord::new`); the retired model-provider, queue and key fields are not in the body | `settings.get` | SettingsRecord | Internal | no | default |
 | `PATCH` | `/api/settings` | settings | carries behaviour | guard; range validation (in the service); fingerprint pool kick when an AcoustID key was set; body construction; a retired model-provider, queue or key name is ignored like any unknown key (nothing written, no `SettingsChanged`) | `settings.patch` | SettingsRecord | Rejected, Busy, Unavailable, Internal | no | body 422, guard, apply, kick pool, body. Values are checked after the guard (a restore running answers 409 even for a bad value, as the route always did) |
 | `GET` | `/api/prompts/acoustid` | settings | thin adapter | body construction | `settings.acoustid_prompt` | AcoustidPrompt | Internal | no | default |

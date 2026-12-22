@@ -14,6 +14,7 @@
  * server-side, so the on-disk result is identical: every FLAC re-embedded
  * + cover.jpg sidecar + thumb invalidated + post-scan checks rerun.
  */
+import { ACTION_EFFECTS } from "@/lib/actionEffects";
 import { useEffect, useId, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useReturnFocus } from "./useReturnFocus";
@@ -292,8 +293,7 @@ export default function CoverUploadDialog({ album, open, onClose }: Props) {
 
           <div className="flex items-center justify-end gap-2 px-4 min-h-12 py-2 border-t border-line bg-panel-2 rounded-b-lg">
             <p id={effectId} className="mr-auto text-xs text-fg-3 leading-snug">
-              The image is embedded in the album's files and written as its cover file
-              {hasCover ? ", replacing the current cover" : ""}.
+              {ACTION_EFFECTS.artwork.statement}
             </p>
             <button
               onClick={onClose}

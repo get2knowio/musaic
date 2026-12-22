@@ -153,6 +153,16 @@ fn stream_scan(st: &AppState, mut sub: ScanSubscription) -> Response {
     resp
 }
 
+/// `POST /api/scan/start` (not a route of the Python app): start a scan unless
+/// one runs, and answer the scan's state; no events are streamed.
+pub async fn scan_start(State(st): State<AppState>) -> ApiResult {
+    blocking(move || {
+        let state = st.ops().scan().start(false)?;
+        ok_ordered(&render::scan_state(&state))
+    })
+    .await?
+}
+
 pub async fn rescan(State(st): State<AppState>) -> ApiResult {
     blocking(move || {
         let started = st.ops().scan().rescan()?;
@@ -271,7 +281,19 @@ pub async fn get_resolution(
     let hint = q.get("hint").unwrap_or("").to_string();
     blocking(move || {
         let r = st.ops().library().resolution(&album_id, force, &hint)?;
-        ok_value(render::resolution(&r))
+        ok_value(render::lookup(&r))
+    })
+    .await?
+}
+
+/// What is already held for the album, or `null`: no lookup.
+pub async fn get_stored_resolution(
+    State(st): State<AppState>,
+    UrlPath(album_id): UrlPath<String>,
+) -> ApiResult {
+    blocking(move || {
+        let held = st.ops().library().stored_resolution(&album_id)?;
+        ok_value(held.map_or(serde_json::Value::Null, |r| render::resolution(&r)))
     })
     .await?
 }

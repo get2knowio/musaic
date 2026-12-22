@@ -1,7 +1,7 @@
 /**
  * The Settings page is indexed by task. Each section has a stable id that is
  * also its URL hash (`/settings#tags`), so a link from elsewhere in the app
- * lands on it. `#acoustid-key` (components/AcoustidPrompt.tsx) is older and
+ * lands on it. `#acoustid-key` (components/AcoustidKeyExplanation.tsx) is older and
  * stays: it points into "Matching & integrations" and the fingerprint
  * section handles it itself.
  */

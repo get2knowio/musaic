@@ -409,6 +409,21 @@ describe("the hero's Cover control", () => {
   });
 });
 
+describe("corrections after a lookup", () => {
+  it("shows none for an album with nothing held, and shows them once it is looked up", async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.endsWith("/resolution/stored")) return json(null);
+      if (url.endsWith("/resolution")) return json(resolution());
+      return json({ detail: "not found" }, 404);
+    });
+    renderPanel({ res: null });
+    await act(async () => {});
+    expect(diff()).toBeNull();
+    fireEvent.click(within(panel()).getByRole("button", { name: "Look up this album" }));
+    await waitFor(() => expect(diff()).toHaveAccessibleName("MusicBrainz corrections"));
+  });
+});
+
 describe("Request research", () => {
   it("is offered with no model gating; corrections still work and nothing names AI", async () => {
     renderPanel();

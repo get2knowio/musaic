@@ -17,7 +17,7 @@ import {
   sectionForHash,
   type SettingsLinkState,
 } from "@/lib/settingsSections";
-import { ACOUSTID_KEY_HASH } from "@/components/AcoustidPrompt";
+import { ACOUSTID_KEY_HASH } from "@/components/AcoustidKeyExplanation";
 import { useFingerprintPoolStatus } from "@/hooks/useFingerprintPoolStatus";
 import { fingerprintStatusLine } from "@/lib/fingerprintStatus";
 import { useLibraryConfig } from "@/hooks/useLibraryConfig";
@@ -334,7 +334,7 @@ function FingerprintSection() {
     pool,
   );
 
-  // "Add a key in Settings" (components/AcoustidPrompt.tsx) lands here:
+  // "Add a key in Settings" (components/AcoustidKeyExplanation.tsx) lands here:
   // scroll the field into view and focus it.
   const { hash } = useLocation();
   useEffect(() => {

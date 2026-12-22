@@ -92,6 +92,16 @@ pub const EXTRA_ROUTES: &[(&str, &str, &str)] = &[
         "follow the running (or last) library scan without starting one, for the Activity panel (issue #332); not a route of the Python app",
     ),
     (
+        "POST",
+        SCAN_START_ROUTE,
+        "start the library scan without subscribing to it; not a route of the Python app",
+    ),
+    (
+        "GET",
+        STORED_RESOLUTION_ROUTE,
+        "the resolution already held for an album, without resolving, so opening an album looks nothing up; not a route of the Python app",
+    ),
+    (
         "GET",
         CHECK_SWEEP_ROUTE,
         "the background check sweep's progress (issue #187: every check runs on its own); not a route of the Python app",
@@ -356,6 +366,9 @@ pub const SCAN_CANCEL_ROUTE: &str = "/api/scan/cancel";
 
 /// `GET /api/scan/follow` ([`EXTRA_ROUTES`]).
 pub const SCAN_FOLLOW_ROUTE: &str = "/api/scan/follow";
+/// `POST /api/scan/start` ([`EXTRA_ROUTES`]).
+pub const SCAN_START_ROUTE: &str = "/api/scan/start";
+pub const STORED_RESOLUTION_ROUTE: &str = "/api/albums/{album_id}/resolution/stored";
 
 /// Registrations that are not routes of their own on the wire: each
 /// reproduces how Starlette routes a request the Python app has no route for
@@ -447,6 +460,8 @@ fn routes() -> (Router<AppState>, Vec<RouteRow>) {
         .route(SCAN_CANCEL_ROUTE, post(library::scan_cancel))
         // Not a Python app route: watch a scan, never start one ([`EXTRA_ROUTES`]).
         .route(SCAN_FOLLOW_ROUTE, get(library::scan_follow))
+        // Not a Python app route: start a scan without watching it ([`EXTRA_ROUTES`]).
+        .route(SCAN_START_ROUTE, post(library::scan_start))
         .route(
             "/api/albums/{album_id}",
             get(library::get_album).delete(library::delete_album),
@@ -464,6 +479,8 @@ fn routes() -> (Router<AppState>, Vec<RouteRow>) {
             "/api/albums/{album_id}/resolution",
             get(library::get_resolution).query(&["force", "hint"]),
         )
+        // Not a Python app route: read what is held, resolve nothing ([`EXTRA_ROUTES`]).
+        .route(STORED_RESOLUTION_ROUTE, get(library::get_stored_resolution))
         .route(
             "/api/settings",
             get(settings::get_settings).patch(settings::patch_settings),

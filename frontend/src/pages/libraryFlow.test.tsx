@@ -9,7 +9,7 @@
  * album link closes to the Library.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 
@@ -30,7 +30,9 @@ import {
   collectionUrl,
 } from "@/lib/libraryLinks";
 import { reviewViewName } from "@/lib/reviewLinks";
+import { noteScanStarting, requestScanFollow, resetScanActivity } from "@/lib/scanActivity";
 import { makeAlbum } from "@/test/fixtures";
+import { MockEventSource } from "@/test/setup";
 import type { Album, AppConfig, CheckSummary, Finding } from "@/lib/types";
 
 const ALBUMS: Album[] = [
@@ -403,5 +405,177 @@ describe("an album opened at a finding", () => {
     expect(sessionStorage.getItem("mm.library.lastUrl")).toBe("/library/a2?view=list");
     fireEvent.click(screen.getByRole("button", { name: "Close album panel" }));
     expect(where()).toBe("/library?view=list");
+  });
+});
+
+/** Keeping one's place (spec 009, contracts/library-view-state.md). */
+describe("keeping one's place", () => {
+  let rowWidth = 0;
+  class Observer {
+    constructor(private cb: ResizeObserverCallback) {}
+    observe(el: Element) {
+      if (rowWidth) {
+        this.cb([{ target: el, contentRect: { width: rowWidth } } as never], this as never);
+      }
+    }
+    unobserve() {}
+    disconnect() {}
+  }
+
+  beforeEach(() => {
+    rowWidth = 0;
+    resetScanActivity();
+    vi.stubGlobal("ResizeObserver", Observer);
+    // jsdom lays nothing out: give the list a height to scroll in.
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.querySelector("[data-album-id]") ? 2000 : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    resetScanActivity();
+  });
+
+  const list = () => screen.getByRole("region", { name: "Albums" });
+  const entry = (id: string) => document.querySelector<HTMLElement>(`main [data-album-id="${id}"]`)!;
+  const scrollTo = (top: number) => {
+    list().scrollTop = top;
+    fireEvent.scroll(list());
+  };
+  /** Enter on a link: a click with no pointer detail. */
+  const enter = (el: HTMLElement) => {
+    el.focus();
+    fireEvent.click(el, { detail: 0 });
+  };
+  const escape = () =>
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  const FROM = "/library?filter=missing-art&q=album&sort=title-asc";
+
+  it.each([
+    ["tiles", FROM, 0],
+    ["rows", `${FROM}&view=list`, 0],
+    ["tiles under a covering panel", FROM, 500],
+  ])("Enter then Escape leaves address, scroll and focus as they were (%s)", async (_n, url, width) => {
+    rowWidth = width;
+    renderAt(url);
+    await loaded();
+    scrollTo(120);
+    enter(entry("a2"));
+    await waitFor(() => expect(panel()).not.toBeNull());
+    await waitFor(() =>
+      expect(panel()!.contains(document.activeElement)).toBe(true),
+    );
+    escape();
+    expect(panel()).toBeNull();
+    expect(where()).toBe(url);
+    expect(list().scrollTop).toBe(120);
+    expect(document.activeElement).toBe(entry("a2"));
+  });
+
+  it.each(["Review", "Settings"])(
+    "%s and back through the Sidebar restores address, album and scroll, never empty",
+    async (other) => {
+      renderAt("/library/a1?q=album");
+      await loaded();
+      scrollTo(150);
+      fireEvent.click(screen.getByRole("link", { name: new RegExp(`^${other}`) }));
+      expect(screen.queryByRole("region", { name: "Albums" })).toBeNull();
+      fireEvent.click(screen.getByRole("link", { name: "Library" }));
+      // At once, from what was already read.
+      expect(entry("a1")).toBeTruthy();
+      expect(where()).toBe("/library/a1?q=album");
+      expect(panel()).not.toBeNull();
+      expect(list().scrollTop).toBe(150);
+    },
+  );
+
+  it("restores the scroll once the list has the height for it, not before", async () => {
+    sessionStorage.setItem("mm.library.scroll.tiles", "300");
+    const qc = client();
+    qc.removeQueries({ queryKey: ["albums-snapshot"] });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/library"]}>
+          <Shell />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    // The empty list clamps to the top; that is not a position to keep.
+    fireEvent.scroll(list());
+    expect(sessionStorage.getItem("mm.library.scroll.tiles")).toBe("300");
+    await loaded();
+    await waitFor(() => expect(list().scrollTop).toBe(300));
+  });
+
+  it("an album filtered out closes to the list region", async () => {
+    renderAt("/library/a1?q=nothing-matches");
+    await waitFor(() => expect(panel()).not.toBeNull());
+    const close = screen.getByRole("button", { name: "Close album panel" });
+    close.focus();
+    fireEvent.keyDown(close, { key: "Escape" });
+    expect(panel()).toBeNull();
+    expect(document.activeElement).toBe(list());
+  });
+
+  it("a snapshot replacement and a running scan disturb nothing", async () => {
+    const qc = client();
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/library"]}>
+          <Shell />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await loaded();
+    scrollTo(90);
+    enter(entry("a2"));
+    await waitFor(() => expect(panel()!.contains(document.activeElement)).toBe(true));
+    const focused = document.activeElement;
+
+    await act(async () => {
+      qc.setQueryData(["albums-snapshot"], ALBUMS.map((a) => ({ ...a })));
+    });
+    await act(async () => {
+      noteScanStarting();
+      requestScanFollow();
+    });
+    const follow = () => MockEventSource.instances.find((e) => e.url === "/api/scan/follow")!;
+    await waitFor(() => expect(follow()).toBeTruthy());
+    await act(async () => {
+      follow().emit("start", { total: 4 });
+      follow().emit("album", { album: { ...ALBUMS[0] }, fresh: false, scanned: 1, total: 4 });
+    });
+
+    expect(panel()).not.toBeNull();
+    expect(document.activeElement).toBe(focused);
+    expect(list().scrollTop).toBe(90);
+  });
+});
+
+describe("removing a Missing album", () => {
+  it("leaves focus on the list, not on a tile that is about to go", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === "DELETE") return json({ removed: true });
+        if (url === "/api/scan/status") return json({ status: "idle" });
+        if (url === "/api/research/work") return json({ items: [] });
+        if (String(url).startsWith("/api/albums?") || url === "/api/albums") {
+          return json({ albums: ALBUMS, count: ALBUMS.length, library_dir: "/music", scanned_at: null });
+        }
+        return json({ detail: "not found" }, 404);
+      }),
+    );
+    renderAt("/library/a4");
+    await loaded();
+    fireEvent.click(await screen.findByRole("button", { name: "Remove from library…" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Remove from library/ }));
+    await waitFor(() => expect(panel()).toBeNull());
+    await act(() => new Promise<void>((r) => setTimeout(r, 20)));
+    // The snapshot has not been refetched: the tile is still there.
+    expect(document.querySelector('[data-album-id="a4"]')).not.toBeNull();
+    expect(document.activeElement).toBe(document.querySelector("[data-library-list]"));
   });
 });
