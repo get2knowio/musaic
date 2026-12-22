@@ -17,7 +17,9 @@ The procedure a person or an agent follows is `scripts/bench/README.md`. This co
 
 ## Configurations
 
-`version` (baseline, candidate) × `view` (rows, tiles) × `covers` (unprepared: the thumbnail folder removed and a fresh webview profile; prepared: thumbnails present and a second launch on the same profile) × `surface` (native, browser). Each configuration: at least 5 launches.
+`version` (baseline, candidate) × `view` (rows, tiles) × `covers` (unprepared: the thumbnail folder removed and a `--port` no earlier launch used, so the webview's cache holds nothing for that address; prepared: thumbnails present and a second launch on the same `--port`) × `surface` (native, browser). Each configuration: at least 5 launches.
+
+The webview keeps its storage outside the config dir, in a folder an installed Musaic shares. The runner never deletes or moves it.
 
 ## Measures
 
@@ -49,14 +51,17 @@ specs/010-virtualized-album-list/evidence/bench/
 - A native run under a virtual display or software rendering says so in `environment.json` and in the summary's heading.
 - The summary lists every supported platform that was not measured.
 
-## How samples leave the window (OPEN-1, option A)
+## How samples leave the window
 
-The probe posts each sample to `POST /__musaic/selftest/bench-sample` (same origin, launch cookie). The shell appends the body to the selftest report as an event named `bench-sample`.
+Decided by the owner on 2026-12-22 (plan, DECISION-1, option A).
+
+The probe posts each sample to `POST /__musaic/selftest/bench-sample` (same origin, launch cookie). The body is one JSON object. The shell appends it to the selftest report as an event named `bench-sample`.
 
 | Condition | Answer |
 | --- | --- |
-| The app was not started with `--selftest-report` | 404, as for every selftest control. |
-| Body larger than 1 MiB, or not JSON | 400; nothing written. |
+| The app was not started with `--selftest-report` | 404, as for every selftest control, whatever the body. |
+| Body larger than 1 MiB | 413, as for the shell's other bodies; nothing written. |
+| Body not a JSON object | 400; nothing written. |
 | Accepted | 200; one line appended to the report file. |
 
 `--selftest-report` requires `--dev-memory-secrets`, which is refused unless the config dir is under the temp dir or a directory named `work`. The control reads nothing, starts nothing and touches no library file.

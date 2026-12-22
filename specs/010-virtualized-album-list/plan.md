@@ -16,21 +16,23 @@ The Library draws every album at once: `AlbumList.tsx` and `TileGrid.tsx` map th
 6. **Covers and badges**: entries are keyed by album id, never by slot, and the failed-cover state is tied to the cover's address.
 7. **Evidence**: the candidate is measured, compared with the baseline, and the real app is walked through with the keyboard.
 
-No new runtime dependency: windowing is hand-rolled (research R1). No backend API change, no schema change, no new event, no change to search, filters or sorting. One decision is **OPEN** (OPEN-1 below): how samples leave the desktop app's window. The slices are planned for the recommended option.
+No new runtime dependency: windowing is hand-rolled (research R1). No backend API change, no schema change, no new event, no change to search, filters or sorting. How samples leave the desktop app's window touches the security posture, so the owner decided it (DECISION-1 below, 2026-12-22).
 
-## OPEN decisions
+## Owner decisions
 
-### OPEN-1: how measurement samples leave the desktop app's own window
+### DECISION-1: how measurement samples leave the desktop app's own window
 
-The webview has no IPC, a strict CSP (`connect-src 'self'`) and a navigation lock, on purpose. A probe script can be served to it without touching the app (`--frontend-dir` points the shell at a copy of the built UI with one extra script file; `script-src 'self'` allows it). What does not exist is a way for that probe to hand its samples to the harness. This touches the security posture, so it is not decided silently.
+**Decided by the owner on 2026-12-22: option A.** A selftest control `POST /__musaic/selftest/bench-sample` in `musaic-desktop`. It exists only in a run started with `--selftest-report`, its body is capped at 1 MiB, and it answers 404 otherwise.
+
+The webview has no IPC, a strict CSP (`connect-src 'self'`) and a navigation lock, on purpose. A probe script can be served to it without touching the app (`--frontend-dir` points the shell at a copy of the built UI with one extra script file; `script-src 'self'` allows it). What does not exist is a way for that probe to hand its samples to the harness. This touches the security posture, so it was put to the owner. The table is the record of the alternatives.
 
 | Option | What changes | Blast radius | Limits |
 | --- | --- | --- | --- |
-| **A (recommended)**: a selftest control `POST /__musaic/selftest/bench-sample` | `musaic-desktop`: the selftest hook receives the request body (capped at 1 MiB) and appends it to the selftest report file as an event. Exists only in a run started with `--selftest-report`, which already requires `--dev-memory-secrets` and therefore a config dir under the temp dir or `work/`; 404 in every normal run, like the other selftest controls. Behind the launch cookie. | `gate.rs` (`Hooks::selftest` signature, body read), `lib.rs` (one match arm), `tests/gate_http.rs`, `docs/desktop.md`. No `/api` route, no operation, no change to CSP, IPC or the navigation lock. | The baseline is then the harness commit, not `main` itself: its Library code is byte-identical to `main` (shown by a diff in the evidence), and the shell differs by this one control. |
-| B: no app change; the probe shows its samples on the page and a person copies them out | Nothing in the app. | None in the product. | Every run needs a person (or screen automation) to copy text out of the window: 40 launches. An agent cannot run it unattended; errors of transcription. |
-| C: drive the window through WebDriver (`tauri-driver`) | Nothing in the app; a driver tool on the measuring machine. | None in the product. | No driver exists for WKWebView, so macOS cannot be measured this way; whether a release build accepts automation must be verified per platform. |
+| **A (chosen)**: a selftest control `POST /__musaic/selftest/bench-sample` | `musaic-desktop`: the selftest hook receives the request body (capped at 1 MiB) and appends it to the selftest report file as an event. Exists only in a run started with `--selftest-report`, which already requires `--dev-memory-secrets` and therefore a config dir under the temp dir or `work/`; 404 in every normal run, like the other selftest controls. Behind the launch cookie. | `gate.rs` (`Hooks::selftest` signature, body read), `lib.rs` (one match arm), `tests/gate_http.rs`, `docs/desktop.md`. No `/api` route, no operation, no change to CSP, IPC or the navigation lock. | The baseline is then the harness commit, not `main` itself: its Library code is byte-identical to `main` (shown by a diff in the evidence), and the shell differs by this one control. |
+| B (not chosen): no app change; the probe shows its samples on the page and a person copies them out | Nothing in the app. | None in the product. | Every run needs a person (or screen automation) to copy text out of the window: 40 launches. An agent cannot run it unattended; errors of transcription. |
+| C (not chosen): drive the window through WebDriver (`tauri-driver`) | Nothing in the app; a driver tool on the measuring machine. | None in the product. | No driver exists for WKWebView, so macOS cannot be measured this way; whether a release build accepts automation must be verified per platform. |
 
-The slices below assume **A**. If A is declined, slice 1 drops the Rust change and the probe gains an on-page result panel (B); nothing else in the plan changes, and the evidence says that native runs were transcribed by hand.
+The slices below implement A.
 
 ## Dependency on spec 009 (not yet on `main`)
 
@@ -60,7 +62,7 @@ Read in the worktree, not assumed.
 - Entries have no list semantics today: they are links in plain `div`s. Nothing exposes a position or a set size. The spec's "preserve position and total set size" therefore means adding them.
 - There is no key handling in the list. Travel is the browser's Tab order over all links.
 - Tile columns: `useTileColumns()` returns `null` (automatic: CSS `repeat(auto-fill, minmax(var(--tile-min), 1fr))`, `--tile-min: 208px`) or 3 to 7. The automatic count exists only in the browser's layout.
-- Rows: `listLayout(width)` switches columns at 640, 540, 460 and 380 px and stacks album and artist below 460 px. All text is truncated, so entries of one view are of one height at one width and text size.
+- Rows: `listLayout(width)` switches columns at 640, 540, 460 and 380 px and stacks album and artist below 460 px. All text is truncated, so entries of one view are nearly of one height at one width and text size. Exceptions to remove first: a tile with neither year nor track count has one line less, both placeholders have their own heights, and a badge can make a stacked row taller.
 - Search is `FilterBar.tsx` `SearchField`: every keystroke replaces `?q=`; `Library.tsx` filters and sorts in `useMemo` over the complete array. Counts come from the complete arrays. None of this changes.
 - Covers: `<img loading="lazy" src={coverUrl(album)}>`; the address carries `?v=<dir_mtime>`; the server answers `Cache-Control: public, max-age=86400` and an ETag for thumbnails. There is no cover store in the UI. A failed load hides the image with `style.display = "none"` on the element, which outlives a later change of the address.
 - Cover invalidation: `AlbumCoverChanged` → `useLibraryEventsStream` invalidates `["albums-snapshot"]` → the album's `dir_mtime` and so its cover address change. Unchanged by this plan.
@@ -73,7 +75,7 @@ Read in the worktree, not assumed.
 
 ## Technical Context
 
-**Language/Version**: TypeScript with React 19 (as pinned in `frontend/package.json`); Rust 1.99.1 for the one selftest control (OPEN-1 A); Python 3.10+ (standard library, plus the generator's pinned `numpy`, `soundfile`, `mutagen`, `Pillow`) for the fixture and the runner
+**Language/Version**: TypeScript with React 19 (as pinned in `frontend/package.json`); Rust 1.99.1 for the one selftest control (DECISION-1); Python 3.10+ (standard library, plus the generator's pinned `numpy`, `soundfile`, `mutagen`, `Pillow`) for the fixture and the runner
 
 **Primary Dependencies**: none added to the app. React Router, TanStack Query, Tailwind v4 as today. The optional browser diagnostics use a browser-automation package in `scripts/bench/browser/package.json`, outside `frontend/` and outside CI
 
@@ -98,13 +100,13 @@ Read in the worktree, not assumed.
 | Principle | Status | How this plan meets it |
 | --- | --- | --- |
 | I. The Library Is the User's | Pass | Nothing writes to the library. The measurement uses a generated folder under `work/` and a scratch config dir with `--dev-memory-secrets` / `--verification-memory-secrets` and `--network offline`; it never points at `~/.musaic`. Missing albums keep their entry and marking. A request-trace test pins that scrolling causes cover reads only. |
-| II. Local-First, Secure by Default | Pass, with OPEN-1 | CSP, the launch cookie, the Host/Origin check, the navigation lock and "no IPC" are unchanged. Option A adds one selftest control that exists only in a dev run (`--selftest-report`, which requires `--dev-memory-secrets` and a temp or `work/` config dir), behind the launch cookie, with a body cap, writing only to the report file the operator named. It is marked OPEN because it is a new entry in the shell's request surface. No key handling changes. |
+| II. Local-First, Secure by Default | Pass | CSP, the launch cookie, the Host/Origin check, the navigation lock and "no IPC" are unchanged. DECISION-1 adds one selftest control that exists only in a dev run (`--selftest-report`, which requires `--dev-memory-secrets` and a temp or `work/` config dir), behind the launch cookie, with a body cap, writing only to the report file the operator named. It is a new entry in the shell's request surface, so the owner decided it. No key handling changes. |
 | III. One Operations Surface, Events for Fan-Out | Pass | No `/api` route, no operation, no event. The selftest control is a shell route of the `/__musaic/selftest/` family, documented in `docs/desktop.md`, not a row of `docs/operations.md` (that inventory is for `/api`). No UI mutation handler calls `invalidateQueries`; no new query, so no new stale time. |
 | IV. Derive From Current State | Pass | What is drawn, what a key moves to and what is focused are derived from the current results on every render; the remembered position stores a reference (album id and offset), never a copy of an entry. An album that left the results is reported by the fallback, not shown as an empty place. Display artist and sort stay on the existing accessors (rule 4). |
 | V. Test-Backed, Deterministic Changes | Pass | Each slice starts with a failing test. Geometry in tests comes from a fake-layout helper, never from timers or real layout. Counts and identities are asserted; durations never. The benchmark is run by hand or by an agent and is not part of CI. No golden changes. |
 | VI. Plain, Accessible Interface | Pass | Entries stay links with visible focus; position and set size are added; Tab order is the results' order; Home, End, Page Up and Page Down are navigation keys on a focused entry, not commands, so the command registry is not involved. Browsing starts no work. Verified at 720 × 480 and 1280 × 860 with enlarged text. |
 
-Post-design re-check: unchanged. OPEN-1 remains the only point that needs the owner's answer. No entry in Complexity Tracking.
+Post-design re-check: unchanged. The one point that needed the owner's answer is decided (DECISION-1). No entry in Complexity Tracking.
 
 ## Project Structure
 
@@ -137,19 +139,20 @@ frontend/src/
 ├── components/AlbumList.tsx          # rows through VirtualAlbums; Row memoised, takes search and open id as props
 ├── components/TileGrid.tsx           # tiles through VirtualAlbums; columns from listGeometry (automatic) or useTileColumns (fixed)
 ├── components/Tile.tsx               # the link fills its list item; cover failure tied to the cover address
-├── components/SkeletonTile.tsx       # unchanged markup; drawn as tail entries of the range
+├── components/SkeletonTile.tsx       # same height as a tile (three caption lines); drawn as tail entries of the range
 ├── components/DetailSheet/panelFocus.ts   # focusAlbumEntry(id): reveal by id through the registered list, then the fallback of spec 009
 ├── pages/Library.tsx                 # ScrollPersistedArea stores and restores a position that names an album; closePanel, Back, F6, deep link and "keep the open entry in view" go through reveal; resets on search/collection/sort
 ├── test/layout.ts                    # NEW: fake layout for jsdom (window size, entry heights, columns, ResizeObserver)
 ├── test/albums.ts                    # NEW: makeAlbums(n): n generated albums in a fixed order
 └── tests beside each file: lib/virtualRange.test.ts, lib/placeMarker.test.ts, components/virtualAlbums.test.tsx,
     pages/libraryLarge.test.tsx (10,000 and 1,000), pages/libraryPlace.test.tsx, pages/libraryKeyboard.test.tsx,
-    pages/libraryCovers.test.tsx; pages/libraryFlow.test.tsx, pages/albumPanel.test.tsx and components/albumListLayout.test.tsx adapted
+    pages/libraryCovers.test.tsx; pages/albumPanel.test.tsx and components/albumListLayout.test.tsx adapted where the markup changed; pages/libraryFlow.test.tsx unchanged
 
-rust/crates/musaic-desktop/               # OPEN-1 option A only
+rust/crates/musaic-desktop/               # the selftest control (DECISION-1)
 ├── src/gate.rs                       # Hooks::selftest receives the body (capped); docs of the selftest controls
 ├── src/lib.rs                        # "bench-sample": append the body to the report as an event
-└── tests/gate_http.rs                # 404 outside a selftest run; cap; the event is written
+├── src/report.rs                     # parses the body and writes the event; unit tests
+└── tests/gate_http.rs                # 404 outside a selftest run, whatever the body; cap; the body reaches the hook
 
 scripts/bench/
 ├── gen_bench_library.py              # NEW: 10,000 generated albums, deterministic; digest file bench-library.digest.json (committed)
@@ -161,7 +164,7 @@ scripts/bench/
 
 scripts/mac-checks/30-spec-010-virtualized-list.sh   # NEW: what only a Mac can verify
 
-docs/desktop.md                       # the selftest control (A); "Measuring the Library" pointing at scripts/bench/README.md
+docs/desktop.md                       # the selftest control; "Measuring the Library" pointing at scripts/bench/README.md
 CLAUDE.md                             # Layout (scripts/bench), rule 5 unchanged; a line under Frontend: the Library list draws a window, resolve albums against the results before the DOM
 CHANGELOG.md                          # what changes for the user
 ```
@@ -236,7 +239,7 @@ Each slice leaves `cargo test --workspace`, clippy, fmt, lint, both typechecks, 
 | # | Slice | Contains | Requirements |
 | --- | --- | --- | --- |
 | 0 | Gate | Spec 009 is on `main`; merge `main`; re-check the anchor table; correct this plan and the contracts where the merged code differs | all |
-| 1 | Harness and baseline | `scripts/bench/` (generator with its digest, probe, runner, summariser, README); the selftest control and its tests (OPEN-1 A); `docs/desktop.md`; the baseline measured at this commit and its raw samples committed under `evidence/bench/` | FR-044–FR-051, FR-053 |
+| 1 | Harness and baseline | `scripts/bench/` (generator with its digest, probe, runner, summariser, README); the selftest control and its tests (DECISION-1); `docs/desktop.md`; the baseline measured at this commit and its raw samples committed under `evidence/bench/` | FR-044–FR-051, FR-053 |
 | 2 | The range, as numbers | `lib/virtualRange.ts`, `lib/placeMarker.ts`, `lib/listGeometry.ts`, `test/layout.ts`, `test/albums.ts`, with tests for 0, 1, few, 1,000 and 10,000 entries, every column count, partial last rows, the pinned entry, clamping. Nothing in the UI uses them yet | FR-001–FR-004, FR-012, FR-013, FR-020, FR-021 |
 | 3 | Rows draw a window | `VirtualAlbums` with list semantics, the pinned focused entry, reveal by id and Tab / Shift+Tab continuity; `AlbumList` on it; `panelFocus.ts` and the four hand-offs in `Library.tsx` through reveal; failing test first: `pages/libraryLarge.test.tsx` counts drawn entries for 10,000 and 1,000 albums in rows | FR-001–FR-011, FR-024–FR-026, FR-028, FR-029, FR-032, FR-033 |
 | 4 | Tiles draw a window | `TileGrid` on `VirtualAlbums`: automatic and fixed columns, partial last row, placeholders; the same failing test for tiles | FR-001–FR-011, FR-015 |

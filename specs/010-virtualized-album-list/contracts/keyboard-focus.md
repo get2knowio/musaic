@@ -13,6 +13,8 @@
 | Enter | Open the album (the link's own activation); focus moves to the panel's heading, as today. |
 | Any other key | Not handled. No arrow keys. |
 
+Option+Tab counts as Tab, because WebKit on macOS reaches links that way unless keyboard navigation is on. Ctrl or Meta with any of these keys is not handled.
+
 With focus on the list region itself (not on a link), no key is handled: the browser's scrolling keys work as today.
 
 ## Focus that comes into the list

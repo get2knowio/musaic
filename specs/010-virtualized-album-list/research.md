@@ -23,7 +23,7 @@ The library would take over the easy fifth of the work and leave the hard part w
 
 **Alternatives considered**: `@tanstack/react-virtual` (above). `react-window`: fixed-size lists and grids with its own scrolling element and absolute positioning, which conflicts with using the Library's existing scrolling element and its CSS grid. `react-virtuoso`: larger, with its own scroller and grouping features not needed. CSS `content-visibility: auto` on every entry: all 10,000 entries would still exist in the page, which the spec forbids (FR-005), and the cost of creating them is the cost being removed.
 
-**Not an OPEN decision**: no dependency is added, so there is no blast radius to weigh. If the owner prefers the library, the change is confined to `VirtualAlbums.tsx` and `virtualRange.ts`.
+**No owner decision needed**: no dependency is added, so there is no blast radius to weigh. If the owner prefers the library, the change is confined to `VirtualAlbums.tsx` and `virtualRange.ts`.
 
 ## R2. Where the window scrolls
 
@@ -109,7 +109,7 @@ The library would take over the easy fifth of the work and leave the hard part w
 
 **Decision**: the baseline is the commit that adds the harness and nothing else (slice 1). Its Library code is byte-identical to `main`; the evidence includes the diff between `main` and that commit.
 
-**Rationale**: both versions must be measured identically. A probe served through `--frontend-dir` needs no change to the UI of either version. Only the way samples leave the desktop window needs the shell's help (OPEN-1). Putting that help in the first commit makes "the parent revision of the change" and "a version the harness can measure" the same commit. With option B or C of OPEN-1 the baseline is `main` itself.
+**Rationale**: both versions must be measured identically. A probe served through `--frontend-dir` needs no change to the UI of either version. Only the way samples leave the desktop window needs the shell's help (plan DECISION-1: the selftest control `bench-sample`). Putting that help in the first commit makes "the parent revision of the change" and "a version the harness can measure" the same commit.
 
 **What makes the comparison valid**: the baseline draws all 10,000 albums, as `main` does. No cap, no partial list (spec FR-051).
 
@@ -119,7 +119,7 @@ The library would take over the easy fifth of the work and leave the hard part w
 
 **Rationale**: the app must really scan it, serve its covers and build thumbnails, so real files are needed; a hand-written database would bypass the scanner and be marked unreachable or Missing at the first scan. One short track per album keeps it to a few hundred megabytes. Zero-padded names fix every sort order. The Vitest tests do not need files: they use `makeAlbums(n)` (`src/test/albums.ts`), which builds the same ordered names in memory.
 
-**To verify in slice 1**: that the scan prepares thumbnails for the whole fixture (the scan service has a thumbnail pool), so that "covers not prepared" can be produced by removing `<config>/thumbs` and starting with a fresh webview profile, and "covers prepared" by a second run without removing them. If the scan does not prepare them, the first pass of the runner does.
+**To verify in slice 1**: that the scan prepares thumbnails for the whole fixture (the scan service has a thumbnail pool), so that "covers not prepared" can be produced by removing `<config>/thumbs` and starting on a loopback port not used before (the webview's cache is keyed by address), and "covers prepared" by a second run on the same port without removing them. The webview's own storage lies outside the config dir and is shared with an installed Musaic, so it is never deleted. If the scan does not prepare them, the first pass of the runner does.
 
 ## R14. What is measured, and how
 

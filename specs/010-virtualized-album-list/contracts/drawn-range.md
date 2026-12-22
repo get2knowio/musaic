@@ -29,7 +29,7 @@ Numbers the tests assert, with the fake layout of `src/test/layout.ts` (entry he
 2. Nothing else holds albums in the page: no hidden entries, no zero-size entries, no off-screen copies, no serialized list in an attribute.
 3. The list's scrollable height equals the height all results would have. The scrollbar is the browser's own.
 4. Entries are keyed by album id. An element is never reused for another album.
-5. Before layout is known, the first batch is drawn: 24 rows in rows view, 4 rows in tiles. A collection that fits the batch is drawn completely and behaves as before this change.
+5. Before layout is known, the first batch is drawn: 24 rows in rows view, 4 rows in tiles (with automatic columns not yet resolved, counted as 7 columns, the largest fixed count). A collection that fits the batch is drawn completely and behaves as before this change.
 6. Zero results draw nothing; the page's empty and no-results states are rendered outside the list, as today.
 7. Scan placeholders follow the albums in the same range. They are not links, carry no position and are not counted in the set size.
 8. While the scrolling element is inert (covered by the album panel) the range is not recomputed.

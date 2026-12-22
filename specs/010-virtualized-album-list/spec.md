@@ -25,13 +25,14 @@ Nothing is paginated, truncated or capped. The backend, its API and the Review p
 
 ### Session 2026-12-22
 
-The collector was not available; each question was settled with the recommended option and encoded below.
+The collector was not available for the first five questions; each was settled with the recommended option and encoded below. The last was decided by the owner.
 
 - Q: How does a collector who uses only the keyboard travel past the album entries that are drawn? → A: Tab and Shift+Tab keep moving one album at a time through the complete results; when the next album's entry is not drawn it is found from the results' order, drawn, brought into view and focused. Home, End, Page Up and Page Down are added for long distances. Arrow keys are not added (FR-026, FR-027).
 - Q: Which album is "the same album" that must stay in view when the layout changes? → A: One place marker per view: the focused album if its entry is in view, else the open album if its entry is in view, else the first album fully in view from the top of the window (FR-012, FR-013).
 - Q: Where does the list land when the collector changes the search, the collection or the sort order? → A: At the start of the new results. If an album is open in the panel and is among the new results, its entry is brought into view instead. The position held before the change is not restored when the search is cleared (FR-019).
 - Q: What is the limit on the number of album entries drawn at once? → A: What fits in three window heights of the list (the visible part plus at most one window height before and one after) plus the focused entry, independent of the size of the collection. The plan documents the actual, smaller margin and the tests assert it (FR-002, FR-003).
 - Q: Must the desktop app's own window be measured on every supported platform before this ships? → A: No. It is measured on at least one supported platform with the documented procedure; every platform not measured is named in the report, and what can only be checked on a Mac is listed as a Mac check. Browser results are reported separately as diagnostics (FR-050, FR-059).
+- Q: How do measurement samples leave the desktop app's own window, which has no IPC and a strict content policy? → A: **Decided by the owner**: option A, a selftest control `POST /__musaic/selftest/bench-sample` in the desktop shell. It exists only in a run started with `--selftest-report`, its body is capped at 1 MiB, and it answers 404 otherwise. The alternatives are recorded in the plan (FR-045, FR-046, FR-050).
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -274,7 +275,7 @@ A maintainer deciding on a later interface change wants to know whether it makes
 ## Assumptions
 
 - **Dependency.** The music-folder feature (spec `009-music-folder-browse`) is merged first. Its rules for keeping one's place are the base this feature builds on: the list is filled from the collection already held when the collector returns, the scroll position is restored once the list has content, focus falls back to the labelled list region, and an update to the list does not close the album, move focus or scroll. Its scan status area sits above the list and is not part of the list.
-- **Uniform entries.** Within one view, at one width and one text size, all album entries have the same height: names are cut with an ellipsis and never wrap. This is how the Library looks today and it is kept.
+- **Uniform entries.** Within one view, at one width and one text size, all album entries have the same height: names are cut with an ellipsis and never wrap. This is nearly so today (a tile without year and track count, a placeholder and a stacked row with a badge can differ by a few pixels); this feature makes it exact.
 - **Keys.** Tab and Shift+Tab move album by album, as today. Home, End, Page Up and Page Down are the only new keys. Arrow-key movement inside the list is not added; if wanted later it is separate work.
 - **The count announced.** The size announced with each entry is the number of albums in the current results (after collection and search), which is the number the page already shows.
 - **The session.** Remembered positions last for the app session, as today. Restoring them after a restart of the app is not required.

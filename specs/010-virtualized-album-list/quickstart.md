@@ -54,7 +54,7 @@ Choose `work/bench/library` as the music folder (a copy, if anything else uses i
 | Tiles: change the column count in the bar (3, 7, automatic) | The album that was in view stays in view. |
 | Switch rows ↔ tiles after scrolling each to a different place | Each view returns to its own place. |
 | Type a search that matches one album far down; clear it | One result at the top; after clearing, the list starts at the first album. |
-| Open `/library/<id>` of an album far down (copy an id from the address bar while it is open, go elsewhere, paste) | The panel shows it and its entry is in view beside it. |
+| Open `/library/<id>` of an album far down. The desktop window has no address bar: open the album from a Review finding there, and paste the address in a browser against `musaic-api` | The panel shows it and its entry is in view beside it. |
 | Drag the scrollbar quickly from top to bottom and stop | Covers appear for the albums at rest; every cover matches its title's number; albums without artwork show the placeholder. |
 | Enlarge the text twice (Ctrl/Cmd +) and repeat End, Home, Enter, Escape | No overlap, no gap, the last album reachable, focus visible. |
 | With a screen reader, focus an entry far down | It is read as a link with the album's name and its position among the results ("9,500 of 10,000"). |
