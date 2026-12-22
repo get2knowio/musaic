@@ -231,10 +231,14 @@ describe("album panel for a Missing album", () => {
     expect(deleteCalls()).toHaveLength(0);
   });
 
-  it("a refusal by the server is shown in the dialog, which stays open", async () => {
+  it.each([
+    [404, "Album 'gone' not in cache"],
+    // A scan started between the window's own check and the request.
+    [409, "A library scan is running. Wait for it to finish, then remove the album."],
+  ])("a refusal by the server (%i) is shown in the dialog, which stays open", async (status, detail) => {
     const answers = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
-      init?.method === "DELETE" ? json({ detail: "Album 'gone' not in cache" }, 404) : answers(url, init),
+      init?.method === "DELETE" ? json({ detail }, status) : answers(url, init),
     );
     const { onClose } = renderPanel(MISSING);
     fireEvent.click(within(panel()).getByRole("button", { name: "Remove from library…" }));
@@ -242,7 +246,7 @@ describe("album panel for a Missing album", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove from library" }));
 
     await waitFor(() =>
-      expect(within(dialog).getByRole("alert")).toHaveTextContent("Album 'gone' not in cache"),
+      expect(within(dialog).getByRole("alert")).toHaveTextContent(detail),
     );
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.getByRole("dialog")).toBeInTheDocument();

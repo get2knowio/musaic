@@ -21,6 +21,7 @@ use rusqlite::{Connection, OptionalExtension};
 use crate::albums::{AlbumRow, album_to_json, find_album_by_id, load_snapshot};
 use crate::error::{NoLibraryKind, OpError, Subject};
 use crate::json::Json;
+use crate::scan::ScanService;
 use crate::sources::{cached_album, file_name};
 
 /// 409 detail without a configured library.
@@ -221,22 +222,55 @@ fn track_rows(album_dir: &str, with_album: bool) -> Vec<Json> {
 
 /// `DELETE /api/albums/{id}` (one of the two paths that drop an album row;
 /// the other is a user-confirmed merge, `musaic_db::merge::merge_album_rows`):
-/// 404 unless the album is cached for `library_dir`; the connection is
-/// closed before `AlbumDeleted` is published. The caller holds a work guard.
+/// `NotFound` unless the album is cached for `library_dir`; then a `Conflict`,
+/// with nothing changed, while a scan runs, when the album is not Missing, and
+/// while a research request for it is unresolved. The connection is closed
+/// before `AlbumDeleted` is published. The caller holds a work guard, which a
+/// running scan does not refuse.
 pub fn delete_album(
     conn: Connection,
     bus: &Bus,
+    scans: &ScanService,
     library_dir: Option<&str>,
     album_id: &str,
 ) -> Result<(), OpError> {
-    if cached_album(&conn, library_dir, album_id)?.is_none() {
+    let conflict = |message: &str| OpError::Conflict {
+        message: message.to_string(),
+        details: None,
+    };
+    // Taken before the row is read and kept until it is gone, so no scan can
+    // start in between and find the folder again.
+    let hold = scans.hold_layout();
+    // One write transaction, so what is checked is what is deleted.
+    let tx = musaic_db::immediate(&conn)?;
+    let Some(row) = cached_album(&tx, library_dir, album_id)? else {
         return Err(album_not_found(
             album_id,
             format!("Album {} not in cache", musaic_fsops::py_repr(album_id)),
         ));
+    };
+    if hold.is_none() {
+        return Err(conflict(if scans.is_running() {
+            "A library scan is running. Wait for it to finish, then remove the album."
+        } else {
+            "Another change to the library's folders is in progress. Try again when it finishes."
+        }));
     }
-    musaic_db::albums::delete_album(&conn, album_id)?;
+    let missing = matches!(row.json.get("missing_since"), Some(Json::Str(s)) if !s.is_empty());
+    if !missing {
+        return Err(conflict(
+            "The last scan found this album's folder. Only a missing album can be removed.",
+        ));
+    }
+    if !musaic_db::delegated_work::unresolved_for_albums(&tx, &[album_id])?.is_empty() {
+        return Err(conflict(
+            "This album has research that is not finished. Cancel it or resolve it in Review, then remove the album.",
+        ));
+    }
+    musaic_db::albums::delete_album(&tx, album_id)?;
+    tx.commit()?;
     drop(conn);
+    drop(hold);
     bus.publish(&Event::AlbumDeleted {
         album_id: album_id.to_string(),
     });

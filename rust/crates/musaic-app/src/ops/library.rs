@@ -223,13 +223,20 @@ impl Library<'_> {
         }
     }
 
-    /// Remove an album from the library (one of the two ways a row is
+    /// Remove a Missing album from the library (one of the two ways a row is
     /// dropped); publishes `AlbumDeleted`. `NotFound` unless the library
-    /// holds it.
+    /// holds it; `Conflict` while a scan runs, when the album is present, and
+    /// while research for it is unresolved.
     pub fn remove_album(&self, id: &str) -> Result<DeletedAlbum, OpError> {
         let _guard = self.app.gate().begin_work()?;
         let conn = self.conn()?;
-        library_ops::delete_album(conn, self.app.bus(), self.app.library_dir().as_deref(), id)?;
+        library_ops::delete_album(
+            conn,
+            self.app.bus(),
+            self.app.scan(),
+            self.app.library_dir().as_deref(),
+            id,
+        )?;
         Ok(DeletedAlbum {
             album_id: id.to_string(),
         })

@@ -196,12 +196,110 @@ fn remove_album_during_a_restore_is_busy_and_the_row_stays() {
     drop(restore);
 }
 
+/// The album's row as a scan leaves it when it no longer finds the folder.
+fn mark_missing(app: &App, id: &str) {
+    let conn = musaic_db::open_connection(app.db_path()).unwrap();
+    assert!(musaic_db::albums::mark_album_missing(&conn, id, "2026-01-01T00:00:00Z").unwrap());
+}
+
+/// The message of the `Conflict` that refused removing `id`; the row stays
+/// and nothing is published.
+fn removal_refused(app: &App, id: &str) -> String {
+    let deleted: Arc<Mutex<usize>> = Arc::default();
+    let d2 = Arc::clone(&deleted);
+    app.bus().register(
+        Topic::Kind(EventKind::AlbumDeleted),
+        Subscriber::from_fn(move |_| {
+            *d2.lock().unwrap() += 1;
+            Ok(())
+        }),
+    );
+    let message = match app.ops().library().remove_album(id) {
+        Err(OpError::Conflict {
+            message,
+            details: None,
+        }) => message,
+        other => panic!("not a conflict: {other:?}"),
+    };
+    assert!(app.ops().library().album(id).is_ok(), "the row is gone");
+    assert_eq!(*deleted.lock().unwrap(), 0);
+    message
+}
+
+#[test]
+fn remove_album_refuses_a_present_album() {
+    let (app, _s) = scanned();
+    let id = app.ops().library().list_albums(false).unwrap().albums[0]
+        .id()
+        .to_string();
+    let message = removal_refused(&app, &id);
+    assert!(message.contains("Only a missing album"), "{message}");
+    mark_missing(&app, &id);
+    app.ops().library().remove_album(&id).unwrap();
+}
+
+#[test]
+fn remove_album_refuses_while_a_scan_runs() {
+    let park = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let p2 = Arc::clone(&park);
+    let (app, s) = common::app_quiet_pool(|b| {
+        b.on_scan_album(Arc::new(move |_album, _fresh| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while p2.load(std::sync::atomic::Ordering::SeqCst) {
+                assert!(Instant::now() < deadline, "the scan was never released");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }))
+    });
+    common::configure(&app, &s);
+    assert!(app.ops().scan().subscribe(false).unwrap().count() > 2);
+    let id = app.ops().library().list_albums(false).unwrap().albums[0]
+        .id()
+        .to_string();
+    mark_missing(&app, &id);
+    park.store(true, std::sync::atomic::Ordering::SeqCst);
+    app.ops().scan().start(true).unwrap();
+    let message = removal_refused(&app, &id);
+    assert!(message.contains("scan is running"), "{message}");
+    // An unknown album is still NotFound: it is looked up first.
+    assert!(matches!(
+        app.ops().library().remove_album("0000000000000000"),
+        Err(OpError::NotFound { .. })
+    ));
+    // A scan asked to stop still runs until it ends.
+    app.ops().scan().cancel();
+    let message = removal_refused(&app, &id);
+    assert!(message.contains("scan is running"), "{message}");
+    park.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(app.scan().wait_until_stopped(Duration::from_secs(30)));
+    app.ops().library().remove_album(&id).unwrap();
+    // The removal let go of the folders: a scan runs to its end again.
+    assert!(app.ops().scan().subscribe(false).unwrap().count() > 2);
+}
+
+#[test]
+fn remove_album_refuses_while_its_research_is_unresolved() {
+    let (app, _s) = scanned();
+    let albums = app.ops().library().list_albums(false).unwrap().albums;
+    let (id, other) = (albums[0].id().to_string(), albums[1].id().to_string());
+    let job = app.ops().jobs().enqueue(&id, "metadata", "", true).unwrap();
+    mark_missing(&app, &id);
+    mark_missing(&app, &other);
+    let message = removal_refused(&app, &id);
+    assert!(message.contains("research"), "{message}");
+    // Another album's research does not matter; a resolved request does not either.
+    app.ops().library().remove_album(&other).unwrap();
+    app.ops().jobs().cancel_research_group(&job.id).unwrap();
+    app.ops().library().remove_album(&id).unwrap();
+}
+
 #[test]
 fn remove_album_when_free_publishes_album_deleted_unasked() {
     let (app, _s) = scanned();
     let id = app.ops().library().list_albums(false).unwrap().albums[0]
         .id()
         .to_string();
+    mark_missing(&app, &id);
     let seen: Arc<Mutex<Vec<String>>> = Arc::default();
     let s2 = Arc::clone(&seen);
     app.bus().register(

@@ -181,7 +181,7 @@ An album whose folder was not found is shown as missing with the last path it wa
 - A lookup is running when the collector switches albums or closes the panel: the panel shows the new album without waiting; the lookup's result is not shown for the wrong album.
 - A missing album returns under a different spelling of the same path: it is recognised as the same album as today and "Check again" reports it back.
 - "Check again" is activated repeatedly: one check runs.
-- The removal is confirmed while a scan is running or the album has unresolved research: the app's window refuses it, states the reason in the confirmation, and removes nothing. This refusal is made by the window only. The removal operation itself does not refuse in these two cases, so another client is not covered; making the operation refuse is deferred and recorded as follow-up work.
+- The removal is confirmed while a scan is running or the album has unresolved research: the app's window refuses it, states the reason in the confirmation, and removes nothing. The removal operation itself refuses in these two cases as well, and for an album that is present, so another client is covered.
 - A full rescan is asked for while the music folder is gone or emptied, or the folder goes away after a scan has found its albums: the scan ends without saving and no album is marked missing (FR-049; for an emptied folder, under the same too-many-vanished judgment as any other scan).
 - Enlarged text at 720 × 480: the scan status, its action and its dismissal wrap without covering the list's first row or the panel's primary action.
 
@@ -252,7 +252,7 @@ An album whose folder was not found is shown as missing with the last path it wa
 - **FR-040**: Removing an album from the catalog MUST be offered only for a missing album and MUST require a separate confirmation that names the album, lists the records lost (album details, catalog match and rejected matches, audio fingerprints, personal tags, and any other record tied to the album), states that no music file or folder is touched, and states what happens if the folder returns.
 - **FR-041**: That confirmation MUST open with focus on Cancel; Enter pressed immediately, Escape and Cancel MUST remove nothing and return focus to the control that opened it.
 - **FR-042**: The confirmation MUST follow the conventions of the existing consequence confirmations (scope, file effects and lost records stated in its own text; one shared source for the statements).
-- **FR-043**: A refused removal MUST say why and leave everything as it was. While a scan is running or the album has unresolved research, the app's window MUST refuse the removal before sending it; a refusal by the removal operation itself in those cases is deferred (see Edge Cases).
+- **FR-043**: A refused removal MUST say why and leave everything as it was. While a scan is running or the album has unresolved research, the app's window MUST refuse the removal before sending it, and the removal operation itself MUST refuse it in those cases and for a present album (see Edge Cases).
 
 - **FR-047**: A "Check again" whose scan ends without saving MUST change no album's presence and MUST say in the panel that the check did not finish, with the scan's reason.
 - **FR-048**: "Scan again", "Check again" on a missing album or an unreachable folder, the rescan command, a folder choice and the session's startup are the only things that can start a scan. "Check again" on a lost-contact status only re-reads state.
@@ -301,5 +301,5 @@ An album whose folder was not found is shown as missing with the last path it wa
 - View state is kept for the app session, as today; restoring it across restarts is not required.
 - Scroll position is kept per view (tiles, rows), as today.
 - Catalog removal stays limited to missing albums; removing a present album is not introduced.
-- A history of past scans, new automatic follow-up after a scan, listing the skipped items of a partial scan on screen, and a refusal by the removal operation itself while a scan runs or research is unresolved are deferred and recorded as follow-up work.
+- A history of past scans, new automatic follow-up after a scan, and listing the skipped items of a partial scan on screen are deferred and recorded as follow-up work.
 - Verification uses generated libraries, an isolated configuration directory, in-memory keys and offline responses; no live catalog request is made without the owner's go-ahead.
