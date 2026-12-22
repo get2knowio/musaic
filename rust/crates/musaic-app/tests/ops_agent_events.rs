@@ -584,12 +584,16 @@ fn work_events_of_a_batch_carry_its_reference_and_keep_it_after_clear() {
     w.app
         .ops()
         .fixes()
-        .quick_fix_all("unidentified-album", true, &mut |e| {
-            if let QuickFixEvent::Done(s) = &e {
-                batch = s.research.as_ref().and_then(|r| r.batch_id.clone());
-            }
-            Listening::Yes
-        })
+        .quick_fix_all(
+            "unidentified-album",
+            common::bulk_run(&w.app, "unidentified-album", true),
+            &mut |e| {
+                if let QuickFixEvent::Done(s) = &e {
+                    batch = s.research.as_ref().and_then(|r| r.batch_id.clone());
+                }
+                Listening::Yes
+            },
+        )
         .unwrap();
     let batch = batch.expect("a batch");
     let r = poll(&w, &alice, &params(EVENT_REQUESTED, Some(&start)));

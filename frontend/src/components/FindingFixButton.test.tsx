@@ -67,7 +67,7 @@ describe("FindingFixButton research-capable fixes", () => {
     ["no-cover-art", "Find cover art…"],
     ["unidentified-album", "Identify album…"],
     ["tags-out-of-sync", "Fill missing tags…"],
-    ["track-gaps", "Check track numbers…"],
+    ["track-gaps", "Fix track numbers…"],
   ] as const) {
     it(`${check}: offers the hint dialog, then posts the fix with the hint`, async () => {
       fixAnswer = { ok: true, message: "Research requested. You can follow it in Review.", job_id: "g1" };
@@ -80,10 +80,10 @@ describe("FindingFixButton research-capable fixes", () => {
       const dialog = screen.getByRole("dialog");
       expect(dialog.textContent).not.toMatch(/\bAI\b|Claude/);
       fireEvent.change(screen.getByRole("textbox"), { target: { value: "2012 reissue" } });
-      const submit = Array.from(dialog.querySelectorAll("button")).find((b) =>
-        /^(Find cover art|Suggest fixes)/.test(b.textContent ?? ""),
-      );
-      fireEvent.click(submit!);
+      // Nothing is sent before the review step's own action.
+      fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+      expect(fetchMock).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "Send to assistant" }));
       await waitFor(() =>
         expect(fetchMock.mock.calls.some(([u]) => String(u).includes(`/api/checks/${check}/findings/7/fix`))).toBe(true),
       );
@@ -104,7 +104,9 @@ describe("FindingFixButton research-capable fixes", () => {
     fixAnswer = { ok: false, message: "Refused for a reason.", job_id: null };
     renderButton("unidentified-album", "ai-job");
     fireEvent.click(screen.getByRole("button", { name: "Identify album…" }));
-    fireEvent.click(screen.getByRole("button", { name: /Suggest fixes/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(fetchMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Identify and save match" }));
     await waitFor(() => expect(toasts.error).toHaveBeenCalledWith("Refused for a reason."));
     expect(toasts.success).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Identify album…" })).toBeEnabled();
@@ -161,12 +163,23 @@ describe("FindingFixButton research-capable fixes", () => {
     expect(screen.getByRole("button", { name: "Find cover art…" })).toBeEnabled();
   });
 
-  it("leaves deterministic fixes alone", async () => {
-    renderButton("track-gaps-like-deterministic", "deterministic");
-    const btn = screen.getByRole("button", { name: /fix/i });
-    expect(btn).toBeEnabled();
-    fireEvent.click(btn);
+  it("an empty hint posts the same fix as before, after the review", async () => {
+    renderButton("track-gaps", "ai-job");
+    fireEvent.click(screen.getByRole("button", { name: "Fix track numbers…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(fetchMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Apply corrections" }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalled());
-    expect(String(fetchMock.mock.calls[0][0])).toContain("/findings/7/fix");
+    const [url, init] = fetchMock.mock.calls[0]! as [string, RequestInit];
+    expect(url).toContain("/findings/7/fix");
+    expect(init.body).toBeUndefined();
+  });
+
+  it("offers no one-click fix for a check whose consequences are not described", () => {
+    renderButton("track-gaps-like-deterministic", "deterministic");
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.getByText(/No one-click fix/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open the album" }).getAttribute("href")).toBe("/library/album-1");
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

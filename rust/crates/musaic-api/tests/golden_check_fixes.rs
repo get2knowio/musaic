@@ -602,9 +602,12 @@ fn check_fixes_replay_the_python_app() {
             "quick_fix_all" => {
                 sweep = a["check_id"] == json!("inconsistent-artist-sort");
                 let mut frames = String::new();
+                let check = a["check_id"].as_str().unwrap();
+                let confirmed = open_now(env.conn, check);
                 check_fixes::quick_fix_all(
                     &mut env,
-                    a["check_id"].as_str().unwrap(),
+                    check,
+                    confirmed,
                     &mut || {},
                     None,
                     &mut |mut item| {
@@ -849,9 +852,11 @@ fn quick_fix_all_hooks_and_early_stop() {
     };
     let mut between = 0;
     let mut items: Vec<String> = Vec::new();
+    let confirmed = open_now(env.conn, "track-gaps");
     check_fixes::quick_fix_all(
         &mut env,
         "track-gaps",
+        confirmed,
         &mut || between += 1,
         None,
         &mut |it| {
@@ -867,9 +872,11 @@ fn quick_fix_all_hooks_and_early_stop() {
 
     let mut between = 0;
     let mut items = 0;
+    let confirmed = open_now(env.conn, "no-cover-art");
     check_fixes::quick_fix_all(
         &mut env,
         "no-cover-art",
+        confirmed,
         &mut || between += 1,
         None,
         &mut |it| {
@@ -886,18 +893,31 @@ fn quick_fix_all_hooks_and_early_stop() {
     assert_eq!(w.take_events(), vec![json!({"type": "BulkBatchCompleted"})]);
 
     // Nothing open for a check: start + done, and no BulkBatchCompleted.
-    check_fixes::quick_fix_all(&mut env, "duplicate-tracks", &mut || {}, None, &mut |_| {
-        ControlFlow::Continue(())
-    })
+    let confirmed = open_now(env.conn, "duplicate-tracks");
+    check_fixes::quick_fix_all(
+        &mut env,
+        "duplicate-tracks",
+        confirmed,
+        &mut || {},
+        None,
+        &mut |_| ControlFlow::Continue(()),
+    )
     .unwrap();
     let before = w.take_events();
     assert!(!before.is_empty(), "three duplicate findings at setup");
     conn_resolve_all(env.conn, "duplicate-tracks");
     let mut evs = Vec::new();
-    check_fixes::quick_fix_all(&mut env, "duplicate-tracks", &mut || {}, None, &mut |it| {
-        evs.push(render::quick_fix_event_name(&it));
-        ControlFlow::Continue(())
-    })
+    check_fixes::quick_fix_all(
+        &mut env,
+        "duplicate-tracks",
+        0,
+        &mut || {},
+        None,
+        &mut |it| {
+            evs.push(render::quick_fix_event_name(&it));
+            ControlFlow::Continue(())
+        },
+    )
     .unwrap();
     assert_eq!(evs, ["start", "done"]);
     assert!(w.take_events().is_empty());
@@ -976,7 +996,7 @@ fn quick_fix_all_survives_a_panicking_fix() {
     let n = open(env.conn);
     assert!(n >= 2, "no-cover-art findings at setup");
     let mut items: Vec<(String, Value)> = Vec::new();
-    check_fixes::quick_fix_all(&mut env, "no-cover-art", &mut || {}, None, &mut |it| {
+    check_fixes::quick_fix_all(&mut env, "no-cover-art", n, &mut || {}, None, &mut |it| {
         items.push((
             render::quick_fix_event_name(&it).to_string(),
             render::quick_fix_payload(&it).to_value(),
@@ -1009,7 +1029,7 @@ fn quick_fix_all_survives_a_panicking_fix() {
     // flag reset, BulkBatchCompleted still published.
     let mut events: Vec<String> = Vec::new();
     let mut detail = Value::Null;
-    check_fixes::quick_fix_all(&mut env, "no-cover-art", &mut || {}, None, &mut |it| {
+    check_fixes::quick_fix_all(&mut env, "no-cover-art", n, &mut || {}, None, &mut |it| {
         let event = render::quick_fix_event_name(&it);
         events.push(event.to_string());
         if event == "progress" {
@@ -1025,6 +1045,18 @@ fn quick_fix_all_survives_a_panicking_fix() {
     assert_eq!(detail, json!("panic: injected: client sink"));
     assert_eq!(w.take_events(), vec![json!({"type": "BulkBatchCompleted"})]);
     assert!(!musaic_events::context::current().in_bulk_run);
+}
+
+/// The open findings of `check`: what a bulk run is confirmed with.
+fn open_now(conn: &Connection, check: &str) -> usize {
+    conn.query_row(
+        "SELECT COUNT(*) FROM check_findings WHERE check_id = ?1 \
+         AND resolved_at IS NULL AND ignored_at IS NULL",
+        [check],
+        |r| r.get(0),
+    )
+    .map(|n: i64| usize::try_from(n).unwrap())
+    .unwrap()
 }
 
 fn conn_resolve_all(conn: &Connection, check: &str) {
@@ -1348,9 +1380,12 @@ fn replay_section(name: &str, expected: &dyn Fn(&Value) -> Value) {
             }
             "quick_fix_all" => {
                 let mut frames = String::new();
+                let check = a["check_id"].as_str().unwrap();
+                let confirmed = open_now(env.conn, check);
                 check_fixes::quick_fix_all(
                     &mut env,
-                    a["check_id"].as_str().unwrap(),
+                    check,
+                    confirmed,
                     &mut || {},
                     None,
                     &mut |mut item| {

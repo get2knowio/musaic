@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { AlertCircle, ArrowUpRight, Info, XCircle, Zap } from "lucide-react";
+import { AlertCircle, Info, XCircle, Zap } from "lucide-react";
 import { toast } from "sonner";
 
 import { useUnignoreFinding } from "@/hooks/useChecks";
@@ -18,6 +18,7 @@ export function FindingRow({
   siblings,
   urgencyLabel,
   checkLabel,
+  viewAlbumId,
 }: {
   checkId: string;
   finding: Finding;
@@ -29,6 +30,8 @@ export function FindingRow({
    *  through to FindingFixButton so cluster-resolve dialogs can
    *  chain through them after each apply. */
   siblings: Finding[];
+  /** The album the page is narrowed to (see FindingFixButton). */
+  viewAlbumId?: string | null;
   /** A short label for how pressing the finding is ("Warning"), where
    *  rows of several kinds are listed together. */
   urgencyLabel?: string;
@@ -79,30 +82,18 @@ export function FindingRow({
       {/* In a narrow list the actions wrap below the text instead of
           squeezing the album name to nothing. */}
       <div className="flex-1 min-w-[min(100%,14rem)]">
-        {/* Title row + jump-to-album icon. Same pattern as the Jobs
-            page: the title itself isn't a link (keeping the visual
-            consistent with non-clickable text), an inline
-            ArrowUpRight icon jumps to /library/{album_id}. The route
-            mounts LibraryPage with the album detail sheet open. */}
-        <div className="text-sm flex items-center gap-1.5 min-w-0">
-          <span
-            className={
-              "font-medium truncate "
-              + (finding.album_id ? "" : "text-fg-3")
-            }
-            title={album?.path || finding.album_id || undefined}
-          >
-            {albumLine}
-          </span>
-          {finding.album_id && (
+        {/* The title is the way to the album, opened at this finding. */}
+        <div className="text-sm min-w-0 break-words" title={album?.path || finding.album_id || undefined}>
+          {finding.album_id ? (
             <Link
-              to={`/library/${encodeURIComponent(finding.album_id)}`}
-              className="shrink-0 inline-flex items-center justify-center w-5 h-5 rounded text-fg-4 hover:text-accent hover:bg-bg-3 transition"
-              title="View album detail"
-              aria-label="View album detail"
+              to={`/library/${encodeURIComponent(finding.album_id)}?finding=${finding.id}`}
+              data-finding-title
+              className="font-medium rounded hover:text-accent hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
             >
-              <ArrowUpRight className="w-3.5 h-3.5" />
+              {albumLine}
             </Link>
+          ) : (
+            <span className="font-medium text-fg-3">{albumLine}</span>
           )}
         </div>
         <div className="mono text-[11px] text-fg-4 mt-0.5 flex items-center gap-2 flex-wrap">
@@ -159,7 +150,12 @@ export function FindingRow({
             {fixCopy.label}
           </button>
         ) : (
-          <FindingFixButton finding={finding} fixKind={fixKind} siblings={siblings} />
+          <FindingFixButton
+            finding={finding}
+            fixKind={fixKind}
+            siblings={siblings}
+            viewAlbumId={viewAlbumId}
+          />
         )}
         {finding.ignored_at ? (
           <button

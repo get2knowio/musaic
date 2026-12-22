@@ -56,12 +56,16 @@ fn bulk(app: &App) -> String {
     let mut batch = None;
     app.ops()
         .fixes()
-        .quick_fix_all("unidentified-album", true, &mut |e| {
-            if let QuickFixEvent::Done(s) = &e {
-                batch = s.research.as_ref().and_then(|r| r.batch_id.clone());
-            }
-            Listening::Yes
-        })
+        .quick_fix_all(
+            "unidentified-album",
+            common::bulk_run(app, "unidentified-album", true),
+            &mut |e| {
+                if let QuickFixEvent::Done(s) = &e {
+                    batch = s.research.as_ref().and_then(|r| r.batch_id.clone());
+                }
+                Listening::Yes
+            },
+        )
         .unwrap();
     batch.expect("a batch")
 }

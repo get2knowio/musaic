@@ -3,9 +3,11 @@
  * redirects. The query string holds the page's state:
  *
  *  - `check=<id>`: one check's open findings;
- *  - `kind=proposed|failed`: proposed changes, or failed jobs;
+ *  - `kind=proposed|failed|approvals`: proposed changes, failed jobs, or an
+ *    assistant's requests awaiting approval;
  *  - `album=<id>`: narrows any of those (or All open) to one album;
  *  - `show=ignored`: ignored findings (beside the inbox, not counted);
+ *  - `finding=<id>`: a deep link, the finding highlighted and focused;
  *  - `job=<id>`: a deep link, the job highlighted where it is listed (a job
  *    in progress or finished is in the Activity panel, which opens at it).
  *
@@ -14,6 +16,7 @@
  * to them.
  */
 import { activitySearch } from "@/lib/activityPanel";
+import type { Finding } from "@/lib/types";
 
 export type ReviewKind = "proposed" | "failed";
 export type ReviewShow = "ignored";
@@ -24,6 +27,7 @@ export function reviewUrl(
     kind?: ReviewKind | null;
     album?: string | null;
     show?: ReviewShow | null;
+    finding?: number | string | null;
     job?: string | null;
   } = {},
 ): string {
@@ -32,9 +36,15 @@ export function reviewUrl(
   else if (opts.kind) p.set("kind", opts.kind);
   else if (opts.show) p.set("show", opts.show);
   if (opts.album) p.set("album", opts.album);
+  if (opts.finding != null) p.set("finding", String(opts.finding));
   if (opts.job) p.set("job", opts.job);
   const qs = p.toString();
   return `/review${qs ? `?${qs}` : ""}`;
+}
+
+/** One finding in Review: with its check, and its album when it has one. */
+export function findingUrl(finding: Pick<Finding, "id" | "check_id" | "album_id">): string {
+  return reviewUrl({ check: finding.check_id, album: finding.album_id, finding: finding.id });
 }
 
 /**

@@ -21,6 +21,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigationType } from "react-router-dom";
 
+import { withoutFinding } from "@/lib/libraryLinks";
+
 const STORAGE_KEY = "mm.library.lastUrl";
 const OPENED_FROM_KEY = "mm.library.openedFrom";
 const OPENED_FROM_LIMIT = 50;
@@ -49,7 +51,7 @@ export function useTrackLibraryUrl(): void {
     const before = previous.current;
     previous.current = { pathname: location.pathname, search: location.search, key: location.key };
     if (!isLibraryPath(location.pathname)) return;
-    const url = location.pathname + location.search;
+    const url = location.pathname + withoutFinding(location.search);
 
     // History entries are identified by `location.key`, which survives a
     // reload, so the note does too. Only new entries are classified: a
@@ -57,8 +59,10 @@ export function useTrackLibraryUrl(): void {
     if (isAlbumPath(location.pathname) && before && before.key !== location.key) {
       if (navigationType === "PUSH" && !isLibraryPath(before.pathname)) {
         // The Sidebar's Library link restoring the remembered view is a
-        // return to the library, not an album opened from elsewhere.
-        if (url !== readSaved()) recordOpenedFrom(location.key, before.pathname + before.search);
+        // return to the library, not an album opened from elsewhere. Compared
+        // with `finding` kept: the remembered address never has one, so a
+        // finding's link to the album last open is not taken for a restore.
+        if (location.pathname + location.search !== readSaved()) recordOpenedFrom(location.key, before.pathname + before.search);
       } else if (navigationType === "REPLACE" && isAlbumPath(before.pathname)) {
         // Swapping albums replaces the entry; keep where it came from.
         const from = albumOpenedFrom(before.key);
@@ -90,7 +94,7 @@ export function useRememberedLibraryUrl(): string {
   // them somewhere stale. When they navigate AWAY, freeze the last value.
   useEffect(() => {
     if (isLibraryPath(location.pathname)) {
-      setUrl(location.pathname + location.search);
+      setUrl(location.pathname + withoutFinding(location.search));
     } else {
       // Re-read in case another tab / hook updated it.
       setUrl(readSaved());

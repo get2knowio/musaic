@@ -376,6 +376,9 @@ fn route_table_equals_the_python_inventory() {
         // Spec 006: bulk Fix all may send what the resolver cannot settle
         // for research (`research=1`).
         ("POST", "/api/checks/{check_id}/quick-fix-all", "research"),
+        // Spec 008: a bulk run starts only for the number of findings the
+        // user confirmed (`confirmed=<n>`), so the list cannot grow under it.
+        ("POST", "/api/checks/{check_id}/quick-fix-all", "confirmed"),
     ];
     for (key, (opath, oquery)) in &python {
         let (rpath, rquery) = &ours[key];

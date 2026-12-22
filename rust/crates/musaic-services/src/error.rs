@@ -63,6 +63,9 @@ pub enum Details {
     Refusal(Box<Refusal>),
     /// A job enqueue / retry that met the album's existing active job.
     ExistingJob { job_id: String, status: String },
+    /// A bulk run confirmed for a number of findings that the check no longer
+    /// has open: `open` is what there is now.
+    OpenFindings { open: usize },
 }
 
 /// An operation's failure. Every variant carries `message`, a plain sentence

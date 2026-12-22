@@ -288,8 +288,8 @@ describe("returning from an album", () => {
     scroller().scrollTop = 80;
     fireEvent.scroll(scroller());
     const second = reviewRows()[1];
-    fireEvent.click(within(second).getByRole("link", { name: "View album detail" }));
-    expect(where()).toBe("/library/a2");
+    fireEvent.click(within(second).getByRole("link", { name: /Second Album/ }));
+    expect(where()).toBe("/library/a2?finding=2");
     await loaded();
     expect(panel()).not.toBeNull();
 
@@ -303,9 +303,42 @@ describe("returning from an album", () => {
     await waitFor(() => expect(marked[0].contains(document.activeElement)).toBe(true));
   });
 
+  it("goes back to Review for the album last open in the Library too", async () => {
+    renderAt("/library/a2");
+    await loaded();
+    fireEvent.click(screen.getByRole("link", { name: /^Review/ }));
+    fireEvent.click(within(reviewRows()[1]).getByRole("link", { name: /Second Album/ }));
+    expect(where()).toBe("/library/a2?finding=2");
+    fireEvent.click(await screen.findByRole("button", { name: "Back to Review" }));
+    await waitFor(() => expect(where()).toBe("/review"));
+  });
+
+  it.each(["/review?show=ignored", "/review?check=track-gaps&ignored=1"])(
+    "opened from an ignored finding in %s: Back returns focus to its title",
+    async (from) => {
+      const ignored = { ...finding(7, "a2"), summary: "An ignored gap", ignored_at: "2026-01-02T00:00:00Z" };
+      const served = globalThis.fetch;
+      vi.stubGlobal("fetch", (url: RequestInfo | URL, init?: RequestInit) =>
+        String(url).startsWith("/api/checks/findings?include_ignored=true")
+          ? Promise.resolve(json({ findings: [ignored] }))
+          : served(url, init),
+      );
+      renderAt(from);
+      const title = async () => {
+        await screen.findByText("An ignored gap");
+        return document.querySelector('a[href="/library/a2?finding=7"]')!;
+      };
+      fireEvent.click(await title());
+      expect(where()).toBe("/library/a2?finding=7");
+      fireEvent.click(await screen.findByRole("button", { name: /^Back to / }));
+      await waitFor(() => expect(where()).toBe(from));
+      await waitFor(async () => expect(document.activeElement).toBe(await title()));
+    },
+  );
+
   it("opened from All open: Back to Review", async () => {
     renderAt("/review");
-    fireEvent.click(within(reviewRows()[0]).getByRole("link", { name: "View album detail" }));
+    fireEvent.click(within(reviewRows()[0]).getByRole("link", { name: /First Album/ }));
     expect(await screen.findByRole("button", { name: "Back to Review" })).toBeTruthy();
   });
 
@@ -320,6 +353,54 @@ describe("returning from an album", () => {
     renderAt("/library/a1?view=list");
     await loaded();
     expect(screen.queryByRole("button", { name: /^Back to/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Close album panel" }));
+    expect(where()).toBe("/library?view=list");
+  });
+});
+
+describe("an album opened at a finding", () => {
+  beforeEach(() => localStorage.clear());
+  const row = () => document.querySelector<HTMLElement>('[data-finding-id="2"]')!;
+
+  it("opens a collapsed findings section, scrolls to the finding and focuses it", async () => {
+    localStorage.setItem("mm.section.findings-a2", "0");
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    renderAt("/library/a2?finding=2");
+    await loaded();
+    await waitFor(() => expect(document.activeElement).toBe(row()));
+    expect(scrolled.mock.contexts).toContain(row());
+    delete (Element.prototype as Partial<Element>).scrollIntoView;
+  });
+
+  it("shows an ignored finding in its own list, opened and focused", async () => {
+    const ignored = { ...finding(7, "a2"), ignored_at: "2026-01-02T00:00:00Z" };
+    const other = { ...finding(8, "a1"), ignored_at: "2026-01-02T00:00:00Z" };
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (url, init) =>
+      String(url).startsWith("/api/checks/findings?include_ignored=true")
+        ? json({ findings: [finding(2, "a2"), ignored, other] })
+        : answer(url, init),
+    );
+    renderAt("/library/a2?finding=7");
+    await loaded();
+    await waitFor(() => expect(document.activeElement).toBe(document.querySelector('[data-finding-id="7"]')));
+    expect(document.querySelectorAll('[data-finding-id="2"]')).toHaveLength(1);
+    expect(document.querySelector('[data-finding-id="8"]')).toBeNull();
+  });
+
+  it("ignores a finding the album does not have, without a write", async () => {
+    renderAt("/library/a2?finding=999");
+    await loaded();
+    await waitFor(() => expect(panel()).not.toBeNull());
+    const writes = vi.mocked(fetch).mock.calls.filter(([, init]) => (init?.method ?? "GET") !== "GET");
+    expect(writes).toEqual([]);
+  });
+
+  it("closing drops finding, and the remembered Library address does not keep it", async () => {
+    renderAt("/library/a2?finding=2&view=list");
+    await loaded();
+    expect(sessionStorage.getItem("mm.library.lastUrl")).toBe("/library/a2?view=list");
     fireEvent.click(screen.getByRole("button", { name: "Close album panel" }));
     expect(where()).toBe("/library?view=list");
   });

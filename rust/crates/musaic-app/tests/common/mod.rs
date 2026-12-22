@@ -6,6 +6,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use musaic_app::ops::checks::FindingsQuery;
+use musaic_app::ops::fixes::BulkRun;
 use musaic_app::{App, AppBuilder};
 use musaic_services::gate::RestoreGuard;
 use musaic_services::production::Network;
@@ -377,4 +379,25 @@ pub fn clone_finding_albums(app: &App, library: &Path, check: &str, n: usize) ->
     }
     tx.commit().unwrap();
     ids
+}
+
+/// How many open findings `check` has now: the number a bulk run is confirmed
+/// with.
+pub fn open_count(app: &App, check: &str) -> usize {
+    app.ops()
+        .checks()
+        .list_findings(&FindingsQuery {
+            check_id: Some(check.into()),
+            ..FindingsQuery::default()
+        })
+        .unwrap()
+        .len()
+}
+
+/// A bulk run confirmed for every open finding of `check`, as the dialog sends it.
+pub fn bulk_run(app: &App, check: &str, research: bool) -> BulkRun {
+    BulkRun {
+        research,
+        confirmed: open_count(app, check),
+    }
 }

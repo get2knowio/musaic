@@ -114,6 +114,28 @@ describe("Request research", () => {
     expect(await coverMenuItems()).toContain("Request cover research…");
   });
 
+  it.each([
+    ["metadata", async () => fireEvent.click(requestButton()!)],
+    [
+      "cover",
+      async () => {
+        await coverMenuItems();
+        fireEvent.click(screen.getByRole("menuitem", { name: "Request cover research…" }));
+      },
+    ],
+  ])("sends a %s request only after the review step", async (jobType, ask) => {
+    renderPanel();
+    await ask();
+    const dialog = await screen.findByRole("dialog");
+    const posts = () => fetchMock.mock.calls.filter(([url]) => url === "/api/ai/jobs");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Continue" }));
+    expect(dialog).toHaveTextContent("No file is changed");
+    expect(posts()).toHaveLength(0);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Send to assistant" }));
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(JSON.parse(String((posts()[0]![1] as RequestInit).body))).toMatchObject({ job_type: jobType });
+  });
+
   it("is not offered while a job card has an unresolved request", async () => {
     renderPanel({ jobs: [makeJob({ id: "j1", album_id: "a1", job_type: "metadata", status: "queued" })] });
     expect(requestButton()).toBeDisabled();

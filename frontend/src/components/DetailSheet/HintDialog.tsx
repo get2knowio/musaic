@@ -3,10 +3,15 @@ import { useReturnFocus } from "./useReturnFocus";
 import { AlertTriangle, Sparkles, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import { fixActionCopy } from "@/lib/findingActions";
+import { consequenceFor } from "@/lib/fixConsequences";
+import { isComposingKey } from "@/lib/ime";
 import type { Job } from "@/lib/types";
 
 interface HintDialogProps {
   open: boolean;
+  /** `fix` runs a finding's fix; `research` makes a research request. */
+  purpose: "fix" | "research";
   /** What the research request asks for — drives the title and placeholder.
    *  `metadata+cover` is the combined "Suggest fixes (+ cover)" path. */
   mode: "metadata" | "cover" | "metadata+cover";
@@ -25,6 +30,8 @@ interface HintDialogProps {
    *  unidentified-album tries MusicBrainz first before anything goes to the
    *  assistant). Omitted when the dialog is opened from the DetailSheet footer. */
   checkId?: string | null;
+  /** A submission is in flight: nothing more can be started. */
+  pending?: boolean;
   /** Called with the trimmed hint and `attachCover`, always false: a
    *  research request's context carries no image (`WorkContext` has no
    *  cover and the server ignores the flag), so the old "Include album
@@ -56,6 +63,9 @@ const PLACEHOLDERS: Record<HintDialogProps["mode"], string> = {
     "e.g. This is the 1991 Time Life 'Solid Gold Soul 1957' compilation; use that cover, not the original-album artwork.",
 };
 
+/** The title of a research request. A fix is titled by its check's own
+ *  action (lib/findingActions.ts): it writes, so it must not read as a
+ *  suggestion. */
 const TITLES: Record<HintDialogProps["mode"], string> = {
   metadata: "Suggest metadata fixes",
   cover: "Find cover art",
@@ -71,32 +81,64 @@ const SUBTITLES: Record<HintDialogProps["mode"], string> = {
     "Add any context that might help identify the album and its cover — release year, edition, compilation series, regional variant. Optional.",
 };
 
-/** Checks where a submit tries the resolver (MusicBrainz) first and sends
- *  only what it can't settle to the assistant. The dialog surfaces this so
- *  the user can predict what their click will do. */
-const HAS_MB_DIRECT_PATH = new Set<string>([
-  "unidentified-album",
-  "tags-out-of-sync",
-]);
+/** What the review step's action will do, true for the hint as typed, and
+ *  the words on that action
+ *  (specs/008-scoped-cleanup-actions/contracts/consequence-statements.md). */
+function review(
+  purpose: HintDialogProps["purpose"],
+  checkId: string | null,
+  albumTitle: string,
+  hint: string,
+): { statement: string; action: string } {
+  const album = albumTitle ? `“${albumTitle}”` : "this album";
+  if (purpose === "research") {
+    return {
+      statement: `A research request for ${album} and any hint are sent to your assistant. No file is changed.`,
+      action: "Send to assistant",
+    };
+  }
+  if (hint) {
+    return {
+      statement: `${album} and your hint are sent to your assistant as a research request. No file is changed now.`,
+      action: "Send to assistant",
+    };
+  }
+  const row = checkId ? consequenceFor(checkId) : null;
+  const rest = "What cannot be settled is sent to your assistant.";
+  if (row?.fileEffects.includes("none")) {
+    return {
+      statement: `For ${album}, the catalog is searched now. ${row.single} ${rest}`,
+      action: "Identify and save match",
+    };
+  }
+  return {
+    statement: `For ${album}, available corrections are applied to its files now. ${row?.single ?? ""} ${rest}`,
+    action: checkId === "no-cover-art" ? "Find and apply cover" : "Apply corrections",
+  };
+}
 
 /**
- * Dialog for adding free-form context to a research request. Shown before
- * a `metadata` or `cover` request is made (POST /api/ai/jobs).
- * The user can submit empty (no hint), supply a few words, or paste a
- * paragraph; the result rides along on the job's `hint` field.
+ * Two steps in one dialog: an optional free-form hint, then a review of what
+ * the chosen hint will do. Only the review step's action applies a
+ * correction or sends a request (a finding's `/fix`, or POST /api/ai/jobs);
+ * Enter and Cmd/Ctrl+Enter never do.
  */
 export default function HintDialog({
   open,
+  purpose,
   mode,
   albumTitle,
   initialHint = "",
   priorCoverAttempts = [],
   checkId = null,
+  pending = false,
   onSubmit,
   onCancel,
 }: HintDialogProps) {
   const [hint, setHint] = useState(initialHint);
+  const [step, setStep] = useState<"hint" | "review">("hint");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const statementRef = useRef<HTMLParagraphElement>(null);
 
   // Only show prior-attempts context when the upcoming call will actually do
   // a cover lookup. (Pure-metadata jobs aren't gated by cover history.)
@@ -107,15 +149,11 @@ export default function HintDialog({
   const placeholder =
     (checkId && PLACEHOLDERS_BY_CHECK[checkId]) ?? PLACEHOLDERS[mode];
 
-  // Whether a submit tries the resolver first before anything goes to the
-  // assistant. Surfaced as inline copy so the user can
-  // predict what their click does.
-  const hasMbDirect = checkId !== null && HAS_MB_DIRECT_PATH.has(checkId);
-
   // Reset / pre-fill hint when the dialog opens; auto-focus textarea.
   useEffect(() => {
     if (open) {
       setHint(initialHint);
+      setStep("hint");
       // Defer focus until after Radix's portal mount + animation.
       setTimeout(() => {
         textareaRef.current?.focus();
@@ -124,7 +162,24 @@ export default function HintDialog({
     }
   }, [open, mode, initialHint]);
 
-  const handleSubmit = () => onSubmit(hint.trim(), false);
+  // The review takes the focus, so it is read and no button is under Enter.
+  const wentBack = useRef(false);
+  useEffect(() => {
+    if (step === "review") {
+      wentBack.current = true;
+      statementRef.current?.focus();
+    } else if (wentBack.current) {
+      wentBack.current = false;
+      textareaRef.current?.focus();
+    }
+  }, [step]);
+
+  const title =
+    purpose === "fix" && checkId ? fixActionCopy(checkId).label.replace(/…$/, "") : TITLES[mode];
+  const { statement, action } = review(purpose, checkId, albumTitle, hint.trim());
+  const handleSubmit = () => {
+    if (!pending) onSubmit(hint.trim(), false);
+  };
 
   const returnFocus = useReturnFocus(open);
 
@@ -134,20 +189,19 @@ export default function HintDialog({
         <Dialog.Overlay className="fixed inset-0 z-[60] bg-black/45 backdrop-blur-[1px]" />
         <Dialog.Content
           className="fixed top-1/2 left-1/2 z-[61] -translate-x-1/2 -translate-y-1/2 w-[min(560px,95vw)] bg-panel border border-line rounded-lg shadow-popup outline-none flex flex-col"
-          aria-describedby={undefined}
+          {...(step === "review" ? {} : { "aria-describedby": undefined })}
           onCloseAutoFocus={returnFocus}
           onKeyDown={(e) => {
-            // Cmd/Ctrl + Enter to submit
-            if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-              e.preventDefault();
-              handleSubmit();
-            }
+            // Cmd/Ctrl + Enter goes to the review, never past it.
+            if (!(e.metaKey || e.ctrlKey) || e.key !== "Enter") return;
+            e.preventDefault();
+            if (step === "hint" && !pending && !isComposingKey(e)) setStep("review");
           }}
         >
           <div className="flex items-center justify-between px-4 h-11 border-b border-line">
             <div className="flex items-center gap-2">
               <Sparkles className="w-3.5 h-3.5 text-accent" />
-              <Dialog.Title className="font-semibold text-md">{TITLES[mode]}</Dialog.Title>
+              <Dialog.Title className="font-semibold text-md">{title}</Dialog.Title>
             </div>
             <Dialog.Close asChild>
               <button
@@ -161,7 +215,7 @@ export default function HintDialog({
 
           <div className="px-4 py-3.5">
             <div className="text-sm text-fg-3 mb-2.5">
-              <span className="text-fg-2">{SUBTITLES[mode]}</span>
+              {step === "hint" && <span className="text-fg-2">{SUBTITLES[mode]}</span>}
               {albumTitle && (
                 <div className="mono text-xs text-fg-4 mt-1.5 truncate">
                   for: {albumTitle}
@@ -171,59 +225,93 @@ export default function HintDialog({
             {showPriorAttempts && (
               <PriorAttemptsBanner attempts={priorCoverAttempts} />
             )}
-            {hasMbDirect && (
-              <div className="mb-3 flex items-start gap-2 text-xs text-fg-2 leading-relaxed bg-bg-2 border border-line rounded px-3 py-2">
-                <span className="mono uppercase tracking-[0.06em] text-fg-4 shrink-0 pt-0.5">
-                  Free first:
-                </span>
-                <span>
-                  The resolver is tried first. Anything it can&apos;t settle goes
-                  to your assistant.
-                </span>
-              </div>
-            )}
-            <label className="mono text-xs uppercase tracking-[0.06em] text-fg-4 block mb-1.5">
-              Your hint
-            </label>
-            <textarea
-              ref={textareaRef}
-              value={hint}
-              onChange={(e) => setHint(e.target.value)}
-              placeholder={placeholder}
-              rows={5}
-              className="w-full bg-bg border border-line rounded-md px-3 py-2 text-sm placeholder:text-fg-4 focus:outline-none focus:border-accent focus:shadow-[0_0_0_2px_var(--accent-soft)] resize-none transition"
-              maxLength={2000}
-            />
-            <div className="flex justify-between items-center mt-1.5">
-              <span className="text-xs text-fg-4">
-                {hint.length > 0 && (
-                  <span className="mono tabular-nums">{hint.length} / 2000</span>
+            {step === "review" ? (
+              <>
+                <Dialog.Description
+                  ref={statementRef}
+                  tabIndex={-1}
+                  className="text-sm text-fg leading-relaxed rounded border border-line bg-bg-2 px-3 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+                >
+                  {statement}
+                </Dialog.Description>
+                {hint.trim() && (
+                  <p className="mt-2 text-xs text-fg-3 break-words whitespace-pre-wrap max-h-32 overflow-y-auto">
+                    Your hint: {hint.trim()}
+                  </p>
                 )}
-              </span>
-              <span className="text-xs text-fg-4">
-                <kbd className="mono text-[10.5px] border border-line bg-bg-2 px-1 rounded-sm">⌘ ↵</kbd> to submit
-              </span>
-            </div>
+              </>
+            ) : (
+              <>
+                <label
+                  htmlFor="research-hint"
+                  className="mono text-xs uppercase tracking-[0.06em] text-fg-4 block mb-1.5"
+                >
+                  Your hint
+                </label>
+                <textarea
+                  id="research-hint"
+                  ref={textareaRef}
+                  value={hint}
+                  onChange={(e) => setHint(e.target.value)}
+                  placeholder={placeholder}
+                  rows={5}
+                  className="w-full bg-bg border border-line rounded-md px-3 py-2 text-sm placeholder:text-fg-4 focus:outline-none focus:border-accent focus:shadow-[0_0_0_2px_var(--accent-soft)] resize-none transition"
+                  maxLength={2000}
+                />
+                <div className="flex justify-between items-center mt-1.5">
+                  <span className="text-xs text-fg-4">
+                    {hint.length > 0 && (
+                      <span className="mono tabular-nums">{hint.length} / 2000</span>
+                    )}
+                  </span>
+                  <span className="text-xs text-fg-4">
+                    <kbd className="mono text-[10.5px] border border-line bg-bg-2 px-1 rounded-sm">⌘ ↵</kbd> to
+                    continue
+                  </span>
+                </div>
+              </>
+            )}
           </div>
 
           <div className="flex items-center justify-end gap-2 px-4 h-12 border-t border-line bg-panel-2">
+            {step === "review" && (
+              <button
+                type="button"
+                onClick={() => setStep("hint")}
+                className="mr-auto h-8 px-3 border border-line rounded text-sm text-fg-2 hover:bg-bg-3 transition"
+              >
+                Back
+              </button>
+            )}
             <button
+              type="button"
               onClick={onCancel}
               className="h-8 px-3 border border-line rounded text-sm text-fg-2 hover:bg-bg-3 transition"
             >
               Cancel
             </button>
-            <button
-              onClick={handleSubmit}
-              className="h-8 px-3 rounded bg-accent text-accent-fg font-medium text-sm hover:opacity-90 transition inline-flex items-center gap-1.5"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              {mode === "cover"
-                ? "Find cover art"
-                : mode === "metadata+cover"
-                ? "Suggest fixes + cover"
-                : "Suggest fixes"}
-            </button>
+            {step === "hint" ? (
+              <button
+                key="continue"
+                type="button"
+                onClick={() => setStep("review")}
+                className="h-8 px-3 rounded bg-accent text-accent-fg font-medium text-sm hover:opacity-90 transition"
+              >
+                Continue
+              </button>
+            ) : (
+              <button
+                key="act"
+                type="button"
+                // The second click of a double click on Continue lands here.
+                onClick={(e) => { if (e.detail <= 1) handleSubmit(); }}
+                disabled={pending}
+                className="h-8 px-3 rounded bg-accent text-accent-fg font-medium text-sm hover:opacity-90 transition disabled:opacity-60 inline-flex items-center gap-1.5"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                {pending ? "Sending…" : action}
+              </button>
+            )}
           </div>
         </Dialog.Content>
       </Dialog.Portal>

@@ -67,7 +67,7 @@ async fn quick_fix_all_does_not_pause_between_findings() {
     let got = call(
         &app,
         "POST",
-        &format!("/api/checks/{check}/quick-fix-all"),
+        &format!("/api/checks/{check}/quick-fix-all?confirmed={open}"),
         None,
     )
     .await;

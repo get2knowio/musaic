@@ -2712,12 +2712,16 @@ mod batches {
         w.app
             .ops()
             .fixes()
-            .quick_fix_all("unidentified-album", true, &mut |e| {
-                if let QuickFixEvent::Done(s) = &e {
-                    batch = s.research.clone();
-                }
-                Listening::Yes
-            })
+            .quick_fix_all(
+                "unidentified-album",
+                common::bulk_run(&w.app, "unidentified-album", true),
+                &mut |e| {
+                    if let QuickFixEvent::Done(s) = &e {
+                        batch = s.research.clone();
+                    }
+                    Listening::Yes
+                },
+            )
             .unwrap();
         let r = batch.expect("research counts");
         assert!(r.sent_for_research >= 2, "{r:?}");

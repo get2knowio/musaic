@@ -26,12 +26,16 @@ fn a_thousand_item_batch_is_claimed_once_each_in_forty_calls() {
     w.app
         .ops()
         .fixes()
-        .quick_fix_all("no-cover-art", true, &mut |e| {
-            if let QuickFixEvent::Done(s) = &e {
-                batch = s.research.clone();
-            }
-            Listening::Yes
-        })
+        .quick_fix_all(
+            "no-cover-art",
+            common::bulk_run(&w.app, "no-cover-art", true),
+            &mut |e| {
+                if let QuickFixEvent::Done(s) = &e {
+                    batch = s.research.clone();
+                }
+                Listening::Yes
+            },
+        )
         .unwrap();
     let r = batch.expect("research counts");
     assert_eq!(r.sent_for_research, N);

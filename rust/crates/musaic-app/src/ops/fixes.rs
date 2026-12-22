@@ -81,6 +81,15 @@ pub enum QuickFixEnd {
     Stopped,
 }
 
+/// What a quick-fix-all run was asked to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BulkRun {
+    /// Send what the resolver cannot settle to the assistant.
+    pub research: bool,
+    /// The number of open findings the user confirmed.
+    pub confirmed: usize,
+}
+
 /// What a running multi-disc conversion reports. The conversion's answer is the
 /// operation's return value, not an event.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,9 +150,12 @@ impl Fixes<'_> {
     /// Run the quick fix over every open finding of `check_id`, reporting each
     /// step to `sink`: `Start`, one `Progress` per finding, `Done`.
     ///
-    /// The work guard (`QuickFixAll`) is taken first and held until after the
-    /// last event; then an unknown check is `NotFound`, all before the sink is
-    /// called. The loop runs under `in_bulk_run` and publishes one
+    /// Refusals come in this order, all before the sink is called and with
+    /// nothing written, requested or published: a restore running (`Busy`, the
+    /// work guard `QuickFixAll`, then held until after the last event); an
+    /// unknown check (`NotFound`); open findings that are not
+    /// [`BulkRun::confirmed`] in number (`Conflict`, with
+    /// `Details::OpenFindings`). The loop runs under `in_bulk_run` and publishes one
     /// `BulkBatchCompleted` at the end, also when the sink went away or a fix
     /// panicked. A fix that panics is an `Error` progress and the loop goes on.
     ///
@@ -161,9 +173,13 @@ impl Fixes<'_> {
     pub fn quick_fix_all(
         &self,
         check_id: &str,
-        research: bool,
+        request: BulkRun,
         sink: &mut dyn FnMut(QuickFixEvent) -> Listening,
     ) -> Result<QuickFixEnd, OpError> {
+        let BulkRun {
+            research,
+            confirmed,
+        } = request;
         let _guard = self.app.gate().begin(WorkKind::QuickFixAll)?;
         let conn = musaic_db::open_connection(self.app.db_path())?;
         let pause = self.app.0.quick_fix_pause.clone();
@@ -219,6 +235,7 @@ impl Fixes<'_> {
             let run = musaic_services::check_fixes::quick_fix_all(
                 env,
                 check_id,
+                confirmed,
                 &mut || pause(),
                 delegate,
                 &mut |event| {
@@ -239,7 +256,8 @@ impl Fixes<'_> {
                     }
                 },
             );
-            if research {
+            // A refused run made nothing, and must publish nothing either.
+            if research && run.is_ok() {
                 // What the run made is committed; tell the listeners now,
                 // also when the run stopped part-way.
                 crate::agent::delegation::publish_pending(app, env.conn);

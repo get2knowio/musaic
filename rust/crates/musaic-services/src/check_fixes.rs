@@ -96,7 +96,7 @@ use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
 
 use crate::apply::{ApplyEnv, CoverSource, apply_direct, missing_album_detail};
-use crate::error::{OpError, Subject};
+use crate::error::{Details, OpError, Subject};
 
 /// A refusal of the request's content: the route's 400.
 fn rejected(message: impl Into<String>) -> OpError {
@@ -1306,9 +1306,15 @@ pub fn apply_cluster_sort(
 /// (`sent-for-research`, `already-requested`, or an `error` with the
 /// refusal's text), and the summary gains [`ResearchSummary`]. A run stopped
 /// part-way keeps the requests already made.
+///
+/// `confirmed` is the number of open findings the user agreed to. Unless the
+/// listing the run works from has exactly that many, nothing is run, written
+/// or published and the refusal (`Conflict`) says how many there are now. The
+/// listing is the loop's own, so nothing can slip in between check and run.
 pub fn quick_fix_all(
     env: &mut FixEnv<'_>,
     check_id: &str,
+    confirmed: usize,
     between: &mut dyn FnMut(),
     mut delegate: Option<&mut Delegate<'_>>,
     sink: &mut dyn FnMut(QuickFixEvent) -> ControlFlow<()>,
@@ -1336,6 +1342,16 @@ pub fn quick_fix_all(
     .map(|f| f.id)
     .collect();
     let total = ids.len();
+    if total != confirmed {
+        return Err(OpError::Conflict {
+            message: format!(
+                "The open findings changed: there {} {total} now, not {confirmed}. \
+                 Nothing was run.",
+                if total == 1 { "is" } else { "are" }
+            ),
+            details: Some(Details::OpenFindings { open: total }),
+        });
+    }
     let run = catch_unwind(AssertUnwindSafe(|| {
         musaic_events::context::with_bulk_run(|| {
             quick_fix_loop(env, check_id, &ids, between, delegate.as_deref_mut(), sink)

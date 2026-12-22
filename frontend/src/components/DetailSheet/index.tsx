@@ -39,6 +39,8 @@ import type { Album, AlbumResolution, Job, JobConflictDetail, JobType } from "@/
 export interface AlbumPanelProps {
   /** The album to show. */
   album: Album;
+  /** The finding a link named: its row is shown and focused. */
+  focusFindingId?: number | null;
   /** Close the panel (the owner decides where that leads). */
   onClose: () => void;
   /** Where closing leads, when not to the list beside it ("Back to Track
@@ -72,6 +74,7 @@ export const ALBUM_PANEL_ID = "album-panel";
  */
 export default function AlbumPanel({
   album,
+  focusFindingId = null,
   onClose,
   returnLabel,
   onAlbumUpdated,
@@ -168,6 +171,7 @@ export default function AlbumPanel({
       </div>}
       <SheetBody
         album={album}
+        focusFindingId={focusFindingId}
         onAlbumUpdated={onAlbumUpdated}
         onClose={onClose}
         returnLabel={returnLabel}
@@ -180,6 +184,7 @@ export default function AlbumPanel({
 
 function SheetBody({
   album,
+  focusFindingId,
   onAlbumUpdated,
   onClose,
   returnLabel,
@@ -187,6 +192,7 @@ function SheetBody({
   headingRef,
 }: {
   album: Album;
+  focusFindingId: number | null;
   onAlbumUpdated?: (a: Album) => void;
   onClose: () => void;
   returnLabel?: string;
@@ -586,6 +592,7 @@ function SheetBody({
         {!isMissing && (
           <FindingsSection
             album={displayAlbum}
+            focusFindingId={focusFindingId}
             genreRowShown={corrections.rows.some((r) => r.key === "album:genre")}
           />
         )}
@@ -651,6 +658,8 @@ function SheetBody({
       {/* Hint dialog — the door to every research request made here. */}
       <HintDialog
         open={pendingType !== null}
+        purpose="research"
+        pending={enqueue.isPending}
         mode={pendingType ?? "metadata"}
         albumTitle={displayAlbum.title || displayAlbum.dir_name}
         priorCoverAttempts={

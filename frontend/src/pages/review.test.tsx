@@ -8,7 +8,7 @@
  * a finding whose album is Missing.
  */
 import { afterEach, describe, it, expect, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
@@ -20,6 +20,7 @@ import { useActivityLinks } from "@/hooks/useActivityLinks";
 import { resetActivityPanel } from "@/lib/activityPanel";
 import { AttentionRedirect, HealthRedirect, JobsRedirect } from "@/pages/reviewRedirects";
 import { legacyAttentionSearch, reviewUrl } from "@/lib/reviewLinks";
+import { resetBulkRuns } from "@/lib/bulkRuns";
 import Sidebar from "@/components/Sidebar";
 import {
   buildReviewItems,
@@ -379,8 +380,20 @@ describe("filters", () => {
     qc.setQueryData(["jobs", "queueState"], { running: 1, queued: 0, clearable: 1, clearable_failed: 4 });
     renderAt("/review?kind=failed", qc);
     expect(rowKeys()).toEqual(["job:failed"]);
-    fireEvent.click(screen.getByRole("button", { name: "Clear 4 failed" }));
+    const clear = screen.getByRole("button", { name: "Clear 4 failed" });
+    clear.focus();
+    fireEvent.click(clear);
     expect(await screen.findByRole("heading", { name: "Remove 4 failed records?" })).toBeTruthy();
+    // The number is the server's, so the records need not all be listed, and
+    // that is part of what is read when the dialog opens.
+    const dialog = screen.getByRole("dialog");
+    const description = document.getElementById(dialog.getAttribute("aria-describedby") ?? "");
+    expect(description?.textContent).toContain("can include records not listed here");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(fetchMock).not.toHaveBeenCalled();
+    await waitFor(() => expect(document.activeElement).toBe(clear));
+    fireEvent.click(clear);
     fireEvent.click(screen.getByRole("button", { name: "Remove 4" }));
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith("/api/ai/jobs?status=failed", expect.objectContaining({ method: "DELETE" })),
@@ -416,7 +429,7 @@ describe("filters", () => {
 
   it("disables the fix on a Missing album's finding and says why", () => {
     renderAt("/review?check=track-gaps");
-    const fixes = screen.getAllByRole("button", { name: /Renumber tracks|Check track numbers/ }) as HTMLButtonElement[];
+    const fixes = screen.getAllByRole("button", { name: /Renumber tracks|Fix track numbers/ }) as HTMLButtonElement[];
     const gone = fixes.find((b) => b.disabled)!;
     expect(gone.title).toMatch(/folder is missing/);
   });
@@ -434,21 +447,24 @@ describe("a check-wide bulk command", () => {
     finding(14, { check_id: "no-cover-art", summary: "c4", album_id: "elsewhere2" }),
   ];
 
-  it("states the whole library's count and scope", () => {
+  // Changed by feature 008: the scope used to be a sentence under the
+  // heading, shown beside a narrowed list too. A whole check's button now
+  // carries the number itself, and nothing about bulk fixes is left to say.
+  it("states the whole library's count on the button", () => {
     renderAt("/review?check=no-cover-art", client(covers, [], coverChecks));
     expect(screen.getByRole("button", { name: "Find covers (4)" })).toBeTruthy();
-    expect(document.querySelector("[data-bulk-scope]")!.textContent).toBe(
-      "Find covers works on all 4 open No cover art findings in the library.",
-    );
+    expect(document.querySelector("[data-bulk-scope]")).toBeNull();
   });
 
-  it("still states it under a narrower album filter", () => {
+  // Changed by feature 008: this view used to offer the library-wide action
+  // with a note that it reached past the rows shown.
+  it("offers no bulk action under an album filter", () => {
     renderAt("/review?check=no-cover-art&album=gone", client(covers, [], coverChecks));
     expect(rowKeys()).toEqual(["finding:12"]);
-    expect(screen.getByRole("button", { name: "Find covers (4)" })).toBeTruthy();
-    expect(document.querySelector("[data-bulk-scope]")!.textContent).toBe(
-      "Find covers works on all 4 open No cover art findings in the library, not only the 1 shown here.",
-    );
+    expect(screen.queryByRole("button", { name: /Find covers/ })).toBeNull();
+    expect(document.querySelector("[data-bulk-scope]")).toBeNull();
+    // The finding's own action is still there (disabled here: Missing album).
+    expect(within(rows()[0]!).getByRole("button", { name: /Fix|cover/ })).toBeTruthy();
   });
 
   it("is offered only on a check's filter", () => {
@@ -549,7 +565,7 @@ describe("Back from an album", () => {
     fireEvent.scroll(scrollerEl());
     expect(sessionStorage.getItem("mm.review.scroll.check.track-gaps")).toBe("120");
     // Open the second row's album.
-    fireEvent.click(within(rows()[1]).getByRole("link", { name: "View album detail" }));
+    fireEvent.click(within(rows()[1]).getByRole("link", { name: "Here — Artist" }));
     expect(where()).toMatch(/^\/library\/present/);
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     await waitFor(() => expect(where()).toBe("/review?check=track-gaps"));
@@ -636,5 +652,419 @@ describe("long lists", () => {
     expect(where()).toBe("/review?all=1");
     expect(screen.getAllByText(/^many \d+$/)).toHaveLength(60);
     expect(screen.queryByRole("button", { name: /Show all/ })).toBeNull();
+  });
+});
+
+/** Every request the page made, as "METHOD url". Writes answer yes, reads
+ *  answer 404, so no control can be kept from doing what it would do. */
+function recordRequests(): string[] {
+  const sent: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      sent.push(`${method} ${String(url)}`);
+      const [status, body] = method === "GET" ? [404, { detail: "no" }] : [200, { ok: true, message: "ok" }];
+      return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+    }),
+  );
+  return sent;
+}
+
+/** The requests that act on a whole check, or on every failed request. */
+const libraryWide = (sent: string[]) =>
+  sent.filter((s) => s.includes("/quick-fix-all") || s === "DELETE /api/ai/jobs?status=failed");
+
+const ENABLED = 'button:not([disabled]), a[href], input:not([disabled]), textarea, [role="button"]';
+const controls = (root: ParentNode = document) => [...root.querySelectorAll<HTMLElement>(ENABLED)];
+
+function activate(el: HTMLElement, how: "pointer" | "keyboard") {
+  if (how === "keyboard") {
+    el.focus();
+    fireEvent.keyDown(el, { key: "Enter" });
+    fireEvent.keyUp(el, { key: "Enter" });
+    // What a browser then does for a button or link with focus.
+  }
+  fireEvent.click(el);
+}
+
+/** Use every enabled control of a view, one per fresh page, and everything a
+ *  dialog it opens then offers. Returns the requests sent. */
+async function useEveryControl(url: string, make: () => QueryClient): Promise<string[]> {
+  const sent = recordRequests();
+  renderAt(url, make());
+  const count = controls().length;
+  cleanup();
+  for (let i = 0; i < count; i++) {
+    for (const how of ["pointer", "keyboard"] as const) {
+      sessionStorage.clear();
+      resetActivityPanel();
+      resetBulkRuns();
+      renderAt(url, make());
+      const el = controls()[i];
+      if (el) activate(el, how);
+      for (let n = 0; n < 8; n++) {
+        const dialog = document.querySelector('[role="dialog"]');
+        // Not the ways out: each would end the dialog before the rest.
+        const inner = dialog
+          ? controls(dialog).filter((b) => !/^(Cancel|Close|Keep it)?$/.test(b.textContent ?? ""))[n]
+          : undefined;
+        if (inner) activate(inner, how);
+      }
+      await act(async () => {});
+      cleanup();
+    }
+  }
+  return sent;
+}
+
+describe("a narrowed view never acts on the whole check", () => {
+  const checks: CheckSummary[] = [
+    { meta: { ...meta("track-gaps", "Track gaps", "Renumber all"), fix_kind: "ai-job" }, open_count: 3, last_run: null },
+    { meta: { ...meta("no-cover-art", "No cover art", "Find covers"), fix_kind: "ai-job" }, open_count: 3, last_run: null },
+  ];
+  const three = [
+    finding(11, { check_id: "no-cover-art", summary: "c1" }),
+    finding(12, { check_id: "no-cover-art", summary: "c2", album_id: "gone" }),
+    finding(13, { check_id: "no-cover-art", summary: "c3", album_id: "other" }),
+  ];
+  const make = (f: Finding[] = three) => () => {
+    const qc = client(f, jobs, checks);
+    qc.setQueryData(["albums-snapshot"], [
+      makeAlbum({ id: "present", title: "Here" }),
+      makeAlbum({ id: "gone", title: "Gone", missing_since: "2026-01-02T00:00:00Z" }),
+      makeAlbum({ id: "other", title: "Other" }),
+    ]);
+    return qc;
+  };
+
+  it("the crawl reaches a whole check's bulk action", async () => {
+    const sent = await useEveryControl("/review?check=no-cover-art", make());
+    expect(libraryWide(sent).length).toBeGreaterThan(0);
+  }, 30_000);
+
+  it.each<[string, string, Finding[]?]>([
+    ["a check and an album", "/review?check=no-cover-art&album=present"],
+    ["a check, an album and a finding", "/review?check=no-cover-art&album=present&finding=11"],
+    ["a check and a finding", "/review?check=no-cover-art&finding=11"],
+    ["an album", "/review?album=present"],
+    ["a request", "/review?job=failed"],
+    ["failed research of an album", "/review?kind=failed&album=present"],
+    ["an empty narrowed list", "/review?check=no-cover-art&album=present", []],
+    ["a removed album", "/review?check=no-cover-art&album=removed"],
+    ["an unknown check", "/review?check=nope"],
+    ["a closed finding", "/review?check=no-cover-art&finding=999"],
+    ["an unknown request", "/review?kind=failed&job=expired"],
+  ])("sends no library-wide request from %s", async (_name, url, f) => {
+    const sent = await useEveryControl(url, make(f));
+    expect(libraryWide(sent)).toEqual([]);
+  }, 30_000);
+
+  it("keeps each finding's own action, disabled with its reason on a Missing album", () => {
+    renderAt("/review?check=no-cover-art&album=present", make()());
+    const own = within(rows()[0]!).getByRole("button", { name: /Find cover art/ }) as HTMLButtonElement;
+    expect(own.disabled).toBe(false);
+    cleanup();
+    renderAt("/review?check=no-cover-art&album=gone", make()());
+    const gone = within(rows()[0]!).getByRole("button", { name: /Find cover art/ }) as HTMLButtonElement;
+    expect(gone.disabled).toBe(true);
+    expect(gone.title).toMatch(/folder is missing/);
+  });
+
+  it("'Show all' under an album filter lists only that album, and clearing it brings the bulk action back", () => {
+    const many = [
+      ...Array.from({ length: 55 }, (_, i) => finding(100 + i, { check_id: "no-cover-art" })),
+      finding(200, { check_id: "no-cover-art", album_id: "other" }),
+    ];
+    renderAt("/review?check=no-cover-art&album=present", make(many)());
+    fireEvent.click(screen.getByRole("button", { name: "Show all 55" }));
+    expect(rowKeys()).toHaveLength(55);
+    expect(rowKeys()).not.toContain("finding:200");
+    expect(screen.queryByRole("button", { name: /Find covers/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Clear the album filter" }));
+    expect(screen.getByRole("button", { name: /Find covers \(3\)/ })).toBeTruthy();
+  });
+});
+
+describe("what a whole check's action covers", () => {
+  const checks = (open: number | undefined, id = "no-cover-art"): CheckSummary[] => [
+    {
+      meta: { ...meta(id, "No cover art", "Find covers"), fix_kind: "ai-job" },
+      open_count: open as number,
+      last_run: null,
+    },
+  ];
+  const sixty = Array.from({ length: 60 }, (_, i) => finding(i + 1, { check_id: "no-cover-art" }));
+
+  it("says how many are not shown, on the button and in the confirmation", () => {
+    recordRequests();
+    renderAt("/review?check=no-cover-art", client(sixty, [], checks(60)));
+    expect(rowKeys()).toHaveLength(50);
+    const button = screen.getByRole("button", { name: /Find covers \(60\)/ });
+    expect(button.textContent).toContain("includes 10 not shown here");
+    fireEvent.click(button);
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).toMatch(/60/);
+    expect(dialog.textContent).toMatch(/10 (of them )?(are )?not shown/);
+  });
+
+  it("says nothing about rows once they are all shown", () => {
+    renderAt("/review?check=no-cover-art&all=1", client(sixty, [], checks(60)));
+    expect(screen.getByRole("button", { name: "Find covers (60)" })).toBeTruthy();
+  });
+
+  it.each<[string, number | undefined]>([
+    ["unknown", undefined],
+    ["at the list limit", FINDINGS_LIST_LIMIT],
+  ])("shows a notice and no button when the count is %s", (_name, open) => {
+    renderAt("/review?check=no-cover-art", client(sixty, [], checks(open)));
+    expect(screen.queryByRole("button", { name: /Find covers/ })).toBeNull();
+    expect(document.querySelector("[data-bulk-withheld]")!.textContent).toMatch(
+      /Find covers isn't offered/,
+    );
+  });
+
+  it("closes an unconfirmed confirmation when the view changes", () => {
+    recordRequests();
+    renderAt("/review?check=no-cover-art", client(sixty, [], checks(60)));
+    fireEvent.click(screen.getByRole("button", { name: /Find covers/ }));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    // The rail is behind the dialog, as when Back or a link changes the view.
+    const allOpen = document.querySelector('nav[aria-label="Filters"] button') as HTMLElement;
+    fireEvent.click(allOpen);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(within(rail()).getByText("No cover art"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it.each<[string, string, RegExp]>([
+    ["filename-mismatch", "plan-preview", /Review filenames/],
+    ["inconsistent-artist-sort", "", /Choose artist sort name/],
+  ])("a %s dialog opened from a narrowed view advances only within it", async (checkId, preview, label) => {
+    const sent = recordRequests();
+    const cluster = { members: [{ kind: "album", album_id: "present", album_artist: "The A", sort: "" }] };
+    const list = [1, 2, 3].map((n) =>
+      finding(n, { check_id: checkId, album_id: n === 3 ? "gone" : "present", detail: cluster }),
+    );
+    renderAt(
+      `/review?check=${checkId}&album=present`,
+      client(list, [], [{ meta: meta(checkId, "Cluster"), open_count: 3, last_run: null }]),
+    );
+    fireEvent.click(within(rows()[0]!).getByRole("button", { name: label }));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).toContain("1 of 2");
+    fireEvent.click(within(dialog).getByRole("button", { name: /Skip/ }));
+    await waitFor(() => expect(dialog.textContent).toContain("2 of 2"));
+    expect(within(dialog).queryByRole("button", { name: /Skip/ })).toBeNull();
+    if (preview) expect(sent.filter((s) => s.includes("/findings/3/"))).toEqual([]);
+  });
+});
+
+describe("a link to something that no longer exists", () => {
+  const notice = () => screen.queryByText(/This link points to/);
+
+  it.each<[string, string, RegExp]>([
+    ["a removed album", "/review?check=track-gaps&album=removed", /an album that is no longer in your library/],
+    ["an unknown check", "/review?check=nope", /a check that is no longer available/],
+    ["a closed finding", "/review?check=track-gaps&finding=999", /a finding that is no longer open/],
+    ["an unknown request", "/review?job=expired", /a request that is no longer there/],
+    ["an unknown request among the failed", "/review?kind=failed&job=expired", /a request that is no longer there/],
+  ])("says so for %s and offers one reset", (_name, url, what) => {
+    renderAt(url);
+    const message = screen.getByText(/This link points to/).closest('[role="status"]')!;
+    expect(message.textContent).toMatch(what);
+    expect(rowKeys()).toEqual([]);
+    expect(screen.queryByRole("button", { name: /Clear \d+ failed|Show ignored/ })).toBeNull();
+    expect(screen.queryByText(/Nothing open|Nothing here|Nothing to review/)).toBeNull();
+    const reset = screen.getAllByRole("button", { name: "Reset filters" });
+    expect(reset).toHaveLength(1);
+    fireEvent.click(reset[0]!);
+    expect(where()).toBe("/review");
+    expect(notice()).toBeNull();
+    expect(rowKeys().length).toBeGreaterThan(0);
+  });
+
+  it("is not claimed while the lists load", () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+    const qc = client();
+    qc.removeQueries({ queryKey: ["findings"] });
+    qc.removeQueries({ queryKey: ["albums-snapshot"] });
+    renderAt("/review?check=track-gaps&album=removed", qc);
+    expect(notice()).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reset filters" })).toBeNull();
+    expect(screen.getAllByText("Loading…").length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Nothing open/)).toBeNull();
+  });
+
+  it("a link to a request in progress is not stale: it opens Activity", async () => {
+    renderAt("/review?job=running");
+    await screen.findByRole("dialog", { name: "Activity" });
+    expect(notice()).toBeNull();
+  });
+});
+
+describe("links to a finding", () => {
+  const title = (row: HTMLElement) => within(row).getByRole("link", { name: "Here — Artist" }) as HTMLAnchorElement;
+
+  it("a row's title leads to its album with the finding named, in the tab order", () => {
+    renderAt("/review?check=track-gaps");
+    const link = title(rows()[1]!);
+    expect(link.getAttribute("href")).toBe("/library/present?finding=1");
+    expect(link.tabIndex).toBe(0);
+    expect(screen.queryByRole("link", { name: "View album detail" })).toBeNull();
+  });
+
+  it("a finding with no album has a plain title", () => {
+    renderAt("/review?check=track-gaps", client([finding(9, { album_id: null })], []));
+    expect(within(rows()[0]!).queryByRole("link")).toBeNull();
+  });
+
+  it("finding= highlights, focuses and announces its row, also past row 50, and writes nothing", async () => {
+    const sent = recordRequests();
+    const many = Array.from({ length: 60 }, (_, i) => finding(i + 1));
+    renderAt("/review?check=track-gaps&album=present&finding=55", client(many, []));
+    const row = rows().find((r) => r.dataset.reviewItem === "finding:55")!;
+    expect(row.dataset.current).toBe("true");
+    await waitFor(() => expect(document.activeElement).toBe(title(row)));
+    const announced = document.querySelector('[data-announcement][aria-live="polite"]')!.textContent;
+    expect(announced).toContain("gap 55");
+    fireEvent.click(title(row));
+    expect(where()).toBe("/library/present?finding=55");
+    expect(sent.filter((s) => !s.startsWith("GET"))).toEqual([]);
+  });
+
+  it("Back returns focus to the same title", async () => {
+    renderAt("/review?check=track-gaps");
+    fireEvent.click(title(rows()[1]!));
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await waitFor(() => expect(document.activeElement).toBe(title(rows()[1]!)));
+  });
+
+  it("does not take focus again when the lists refresh", async () => {
+    const qc = renderAt("/review?check=track-gaps&album=present&finding=1");
+    const row = () => rows().find((r) => r.dataset.reviewItem === "finding:1")!;
+    await waitFor(() => expect(row().contains(document.activeElement)).toBe(true));
+    const other = within(rail()).getByText("All open").closest("button")!;
+    other.focus();
+    act(() => {
+      qc.setQueryData(["findings"], [...findings, finding(6)]);
+    });
+    await act(async () => {});
+    expect(document.activeElement).toBe(other);
+  });
+});
+
+describe("a link to one request", () => {
+  const delegated = { delegated: true } as unknown as Job["result"];
+  const announced = () => document.querySelector("[data-announcement]")!.textContent;
+  const card = (id: string) => document.querySelector<HTMLElement>(`[data-job-id="${id}"]`)!;
+
+  it.each(["/review?job=failed", "/review?kind=failed&job=failed"])(
+    "%s scrolls to, highlights, focuses and announces its row, once",
+    async (url) => {
+      for (const over of [{ error: "boom" }, { error: "boom", result: delegated }]) {
+        const scrolled = vi.fn();
+        Element.prototype.scrollIntoView = scrolled;
+        const qc = client(findings, [job("failed", "failed", over)]);
+        qc.setQueryData(["research", "failed"], []);
+        renderAt(url, qc);
+        const row = card("failed");
+        await waitFor(() => expect(document.activeElement).toBe(row));
+        expect(scrolled.mock.contexts).toContain(row);
+        expect(row.className).toContain("bg-accent-soft");
+        expect(announced()).toContain("Album failed");
+        const other = within(rail()).getByText("All open").closest("button")!;
+        other.focus();
+        act(() => {
+          qc.setQueryData(["jobs"], [job("failed", "failed", over), job("more", "failed")]);
+        });
+        await act(async () => {});
+        expect(document.activeElement).toBe(other);
+        delete (Element.prototype as Partial<Element>).scrollIntoView;
+        cleanup();
+      }
+    },
+  );
+});
+
+describe("closing what a link named", () => {
+  it("a finding fixed or ignored on the page leaves the rest of its album's list", async () => {
+    const list = [finding(1), finding(3), finding(6)];
+    const qc = renderAt("/review?check=track-gaps&album=present&finding=1", client(list, []));
+    expect(rowKeys()).toHaveLength(3);
+    act(() => {
+      qc.setQueryData(["findings"], list.slice(1));
+    });
+    await waitFor(() => expect(where()).toBe("/review?check=track-gaps&album=present"));
+    expect(screen.queryByText(/This link points to/)).toBeNull();
+    expect(rowKeys()).toHaveLength(2);
+  });
+
+  it("a request removed on the page leaves the failed list", async () => {
+    const list = [job("failed", "failed", { error: "boom" }), job("other", "failed", { error: "boom" })];
+    const qc = renderAt("/review?kind=failed&job=failed", client([], list));
+    expect(rowKeys()).toHaveLength(2);
+    act(() => {
+      qc.setQueryData(["jobs"], list.slice(1));
+    });
+    await waitFor(() => expect(where()).toBe("/review?kind=failed"));
+    expect(screen.queryByText(/This link points to/)).toBeNull();
+    expect(rowKeys()).toEqual(["job:other"]);
+  });
+});
+
+describe("a link followed after coming Back", () => {
+  /** What a toast's View does while Review is open. */
+  function FollowLink() {
+    const navigate = useNavigate();
+    return <button onClick={() => navigate("/review?job=failed")}>View</button>;
+  }
+
+  it("takes focus to the row it names, not to the row left earlier", async () => {
+    sessionStorage.setItem("mm.review.item.all", "finding:1");
+    render(
+      <QueryClientProvider client={client()}>
+        <MemoryRouter initialEntries={["/review"]}>
+          <FollowLink />
+          <ReviewPage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const left = rows().find((r) => r.dataset.reviewItem === "finding:1")!;
+    await waitFor(() => expect(left.contains(document.activeElement)).toBe(true));
+    fireEvent.click(screen.getByRole("button", { name: "View" }));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(document.querySelector('[data-job-id="failed"]')),
+    );
+    expect(document.querySelector("[data-announcement]")!.textContent).toContain("Album failed");
+  });
+});
+
+describe("a list the address needs that failed to load", () => {
+  it.each([
+    ["checks", "/review?check=no-cover-art", ["checks"]],
+    ["albums", "/review?check=track-gaps&album=present", ["albums-snapshot"]],
+    ["delegated work", "/review?job=unlisted", ["research", "work"]],
+  ])("names %s as unavailable and offers no bulk action", async (label, url, key) => {
+    const sent = recordRequests();
+    const qc = client();
+    qc.removeQueries({ queryKey: key });
+    renderAt(url, qc);
+    await waitFor(() => expect(document.querySelector(`[data-source="${label}"]`)).toBeTruthy());
+    // The rows stay, and showing them does not ask for the list over and over.
+    await act(() => new Promise((r) => setTimeout(r, 100)));
+    expect(rowKeys().length).toBeGreaterThan(0);
+    expect(sent.filter((s) => s === `GET /api/${label}`).length).toBeLessThan(5);
+    expect(document.querySelector(`[data-source="${label}"]`)!.textContent).toContain(`Couldn't load ${label}`);
+    expect(screen.queryByRole("button", { name: /Find covers/ })).toBeNull();
+    expect(screen.queryByText(/This link points to/)).toBeNull();
+  });
+});
+
+describe("clearing the album filter after following a finding link", () => {
+  it("drops the named finding too, so the whole check offers its bulk action again", () => {
+    renderAt("/review?check=track-gaps&album=present&finding=1");
+    fireEvent.click(screen.getByRole("button", { name: "Clear the album filter" }));
+    expect(where()).toBe("/review?check=track-gaps");
   });
 });
