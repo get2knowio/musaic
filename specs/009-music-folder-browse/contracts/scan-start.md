@@ -1,6 +1,6 @@
 # Contract: starting and watching a scan
 
-Recommended option of OPEN-1 in [plan.md](../plan.md). Under option B this file's server section does not apply and the client rules keep one exception, noted at the end.
+Decided (owner, 2026-12-22): option A of OPEN-1 in [plan.md](../plan.md). A scan is started by `POST /api/scan/start`, and the UI watches only through `GET /api/scan/follow`.
 
 ## Server: `POST /api/scan/start`
 
@@ -15,7 +15,7 @@ Recommended option of OPEN-1 in [plan.md](../plan.md). Under option B this file'
 | Events | none of its own; the scan publishes what a scan publishes |
 | Guards | Host/Origin check and the launch cookie, as every `/api` route |
 
-Inventory: a row in `docs/operations.md` (group `scan`, thin adapter, not streamed) and an `EXTRA_ROUTES` entry ("start the library scan without subscribing to it; not a route of the Python app").
+Inventory: a row in `docs/operations.md` (group `scan`, thin adapter, not streamed) with the counts above the table raised by one, an `EXTRA_ROUTES` entry ("start the library scan without subscribing to it; not a route of the Python app"), and the same entry in the pinned list of `musaic-api/tests/inventory.rs`.
 
 Unchanged: `GET /api/scan/status`, `GET /api/scan/follow`, `GET /api/scan/stream`, `POST /api/scan/rescan`, `POST /api/scan/cancel`.
 
@@ -36,4 +36,8 @@ Unchanged: `GET /api/scan/status`, `GET /api/scan/follow`, `GET /api/scan/stream
 - No `EventSource` is ever opened on `/api/scan/stream`.
 - Server: two `start` calls in a row leave one scan; `follow` after the end starts none.
 
-Under option B (no new route): rule 1's start is one `EventSource` on `/api/scan/stream` opened inside `scanSession.startScan`, rule 5 excepts that one call, and the first assertion counts opens of that URL.
+## A scan whose folder goes away
+
+Whatever started it, a scan ends without saving (`aborted`, `LibraryScanStopped`, no album marked Missing) when the folder goes away after discovery, and when a forced rescan runs with the folder gone or empty. This is the one change to the scan service in this feature (FR-049); the wire format of the scan's events is unchanged.
+
+Alternative considered and not taken: option B, no new route, with the start left as one `EventSource` on `/api/scan/stream` opened inside `scanSession.startScan`. A start would have stayed a side effect of a `GET`, countable only as stream opens.

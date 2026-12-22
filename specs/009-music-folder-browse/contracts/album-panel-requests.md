@@ -8,7 +8,7 @@ Applies to opening, switching between and closing albums in the Library, by mous
 | --- | --- | --- |
 | `GET /api/albums/{id}/tracks` | `library.tracks` | reads the files' tags; no guard, no write |
 | `GET /api/albums/{id}/cover` (image) | `library.cover` | reads the image or the cached thumbnail |
-| `GET /api/albums/{id}/resolution/stored` | `library.stored_resolution` (new, OPEN-2 option A) | returns what the resolver already holds for the album's current content, or `null`; no guard, no network, no fingerprinting, no write |
+| `GET /api/albums/{id}/resolution/stored` | `library.stored_resolution` (new; decided, option A of OPEN-2) | returns what the resolver already holds for the album's current content, or `null`; no guard, no network, no fingerprinting, no write |
 | Lists already cached app-wide | jobs, delegated work, findings, checks, settings | fetched at most once and refreshed by events, not by opening |
 
 ## Never caused by opening, switching or closing
@@ -23,7 +23,9 @@ Applies to opening, switching between and closing albums in the Library, by mous
 
 The test for this contract records every request made while albums are opened, switched and closed and fails on anything outside the first table.
 
-## `GET /api/albums/{id}/resolution/stored` (OPEN-2 option A)
+## `GET /api/albums/{id}/resolution/stored`
+
+Decided (owner, 2026-12-22): option A of OPEN-2 in [plan.md](../plan.md).
 
 | | |
 | --- | --- |
@@ -33,7 +35,8 @@ The test for this contract records every request made while albums are opened, s
 | 409 | no library configured |
 | Guard | none (it cannot write and must not be refused during a scan) |
 | Network | none |
-| Inventory | a row in `docs/operations.md` (group `library`, thin adapter) and an `EXTRA_ROUTES` entry |
+| Inventory | a row in `docs/operations.md` (group `library`, thin adapter) with the counts raised by one, an `EXTRA_ROUTES` entry, and the same entry in the pinned list of `musaic-api/tests/inventory.rs` |
+| After a lookup | may be `null`: storing a match publishes `AlbumMbAnchorSet`, which drops the resolver's entry for the album. The panel then shows the lookup result it kept (below) |
 
 ## The explicit lookup
 
@@ -41,14 +44,17 @@ The test for this contract records every request made while albums are opened, s
 | --- | --- |
 | Control | a button in the panel, "Look up this album" |
 | Description (always visible beside it) | "Contacts MusicBrainz to find this album. If you have set up matching by audio, it may also identify tracks by their audio. The match it finds is saved. No file is changed." (from `lib/actionEffects.ts`, action `lookup`) |
-| Request | one `GET /api/albums/{id}/resolution` per activation, for the open album |
+| Request | one `GET /api/albums/{id}/resolution` per activation, for the open album; a second activation while it runs sends nothing |
+| Answer | as today, plus `"incomplete": true` when a request to the catalog failed during the lookup, and only then (the usual body is unchanged). The operation `library.resolution` returns the flag typed; the route only renders it |
 | While running | the button is busy; the panel stays usable; switching albums does not cancel it and never shows its result on another album |
-| Result: found | the match and any proposed corrections; nothing is applied until Apply |
-| Result: no match | "No match found by name." and the action "Match by audio" |
-| Result: unreachable | "MusicBrainz could not be reached." and Try again; never "no match" |
+| Result: found | the match and any proposed corrections; nothing is applied until Apply. With `incomplete` set and something to propose, it also says that part of the catalog could not be reached |
+| Result: no match | no `incomplete` key and no match: "No match found by name." and the action "Match by audio" |
+| Result: unreachable | `incomplete` set and nothing to propose: "MusicBrainz could not be reached." and Try again; never "no match" |
 | Refused (409) | the server's reason (for example a restore is running) |
-| Shown again | on reopening the album in the same session, while no event has invalidated it |
-| Refetched | only by the collector activating the button again |
+| Shown again | on reopening the album in the same session, while the album record is still what the lookup saw: the same `dir_mtime`, path and presence, and a `mb_release_group_mbid` equal to the one before the lookup or to the one the lookup found. The lookup's own `AlbumMbAnchorSet` and `TrackFingerprinted`, a scan that changes nothing and a reconnect keep it; a tag write, a cover change, a rename or a cleared match withdraw it |
+| Kept | under its own query key (`["album-lookup", id]`), not in the event stream's invalidation map, with `staleTime: Infinity` and `gcTime: Infinity` and a comment saying why: under `["album-resolution", id]` a successful lookup would be invalidated by its own event, and the default `gcTime` would drop it five minutes after the panel closes |
+| Refetched | only by the collector activating the button again; no event causes a request to this route |
+| Not offered | for a Missing album |
 
 "Match by audio":
 
@@ -70,3 +76,5 @@ The test for this contract records every request made while albums are opened, s
 9. Audio analysis
 
 The footer keeps the one primary action (Apply, or "Remove from library…" for a Missing album).
+
+The badge in the hero (`ResolutionBadge.tsx`, drawn by `AlbumHero.tsx`) follows the same rule as the panel: it shows the stored match from the album record and the held or looked-up resolution, makes no lookup on render, has no retry of its own, and says nothing rather than "Not identified" when nothing is held.

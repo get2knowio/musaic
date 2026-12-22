@@ -18,7 +18,7 @@ Much of this exists today, with gaps that this feature closes:
 - In the album panel the tracks come last, after corrections, findings, personal tags and analysis.
 - A missing album's notice shows its last path but offers no way to check again, and the removal confirmation is offered without a way to see that the folder is really gone.
 
-This feature changes onboarding copy, how a scan is started and followed, how its outcome is reported, what opening an album does, and the order and wording of the album panel. It keeps the existing scanning engine, the existing matching rules and the existing navigation.
+This feature changes onboarding copy, how a scan is started and followed, how its outcome is reported, what opening an album does, and the order and wording of the album panel. It keeps the existing matching rules and the existing navigation. The scanning engine is changed in one way only: a scan whose music folder goes away ends without saving instead of marking albums missing (FR-049).
 
 Out of scope, each to be recorded as follow-up work: a history of past scans, and any automatic follow-up after a scan beyond what already runs today (checks and fingerprinting).
 
@@ -33,6 +33,12 @@ The collector was not available; each question was settled with the recommended 
 - Q: After contact with a scan's progress is lost, does the app try to reconnect by itself? → A: Yes, by watching only: it re-reads the scan's state when contact is lost, when the Library is shown and when "Check again" is activated, and rejoins a running scan. None of these can start a scan. Only "Scan again" starts one (FR-011, FR-048).
 - Q: Where is setting up audio matching offered once the suggestion after the first scan is gone? → A: In the result of a lookup the collector asked for, when no match was found by name, as "Match by audio"; and in Settings as today. The suggestion after a scan is removed and nothing replaces it on the Library page (FR-007, FR-008).
 - Q: Which scan statuses can be dismissed, and which stay until dealt with? → A: Complete and checking can be dismissed. Cancelled, failed and lost contact stay until their action is taken or a newer scan replaces them; partial stays until dismissed or replaced and can be dismissed, since its text already says how many items were skipped and why. Verified empty is the page's own empty state and is not dismissible. Scanning is not dismissible (FR-018).
+
+Decided by the owner the same day, after the plan and the tasks raised them:
+
+- Q: Today the app's only way to start a scan is the side effect of opening the scan's progress stream, which is how second scans get started by accident. How should a scan be started? → A: By a request of its own (`POST /api/scan/start`, a thin route over the existing start operation). The app watches a scan only through the stream that cannot start one (`GET /api/scan/follow`) (FR-009, FR-010, FR-048).
+- Q: Opening an album calls the lookup, which searches the online catalog and can save a match just from browsing. What may the album panel read about a match when it opens? → A: Only what is already held: a new read (`GET /api/albums/{id}/resolution/stored`, operation `library.stored_resolution`) that sends nothing, identifies nothing and writes nothing. The lookup runs only when the collector asks for it (FR-024, FR-025, FR-026).
+- Q: Reading the scan code showed two cases where a disconnected drive can still get albums marked missing: the folder goes away after the scan has found its albums, and a full rescan is asked for with the folder gone or empty. The feature was to keep the scanning engine as it is, yet requires that no album is marked missing when a drive disconnects. Is the engine fixed here? → A: Yes, with the smallest change that closes both cases: such a scan ends without saving. Tests that fail today come first. Nothing else about the scanning engine changes (FR-022, FR-049, SC-004).
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -175,7 +181,8 @@ An album whose folder was not found is shown as missing with the last path it wa
 - A lookup is running when the collector switches albums or closes the panel: the panel shows the new album without waiting; the lookup's result is not shown for the wrong album.
 - A missing album returns under a different spelling of the same path: it is recognised as the same album as today and "Check again" reports it back.
 - "Check again" is activated repeatedly: one check runs.
-- The removal is confirmed while a scan is running or the album has unresolved research: the refusal is stated and nothing is removed.
+- The removal is confirmed while a scan is running or the album has unresolved research: the app's window refuses it, states the reason in the confirmation, and removes nothing. This refusal is made by the window only. The removal operation itself does not refuse in these two cases, so another client is not covered; making the operation refuse is deferred and recorded as follow-up work.
+- A full rescan is asked for while the music folder is gone or emptied, or the folder goes away after a scan has found its albums: the scan ends without saving and no album is marked missing (FR-049; for an emptied folder, under the same too-many-vanished judgment as any other scan).
 - Enlarged text at 720 × 480: the scan status, its action and its dismissal wrap without covering the list's first row or the panel's primary action.
 
 ## Requirements *(mandatory)*
@@ -203,23 +210,24 @@ An album whose folder was not found is shown as missing with the last path it wa
 
 **Telling the outcome**
 
-- **FR-014**: The Library MUST show the scan's state as exactly one of: scanning, checking, complete, verified empty, partial, cancelled, failed, lost contact. Stopped-without-saving (too many albums seemed to have vanished) is reported as a failed scan with its own reason and never as complete.
+- **FR-014**: The Library MUST show the scan's state, whenever it shows one, as exactly one of: scanning, checking, complete, verified empty, partial, cancelled, failed, lost contact. Stopped-without-saving (too many albums seemed to have vanished) is reported as a failed scan with its own reason and never as complete.
 - **FR-015**: Each state's text MUST say whether the collection was saved, and what the list currently shows.
-- **FR-016**: Recovery actions MUST be: scanning → Cancel; verified empty → choose another folder; partial → none beyond the explanation (how many items were skipped, why, and that their names are in the app's log); cancelled and failed → Scan again; lost contact → Check again; checking and complete → Review findings when there is something to review.
+- **FR-016**: Recovery actions MUST be: scanning → Cancel; verified empty → choose another folder; partial → no recovery action beyond the explanation (how many items were skipped, why, and that their names are in the app's log); cancelled and failed → Scan again; lost contact → Check again; checking, complete and partial (each a saved scan) → Review findings when there is something to review.
 - **FR-017**: "Complete" MUST be shown only for a scan that saved its result with nothing skipped; "verified empty" only for a scan that read the folder and saved a result with no album.
 - **FR-018**: The status MUST apply to every scan the collector can see the effect of in this session (first scan, startup scan, Scan again, Check again), not only to the first scan of a newly chosen folder. Complete and checking can be dismissed and do not return for the same scan. Cancelled, failed and lost contact stay until their action is taken or a newer scan replaces them. Partial stays until it is dismissed or a newer scan replaces it. Scanning and verified empty cannot be dismissed.
 - **FR-019**: While a scan runs and while checks settle, the collector MUST be able to browse, search, filter, sort and open albums of the last saved collection; albums read by a scan that has not saved are removed from the list if that scan ends without saving.
 - **FR-020**: Review MUST be offered as an action and MUST NOT be navigated to automatically.
 - **FR-021**: Every change of scan state MUST be announced to assistive technology once, without taking focus; progress counts MUST NOT be announced on every change.
 - **FR-022**: A scan that ends without saving MUST leave every album's presence as it was: none marked missing, none returned.
+- **FR-049**: A scan MUST end without saving, and so mark no album missing, whenever the music folder itself can no longer be read, including when it goes away after the scan has found its albums and when a full rescan is asked for while it is gone. The existing judgment that too many albums vanished at once MUST also apply to a full rescan (today it applies to none), so one run against an emptied folder ends without saving wherever that judgment applies, and MUST count a folder the scan found but could not read as vanished. This is the only change to the scanning engine.
 
 **Opening an album**
 
 - **FR-023**: The album panel MUST present, in this order: artwork with the album's heading, the track list, album details; then status notices, findings, personal tags and analysis.
 - **FR-024**: Opening, switching and closing albums MUST make no catalog lookup, no audio identification, no analysis, no scan, no research request and no write to the database's catalog matches, fingerprints or to any file.
 - **FR-025**: A stored catalog match MUST be shown from what is stored. A background refresh of an open album MUST read stored data only, and MUST NOT repeat a lookup the collector asked for earlier.
-- **FR-026**: The panel MUST offer one explicit lookup action. Its label and description MUST say that it contacts the online catalog and may save the match it finds. It runs once per activation, for the open album only. Its result is shown again when the album is reopened in the same session while nothing about the album has changed since; after a change it is withdrawn and the action is offered afresh.
-- **FR-027**: A lookup result MUST distinguish: match found (with any proposed corrections), no match, and catalog not reachable. Proposed corrections are applied only by the collector's own action.
+- **FR-026**: The panel MUST offer one explicit lookup action. Its label and description MUST say that it contacts the online catalog and may save the match it finds. It runs once per activation, for the open album only. Its result is shown again when the album is reopened in the same session while nothing about the album has changed since; after a change it is withdrawn and the action is offered afresh. The match and the audio fingerprints the lookup itself stored do not count as a change: a lookup never withdraws its own result.
+- **FR-027**: A lookup result MUST distinguish: match found (with any proposed corrections), no match, and catalog not reachable. A lookup during which the catalog could not be reached MUST never be reported as "no match". Proposed corrections are applied only by the collector's own action.
 - **FR-028**: A lookup still running when the collector moves to another album MUST NOT block the panel and MUST NOT show its result on another album.
 - **FR-029**: Per-track audio-match indicators MUST be shown from stored data only; where nothing is stored they are absent, not shown as "no match".
 
@@ -233,7 +241,7 @@ An album whose folder was not found is shown as missing with the last path it wa
 **Actions and their effects**
 
 - **FR-034**: Personal tags, artwork, show in file manager and analysis MUST remain reachable from the panel of an album whose folder is present; backup MUST remain reachable from the app's navigation.
-- **FR-035**: Each of those actions MUST state what it writes and where before it runs (FR text in User Story 5, scenario 2), using one shared set of statements so the same action is described the same way everywhere.
+- **FR-035**: Each of those actions MUST state what it writes and where before it runs (the statements of User Story 5, scenario 2), using one shared set of statements so the same action is described the same way everywhere.
 - **FR-036**: No action that writes MUST be offered for a missing album, as today.
 
 **Missing folders and removal**
@@ -244,14 +252,14 @@ An album whose folder was not found is shown as missing with the last path it wa
 - **FR-040**: Removing an album from the catalog MUST be offered only for a missing album and MUST require a separate confirmation that names the album, lists the records lost (album details, catalog match and rejected matches, audio fingerprints, personal tags, and any other record tied to the album), states that no music file or folder is touched, and states what happens if the folder returns.
 - **FR-041**: That confirmation MUST open with focus on Cancel; Enter pressed immediately, Escape and Cancel MUST remove nothing and return focus to the control that opened it.
 - **FR-042**: The confirmation MUST follow the conventions of the existing consequence confirmations (scope, file effects and lost records stated in its own text; one shared source for the statements).
-- **FR-043**: A refused removal MUST say why and leave everything as it was.
+- **FR-043**: A refused removal MUST say why and leave everything as it was. While a scan is running or the album has unresolved research, the app's window MUST refuse the removal before sending it; a refusal by the removal operation itself in those cases is deferred (see Edge Cases).
 
 - **FR-047**: A "Check again" whose scan ends without saving MUST change no album's presence and MUST say in the panel that the check did not finish, with the scan's reason.
 - **FR-048**: "Scan again", "Check again" on a missing album or an unreachable folder, the rescan command, a folder choice and the session's startup are the only things that can start a scan. "Check again" on a lost-contact status only re-reads state.
 
 **Evidence**
 
-- **FR-044**: Automated regression tests MUST exist, written to fail before the change, for: one scan start per deliberate request; no start after progress contact is lost; no album marked missing after a scan that ends without saving; no lookup, analysis, scan, research request or write from opening, switching and closing albums; and focus and list state after closing a filtered album by keyboard.
+- **FR-044**: Automated regression tests MUST exist, written to fail before the change, for: one scan start per deliberate request; no start after progress contact is lost; no album marked missing after a scan that ends without saving, including the two cases of FR-049; no lookup, analysis, scan, research request or write from opening, switching and closing albums; and focus and list state after closing a filtered album by keyboard.
 - **FR-045**: Those tests MUST use generated data, an isolated configuration and offline responses.
 - **FR-046**: The changed flows MUST be verified in the running app by keyboard, with visible focus, enlarged text and assistive status announcements, at 720 × 480 and 1280 × 860, and anything not verified MUST be reported as such.
 
@@ -263,6 +271,7 @@ An album whose folder was not found is shown as missing with the last path it wa
 - **Saved collection**: The albums recorded by the last scan that saved. What the list shows whenever no scan is contributing.
 - **Album**: A folder of FLAC files with its recorded details, artwork, tracks, personal tags, findings, and optionally a stored catalog match. Present or missing; a missing album keeps its last path and the time it went missing.
 - **Catalog match**: The stored link between an album and an entry in the online catalog, with matches the collector rejected. Created by a lookup the collector asked for, a fix, or background checks; never by opening an album.
+- **Lookup result**: What a lookup the collector asked for returned: found (with any corrections), no match, or catalog not reachable. Kept for the session and shown again while the album is as the lookup saw it, apart from the match the lookup itself stored; never fetched again unasked.
 - **Library view state**: Collection, filter, search, view, sort, open album, scroll position and focused entry, kept for the session.
 - **Removal confirmation**: The statement of what removing one missing album from the catalog loses.
 
@@ -284,7 +293,7 @@ An album whose folder was not found is shown as missing with the last path it wa
 
 - The work this depends on (keeping cleanup actions inside the visible selection) is merged first; its confirmation conventions and its shared consequence statements are reused here.
 - "The session's startup scan" is today's behaviour: one incremental scan per app session when the music folder is reachable. This feature keeps that and only makes it independent of what is open.
-- "Partial" means what the existing scan can report: a saved scan that skipped files or folders whose names cannot be recorded. Reporting other kinds of unreadable content needs a change to the scanning engine and is out of scope.
+- "Partial" means what the existing scan can report: a saved scan that skipped files or folders whose names cannot be recorded. Reporting other kinds of unreadable content needs a further change to the scanning engine and is out of scope; the only engine change here is FR-049.
 - "Stopped without saving" (too many albums seemed to have vanished) is shown under the failed status with its own wording, since nothing was saved and the recovery is the same.
 - "Check again" on a missing album or an unreachable folder reuses the existing incremental library scan; a check limited to one album would need a new engine capability and is out of scope.
 - Background work that already follows a saved scan (checks, fingerprinting) is unchanged. It is not caused by browsing and may itself store catalog matches.
@@ -292,5 +301,5 @@ An album whose folder was not found is shown as missing with the last path it wa
 - View state is kept for the app session, as today; restoring it across restarts is not required.
 - Scroll position is kept per view (tiles, rows), as today.
 - Catalog removal stays limited to missing albums; removing a present album is not introduced.
-- A history of past scans, new automatic follow-up after a scan, and listing the skipped items of a partial scan on screen are deferred and recorded as follow-up work.
+- A history of past scans, new automatic follow-up after a scan, listing the skipped items of a partial scan on screen, and a refusal by the removal operation itself while a scan runs or research is unresolved are deferred and recorded as follow-up work.
 - Verification uses generated libraries, an isolated configuration directory, in-memory keys and offline responses; no live catalog request is made without the owner's go-ahead.

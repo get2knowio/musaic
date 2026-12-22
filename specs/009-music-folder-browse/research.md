@@ -8,13 +8,13 @@ Each entry records what the code does today (verified on this branch, or on `ori
 | --- | --- | --- |
 | `useScanStream` | `frontend/src/hooks/useScanStream.ts` | Loads `GET /api/albums`, then opens `GET /api/scan/stream` (`start(force)`), merges `album` events into a local map. A module flag `_initialScanDone` makes later mounts read the cache only. `rescan()` posts `/api/scan/rescan`, then opens `/api/scan/stream?force=true`. A lost connection is shown as `error`. |
 | `FirstScanReport` | `frontend/src/components/FirstScanReport.tsx` | Shown only for the first scan of a newly chosen folder (`lib/firstScan.ts`, `sessionStorage`). Knows done, cancelled, aborted, failed. Returns nothing for `lost`, for a done scan with no album, and for any later scan. |
-| `DetailSheet` | `frontend/src/components/DetailSheet/index.tsx` (**008**) | A docked panel. Body order: hero, Missing notice, request banners, apply progress, corrections, Album info, Findings, My Tags, Audio analysis, Tracks. Calls `useAlbumResolution(album.id)` on every render. |
+| `DetailSheet` | `frontend/src/components/DetailSheet/index.tsx` (**008**) | A docked panel. Body order: hero, Missing notice, request banners, apply progress, corrections, Album info, Findings, My Tags, Audio analysis, Tracks. Calls `useAlbumResolution(album.id)` on every render. So does `ResolutionBadge.tsx`, drawn by `AlbumHero.tsx`, which also retries it on click. |
 | `useAlbumResolution` | `frontend/src/hooks/useAlbumResolution.ts` | An enabled query on `GET /api/albums/{id}/resolution`, `staleTime: Infinity`, refetched when the event stream invalidates it. |
 | Scan routes | `musaic-api/src/routes/library.rs`, `musaic-app/src/ops/scan.rs` | `status` → `scan.status`; `stream` → `scan.subscribe(force)`: **starts a scan unless one runs**, then replays from the first event; `follow` → `scan.follow()`: joins, or replays the last scan, or `idle`; never starts; `rescan` → drops the snapshot and starts a forced scan; `cancel`. `Scan::start(force)` exists as an operation with no route. |
 | Folder chooser | `musaic-desktop/src/gate.rs` (`FOLDER_PATH = /__musaic/dialog/folder`, `pick_folder`), `lib.rs` | A shell route, not IPC. Answers `{"path": …}` or `{"path": null}` on cancel. The page marker `window.__musaicDesktop.folderPicker` says it exists. |
 | Library folder setting | `musaic-app/src/ops/library.rs` `set_library_dir` → `library_ops::set_library_dir` | Takes the restore guard, refuses a path that is not a readable directory (`Rejected`: "Not a directory: …", "Cannot read folder: … (…)"), keeps a known spelling, drops the snapshot. `frontend/src/lib/folderRefusal.ts` turns the two reasons into plain words. |
-| Anchor persisted on browse | `musaic-services/src/library_ops.rs` `album_resolution` → `sources.rs` `ResolveParts::resolve_checked` | The resolver searches MusicBrainz, and with an AcoustID key fingerprints and queries AcoustID; anchors written on the way are published as `AlbumMbAnchorSet`, fingerprints as `TrackFingerprinted`. The operation holds the work guard "although a read" (`docs/operations.md`). The panel triggers it by opening. |
-| Remove from library | `DELETE /api/albums/{id}` → `library.remove_album` → `library_ops::delete_album` → `musaic_db::albums::delete_album` | Deletes the row; `track_fingerprints`, `fingerprint_rejects`, `track_tags` and `album_blocked_mb_release_groups` cascade. Publishes `AlbumDeleted`. The backend does not require the album to be Missing; the UI offers it only then. `RemoveAlbumDialog.tsx` already focuses Cancel first and returns focus. |
+| Anchor persisted on browse | `musaic-services/src/library_ops.rs` `album_resolution` → `sources.rs` `ResolveParts::resolve_checked` | The resolver searches MusicBrainz, and with an AcoustID key fingerprints and queries AcoustID; anchors written on the way are published as `AlbumMbAnchorSet`, fingerprints as `TrackFingerprinted`. `resolve_checked` also says whether a request failed; `album_resolution` calls `resolve`, which drops that flag. The operation holds the work guard "although a read" (`docs/operations.md`). The panel triggers it by opening. |
+| Remove from library | `DELETE /api/albums/{id}` → `library.remove_album` → `library_ops::delete_album` → `musaic_db::albums::delete_album` | Deletes the row; `track_fingerprints`, `fingerprint_rejects`, `track_tags` and `album_blocked_mb_release_groups` cascade. Publishes `AlbumDeleted`. The backend does not require the album to be Missing; the UI offers it only then. The operation takes the work guard only, which a running scan does not refuse, and does not look at research. `RemoveAlbumDialog.tsx` already focuses Cancel first and returns focus. |
 | Missing-album display | `DetailSheet/index.tsx` `MissingNotice`, `isMissing` (**008**) | Shows the path and the date, hides tracks, findings, My Tags and analysis, offers "Remove from library…" in the footer. No way to check again. |
 | Library view state | `useRememberedLibraryUrl.ts`, `libraryLinks.ts`, `Library.tsx` `ScrollPersistedArea`, `DetailSheet/panelFocus.ts` (**008**) | The address holds collection, search, sort, view and open album; saved to `sessionStorage` on every `/library` visit; scroll saved per view; closing focuses the tile or `<main>`. |
 
@@ -26,17 +26,17 @@ Each entry records what the code does today (verified on this branch, or on `ori
 - **"Partial".** The scan engine has no partial outcome. A saved scan can report `skipped_non_utf8_count`; folders the walk cannot list are skipped silently (`scan.rs` `walk`: `list(dir)` returning nothing is not counted). The plan defines partial as the first and defers the second.
 - **"For missing folders show the last path and Check again."** There is no per-album check and the overflow menu (`MoreMenu.tsx`) is an empty placeholder for one. "Check again" is the library scan (clarification 1).
 - **"Keep … backup reachable."** Backup is a Settings page, not a panel action; it is reachable from the Sidebar and stays there.
-- **"no missing marks after an aborted scan"** already holds and is tested at the wire level (`musaic-api/tests/golden_scan.rs`, `scan_cancel.rs`). The plan adds an ops-level guard for the unreachable-root case and does not present it as a fix.
+- **"no missing marks after an aborted scan"** holds for a scan the sanity check aborts and for a cancelled one, and is tested at the wire level (`musaic-api/tests/golden_scan.rs`, `scan_cancel.rs`). It does not hold in two cases where the scan saves although the folder went away; see R12. The plan adds an ops-level guard for the case that already aborts, and a fix with failing tests for the other two.
 
-## R1. How a scan is started (OPEN-1 in plan.md)
+## R1. How a scan is started (OPEN-1 in plan.md, decided: option A)
 
 **Today**: the only incremental start the UI has is the side effect of `GET /api/scan/stream`. Three paths can start a scan nobody asked for: (a) a Library mount that believes a scan is running (`isScanActive`) opens the stream after that scan ended; (b) `rescan()` opens `stream?force=true` after its POST, and if the forced scan has already ended the open starts another; (c) any future reconnect logic on that URL.
 
-**Decision (recommended, planned for)**: add `POST /api/scan/start` over the existing operation `Scan::start(false)`. The UI starts only through it (and through `POST /api/scan/rescan`), and reads only through `GET /api/scan/follow`.
+**Decision (owner, 2026-12-22)**: add `POST /api/scan/start` over the existing operation `Scan::start(false)`. The UI starts only through it (and through `POST /api/scan/rescan`), and reads only through `GET /api/scan/follow`.
 
 **Rationale**: a start becomes a request that can be counted in tests and in the server log; a watcher cannot start anything by construction; no operation, service, event or golden changes. The operation already exists with the right guard order (work guard, then library), so the route is a thin adapter.
 
-**Alternatives**: keep the stream as the starter and discipline the UI (no backend change, but the property rests on UI care and the rescan race stays unless reworked); change `scan.subscribe` to never start (changes an operation recorded in goldens from the Python app).
+**Alternatives considered and not taken**: keep the stream as the starter and discipline the UI (no backend change, but the property rests on UI care and the rescan race stays unless reworked); change `scan.subscribe` to never start (changes an operation recorded in goldens from the Python app).
 
 ## R2. Where the decision to start lives
 
@@ -54,25 +54,27 @@ Each entry records what the code does today (verified on this branch, or on `ori
 
 **Alternatives**: let `EventSource` reconnect by itself (it would reconnect to whatever URL it had; with `follow` this is safe, but `openScanStream` closes on error on purpose so that an ended stream is not reported as an error; keeping one explicit re-read is simpler to test).
 
-## R4. What opening an album may read (OPEN-2 in plan.md)
+## R4. What opening an album may read (OPEN-2 in plan.md, decided: option A)
 
 **Today**: `library.resolution` on open. It is the only request on the open path that can send or write. `GET …/tracks` reads the files' tags (`library_ops::panel_track_rows`), the cover route reads the image or a cached thumbnail, the rest are app-wide cached lists.
 
-**Decision (recommended, planned for)**: on open, read `library.stored_resolution`, a new operation over the existing `library_ops::stored_album_resolution` (used by the agent's read tool: no guard, no network, no fingerprinting, no write; returns the resolver's memo entry for the album's current content, else nothing). The resolving operation runs only from "Look up this album".
+**Decision (owner, 2026-12-22)**: on open, read `library.stored_resolution`, a new operation over the existing `library_ops::stored_album_resolution` (used by the agent's read tool: no guard, no network, no fingerprinting, no write; returns the resolver's memo entry for the album's current content, else nothing). The resolving operation runs only from "Look up this album".
 
 **Rationale**: the collector still sees what the app already knows (for example corrections the background checks derived this session) without causing a lookup. The stored read is already written and tested (`musaic-services/tests/stored_resolution.rs`); only its operation and route are new.
 
-**Alternatives**: UI only, showing the album record's stored match and nothing else until a lookup (no Rust change; hides results already held and makes every "show me" a real lookup); making the resolving operation non-persisting (it would still search on open).
+**Alternatives considered and not taken**: UI only, showing the album record's stored match and nothing else until a lookup (no Rust change; hides results already held and makes every "show me" a real lookup); making the resolving operation non-persisting (it would still search on open).
 
-**Note on the memo**: it lives in memory. After a restart the stored read answers nothing until a check run or a lookup fills it. The album record's `mb_release_group_mbid` is in the database and is shown regardless.
+**Note on the memo**: it lives in memory. After a restart the stored read answers nothing until a check run or a lookup fills it. An entry is also dropped by every album-scoped event for its album (`musaic-events/src/catalog.rs`, `_resolver_invalidate`), which includes the `AlbumMbAnchorSet` a lookup publishes when it stores a match, and a resolution during which a request failed is not kept at all. So the stored read cannot be relied on to carry the result of a lookup the collector just asked for; R5 keeps that result itself. The album record's `mb_release_group_mbid` is in the database and is shown regardless.
 
 ## R5. The lookup result in the UI cache
 
-**Decision**: the lookup is a TanStack query that is never enabled; `lookup()` calls its `refetch`. The event stream keeps invalidating `["album-resolution", id]`; for a disabled query that marks the data invalidated and does not refetch. The panel shows the lookup result only while it is not invalidated.
+**What the code does**: a lookup that stores a match publishes `AlbumMbAnchorSet` (when the album's anchor changed) and `TrackFingerprinted` (when it fingerprinted). Each is album-scoped, so the resolver drops its memo entry for the album, and `useLibraryEventsStream.ts` invalidates `["album-resolution", id]` for both. A lookup result kept under that key, and shown "while it is not invalidated", would be withdrawn by the lookup's own success, in whichever order the event and the response arrive; the stored read would answer nothing too.
 
-**Rationale**: meets "never fetched again without the collector's action" and "withdrawn once the album changes" (clarification 2) with the existing invalidation map, and keeps rule 5: no mutation handler invalidates anything.
+**Decision**: the lookup result has a query key of its own, `["album-lookup", id]`, which is not in the event stream's invalidation map. It is never fetched on its own; `lookup()` fetches once per activation. It uses `staleTime: Infinity` and `gcTime: Infinity`, with a comment that says why: the default `gcTime` drops an unobserved result five minutes after the panel closes, which would break "shown again for the session". Whether the result is still current is decided by comparing it with the album record: the same `dir_mtime`, path and presence, and a `mb_release_group_mbid` equal to the one before the lookup or to the one the lookup found. Otherwise it is withdrawn.
 
-**Alternatives**: component state (lost when the panel closes, so reopening could not show the result); removing the invalidation (a stale result would propose corrections against tags that have changed).
+**Rationale**: meets "never fetched again without the collector's action" and "withdrawn once the album changes" (clarification 2) without a lookup erasing its own result. The album record is refreshed by events as before, so the comparison follows the event stream without the lookup's key being in the map. Rule 5 holds: no mutation handler invalidates anything, and no event causes a request to the lookup route.
+
+**Alternatives considered and not taken**: a never-enabled query under `["album-resolution", id]`, withdrawn when invalidated (the first design; a successful lookup removes its own result, as above); component state (lost when the panel closes, so reopening could not show the result); keeping the key in the map and ignoring the lookup's own events by timing (depends on the order of event and response).
 
 ## R6. The shown scan status
 
@@ -110,10 +112,29 @@ Each entry records what the code does today (verified on this branch, or on `ori
 
 **Rationale**: 008 established "one table, every confirmation reads it, a test fails when the table and the backend disagree". Catalog removal is not a check fix, so it gets a sibling table and does not overload `CONSEQUENCES`.
 
-**To confirm during implementation**: what remains for a removed album's findings and research history (no foreign key was found for them). The dialog must say what the test shows.
+**To confirm during implementation**: what remains for a removed album's findings and research history (no foreign key was found for them). The dialog must say what the test shows. Also what a returning folder gets back: `scan.rs` imports the tag file in an album's folder for a row the save inserts, so My Tags may return with the folder although the removal deleted their rows. A test (T071) settles it and the sentence follows.
+
+**`FileEffect`**: gains the kind `folder-sidecar` for the My Tags file in the album's folder; 008's kinds have none for a file that is neither a music file nor the cover.
+
+**Refusals**: `library.remove_album` does not refuse while a scan runs or research is unresolved (see the table above). The dialog refuses in the UI; the refusal in the operation is deferred and filed as an issue.
 
 ## R11. Tests and data
 
 - Frontend: the existing `MockEventSource` in `useScanStream.test.tsx` and `vi.stubGlobal("fetch")`; every test records URLs so forbidden requests can be asserted.
-- Rust: `musaic-app/tests/common` scratch apps over the synthetic library; the replay transport for zero-request assertions; the scan's listing seam (`discover_album_dirs_with`) or a removed scratch directory for the unreachable root. No private data, no golden change.
+- Rust: `musaic-app/tests/common` scratch apps over the synthetic library; the replay transport for zero-request assertions; a renamed scratch directory for the folder that goes away (the listing seam `discover_album_dirs_with` is a function of `musaic-services` with no way in from `App`, so the ops tests cannot use it). No private data. A golden changes only if the scan fix or the `incomplete` key shows in one, as a deliberate change with its reason.
 - Real app: `cargo run -p musaic-desktop -- --config-dir "$(mktemp -d)/config" --dev-memory-secrets --network offline` against a copy of the synthetic library. The drive test uses a directory that is renamed away and back.
+
+## R12. A scan whose folder goes away (decided: fix it in this spec)
+
+**Today** (`musaic-services/src/scan.rs` `scan_body`): the sanity check compares the Present rows of the cache with the folders discovery found. Two cases get past it and save:
+
+- *The folder vanishes after discovery.* A candidate that `scan_album` can no longer read is skipped (`None => continue`). Its path is still in the set of candidates, so it is not counted as vanished, yet it is not among the albums handed to the save, which marks it Missing.
+- *A forced rescan with the folder gone or empty.* A forced scan starts from an empty cache (`cached_rows` is empty), so the count of Present albums is zero and the check never applies. `scan.rescan` only requires a configured folder, not one that is there.
+
+A scan that finds the album folders gone before discovery, without `force`, is aborted by the check today (`vanish_ratio_exceeded`).
+
+**Decision (owner, 2026-12-22)**: fix it here, with the smallest change, before `enter_save`: count as vanished every Present row the save would mark Missing; for a forced scan take the Present rows from the stored snapshot (`drop_snapshot` keeps the rows and only clears the times); end without saving when the library folder itself can no longer be listed. The scan ends in the existing `aborted` state with the existing `LibraryScanStopped`, so no state, event kind or stream event is added. Tests that fail today come first (T008), then the fix (T012).
+
+**Rationale**: User Story 6 scenario 4 and SC-004 promise that a drive that disconnects mid-scan marks nobody Missing; rule 6 says the snapshot save is the commit point and nobody is marked Missing from a partial walk. Without the fix both are false in these cases.
+
+**Alternatives considered and not taken**: leave the engine alone and file the two cases as an issue (the feature's promise would not hold); a broader rework of what the walk reports about unreadable folders (deferred, with the partial scan's listing).

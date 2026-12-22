@@ -31,16 +31,18 @@ cd rust
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test -p musaic-app --test ops_scan --test ops_library
-cargo test -p musaic-api --test scan_start_http --test browse_reads_only --test inventory --test operations_inventory --test thin_handlers
+cargo test -p musaic-api --test scan_start_http --test browse_reads_only --test lookup_outcome_http --test inventory --test operations_inventory --test thin_handlers
+cargo test -p musaic-db --test remove_album_records
+cargo test -p musaic-services --test stored_resolution
 cargo test --workspace
 
 cd ../frontend
 npm run lint && npm run typecheck && npm run typecheck:test
-npm test -- scanSession scanStatus useScanStream firstRun albumPanel libraryFlow missingAlbum actionEffects
+npm test -- scanSession useStartupScan rescanController scanStatus ScanStatus useScanStream firstRun libraryPathEntry albumPanel albumLookup LookupSection libraryFlow useRememberedLibraryUrl missingAlbum actionEffects panelActions
 npm test && npm run build
 ```
 
-Expected: all green. The tests named above are the ones written first and seen failing (one start; no start after stream loss; no request outside the allow-list from browsing; focus and list state after closing a filtered album; the eight statuses), plus two guards that pass before the change and are kept to hold it (the read routes write nothing; a scan that ends without saving marks nobody missing).
+Expected: all green. The tests named above are the ones written first and seen failing (one start; no start after stream loss; no album marked missing when the folder goes away after discovery or before a full rescan; a lookup that keeps its own result and says when the catalog was not reached; no request outside the allow-list from browsing; focus and list state after closing a filtered album; the eight statuses), plus guards that pass before the change and are kept to hold it (the existing read routes write nothing; two starts are one scan; a scan the sanity check aborts marks nobody missing).
 
 ## The real app
 
@@ -74,18 +76,18 @@ With the server log open (`$WORK/config/server.log`) or the window's network ins
 ### 3. A drive that goes away and comes back (User Story 6)
 
 1. With the library scanned: `mv "$WORK/music" "$WORK/music-away"`.
-2. Start a scan ("Scan again" or Rescan). Expect: either "Can't reach your music folder" with the last path (no scan), or a scan that ends "stopped without saving"; in both cases no album is shown as missing.
+2. Start a scan ("Scan again", then also the Rescan command, which is the full rescan). Expect: either "Can't reach your music folder" with the last path (no scan), or a scan that ends "stopped without saving"; in both cases no album is shown as missing. Repeat with the folder emptied instead of moved, and with the folder moved away while a scan is running.
 3. Restart the app with the folder still away. Expect: the unreachable page with the last path and "Check again"; no scan in the log; the collection not shown as empty.
 4. `mv "$WORK/music-away" "$WORK/music"`, activate "Check again". Expect: the list as before, one scan, nothing missing.
 5. Remove one album's folder for real (`mv` it out of the library) and scan. Expect: that album shown as missing; its panel shows the last path, since when, last checked and "Check again".
 6. "Check again" with the folder still away: "Still not found. Last checked …". Move it back, "Check again": the album is present with its tags.
-7. Move it away again, scan, open the album, "Remove from library…". Expect: the confirmation with focus on Cancel; Enter, Escape and Cancel remove nothing and return focus; confirming removes the album from the list. The folder moved away is untouched.
+7. Move it away again, scan, open the album, "Remove from library…". Expect: the confirmation with focus on Cancel; Enter, Escape and Cancel remove nothing and return focus; confirming while a scan runs is refused in the dialog with the reason; confirming otherwise removes the album from the list. The folder moved away is untouched. Move it back and scan: it is a new album, and what it has of its My Tags is what the confirmation said.
 
 ### 4. Opening an album (User Story 3)
 
 1. With the network inspector recording, open ten albums by keyboard (arrow keys, Enter), switch between them, close with Escape. Expect only: tracks, cover images, the stored resolution read. No `…/resolution` without `/stored`, no `POST`.
 2. The panel order: artwork, tracks, album details, then the rest.
-3. Activate "Look up this album". Expect: one `GET …/resolution`; offline, the result says MusicBrainz could not be reached, not "no match".
+3. Activate "Look up this album". Expect: one `GET …/resolution`; offline, the result says MusicBrainz could not be reached, not "no match". Close the panel, open another album, come back: the result is shown again without a request.
 4. With the replayed answers of the automated tests the "no match" result offers "Match by audio"; without a key it explains the key and links to Settings.
 5. Compare the database before and after step 1 (album anchors, fingerprints, research requests): unchanged. `sqlite3 "$WORK/config/library.db"` on a copy of the file, never the file in use.
 

@@ -11,7 +11,9 @@ Nothing is added to the database. The entities below are either existing records
 | Scan events | `scan.follow` | `start`, `album`, `progress`, `marked_missing`, `adopted`, `cancelling`, then one of `done` (`count`, `marked_missing_count`, `scanned_at`, optional `skipped_non_utf8_count`), `aborted`, `cancelled`, `error` |
 | Album | `library.list_albums`, `library.album` | id, path, `missing_since`, `mb_release_group_mbid`, `mb_last_checked_at`, display fields |
 | Library snapshot | `library.list_albums` | `scanned_at`: when the last scan saved |
-| Resolution (held) | the resolver's in-memory memo | Read through `library.stored_resolution`; absent after a restart until filled |
+| Resolution (held) | the resolver's in-memory memo | Read through `library.stored_resolution`; absent after a restart until filled, and dropped by any event for the album |
+
+One answer gains a key: `GET /api/albums/{id}/resolution` adds `"incomplete": true` when a request to the catalog failed during the lookup, and only then. Nothing is stored for it.
 
 ## Scan session (UI, in memory)
 
@@ -39,11 +41,11 @@ Rules:
 | `skipped` | **new**: `done.skipped_non_utf8_count`, else 0 |
 | `scanned`, `total`, `fresh`, `markedMissing`, `message`, `startedAt`, `endedAt`, `updatedAt` | unchanged |
 
-Transitions added: `running | cancelling → lost` when the reader's connection drops (exists); `lost → running | cancelling | done | cancelled | aborted | error` only from `GET /api/scan/status` followed by `follow` (never from a start).
+Transitions added: `running | cancelling → lost` when the reader's connection drops (exists); `lost → running | cancelling | done | cancelled | aborted | error` only from `GET /api/scan/status` followed by `follow` (never from a start); `lost → idle` when that status says `idle` (the server has run no scan since it started).
 
 ## Shown scan status (UI, derived)
 
-`lib/scanStatus.ts`. Inputs: the scan record, the number of saved albums, the check sweep status, the Review count, whether a folder was just chosen, the dismissed scan key. Output: one row of [contracts/scan-status.md](./contracts/scan-status.md).
+`lib/scanStatus.ts`. Inputs: the scan record, the number of saved albums, the snapshot's `scanned_at`, the check sweep status, the Review count, whether a folder was just chosen, the dismissed scan key. Output: one row of [contracts/scan-status.md](./contracts/scan-status.md).
 
 | Shown | Condition (first match wins) |
 | --- | --- |
@@ -51,13 +53,13 @@ Transitions added: `running | cancelling → lost` when the reader's connection 
 | `scanning` | `phase` is `starting`, `running` or `cancelling` |
 | `cancelled` | `phase == cancelled` |
 | `failed` | `phase` is `error` or `aborted` |
-| `verified-empty` | `phase == done` and no saved album |
+| `verified-empty` | no saved album, and either `phase == done` or `phase == idle` with a snapshot that has a scan time (a folder read in an earlier session; one never scanned is not verified empty) |
 | `partial` | `phase == done` and `skipped > 0` |
 | `checking` | `phase == done` and the sweep is `running` or `waiting` |
 | `complete` | `phase == done` |
-| `none` | `phase == idle`, or the status was dismissed for this scan |
+| `none` | `phase == idle` otherwise |
 
-The dismissal key is the scan's `endedAt`; a newer scan has a newer key.
+Dismissal is applied to the result: a `checking`, `complete` or `partial` status dismissed for this scan is shown as `none`. The dismissal key is the scan's `endedAt`; a newer scan has a newer key.
 
 ## Album lookup (UI, session cache)
 
@@ -65,10 +67,10 @@ The dismissal key is the scan's `endedAt`; a newer scan has a newer key.
 | --- | --- | --- |
 | Stored match | the album record (`mb_release_group_mbid`, `mb_last_checked_at`) | as long as the record |
 | Held resolution | `GET /api/albums/{id}/resolution/stored` | refreshed by events; may be absent |
-| Lookup result | `GET /api/albums/{id}/resolution`, only from `lookup()` | the session, until an event invalidates it |
-| Lookup state | `idle`, `running`, `found`, `no-match`, `unreachable` | per album; `running` survives switching albums and never shows on another album |
+| Lookup result | `GET /api/albums/{id}/resolution`, only from `lookup()`; kept under its own key `["album-lookup", id]`, outside the event stream's invalidation map, with `staleTime: Infinity` and `gcTime: Infinity` (a comment says why) | the session, while the album record is what the lookup saw: the same `dir_mtime`, path and presence, and a `mb_release_group_mbid` equal to the one before the lookup or the one it found. Its own `AlbumMbAnchorSet` and `TrackFingerprinted` do not withdraw it |
+| Lookup state | `idle`, `running`, `found`, `no-match`, `unreachable` (`incomplete` with nothing to propose) | per album; `running` survives switching albums and never shows on another album |
 
-The panel shows the lookup result when it has a current one, else the held resolution, else only the stored match.
+The panel shows the lookup result when it has a current one, else the held resolution, else only the stored match. The lookup result is not under `["album-resolution", id]` because storing a match publishes `AlbumMbAnchorSet`, which drops the resolver's memo and invalidates that key: a successful lookup would erase its own result.
 
 ## Library view state (UI, existing)
 
@@ -86,7 +88,7 @@ The panel shows the lookup result when it has a current one, else the held resol
 | Field | Meaning |
 | --- | --- |
 | `action` | `my-tags`, `artwork`, `analysis`, `reveal`, `lookup`, `backup`, `remove-album` |
-| `fileEffects` | kinds from 008's `FileEffect`, extended with `folder-sidecar`; `none` when no music file or folder changes |
+| `fileEffects` | kinds from 008's `FileEffect`, extended in `fixConsequences.ts` with `folder-sidecar` (the My Tags file in the album's folder; no check uses it); `none` when no music file or folder changes |
 | `contactsNetwork` | the action can send a request outside the machine |
 | `statement` | the sentence shown beside the action |
 | `lostRecords` | `remove-album` only: the records removed, in the words shown |
@@ -98,7 +100,7 @@ The panel shows the lookup result when it has a current one, else the held resol
 | --- | --- |
 | Last path | `album.path` |
 | Missing since | `album.missing_since` |
-| Last checked | the snapshot's `scanned_at` |
+| Last checked | the snapshot's `scanned_at`; "not known" when it is empty (as after a full rescan that did not save) |
 | Check state | the scan record: idle, running (with counts), did not finish (with the reason) |
 
-Presence changes only when a scan saves (`AlbumMarkedMissing`, `AlbumTagsChanged(missing_since)`); the UI never sets it.
+Presence changes only when a scan saves (`AlbumMarkedMissing`, `AlbumTagsChanged(missing_since)`); the UI never sets it. A scan whose folder goes away does not save (the scan fix, FR-049), so it changes nobody's presence.

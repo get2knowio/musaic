@@ -9,15 +9,15 @@ Counts are written as "1 album" / "N albums". `<reason>` is the scan's own messa
 | scanning | a scan is starting, running or being cancelled | "Scanning your music…" ("Cancelling…" once asked) | "N of M folders read. You can browse what is already here." | Cancel | no |
 | checking | the scan saved; checks are running or waiting | "Scan complete: N albums in your library." | "Checks are running in the background; what they find is listed in Review." | Review findings, once there is something to review | yes |
 | complete | the scan saved; nothing skipped; checks idle | "Scan complete: N albums in your library." | "Checks found K items to review." or "Checks found nothing to review." | Review findings, when K > 0 | yes |
-| verified empty | the scan saved and the collection has no album | "No FLAC albums in this folder" | "Musaic read `<folder>` and found no folders with FLAC files. Each album should be a folder of .flac files somewhere inside it." | Choose another folder… (and a typed path) | no (it is the page's empty state) |
+| verified empty | the scan saved and the collection has no album; also, with no scan in this session, a stored collection that has a scan time and no album (one never scanned is not verified empty) | "No FLAC albums in this folder" | "Musaic read `<folder>` and found no folders with FLAC files. Each album should be a folder of .flac files somewhere inside it." | Choose another folder… (and a typed path) | no (it is the page's empty state) |
 | partial | the scan saved and skipped items | "Scan saved: N albums. S items were skipped." | "Their names cannot be stored (not valid text). They are listed in the app's log. Everything else was read." | Review findings, when there is something to review | yes |
 | cancelled | the collector stopped the scan | "Scan cancelled. Nothing was saved." | "The library still shows its previous scan (N albums)." when there is one | Scan again | no, until acted on or replaced |
-| failed | the scan failed, or stopped because too many albums seemed to have vanished | "The scan failed. Nothing was saved." / "Scan stopped without saving." | "`<reason>` No album was marked missing. The library still shows its previous scan (N albums)." For the stopped case also: "Check that the drive is connected, then scan again." | Scan again | no, until acted on or replaced |
+| failed | the scan failed, or stopped without saving because too many albums seemed to have vanished or the music folder went away | "The scan failed. Nothing was saved." / "Scan stopped without saving." | "`<reason>` No album was marked missing. The library still shows its previous scan (N albums)." For the stopped case also: "Check that the drive is connected, then scan again." | Scan again | no, until acted on or replaced |
 | lost contact | the connection to a running scan dropped and its state is not known | "Lost contact with the scan." | "It may still be running. Nothing is started to find out." | Check again (re-reads the state; starts nothing) | no, until resolved |
 
 Rules:
 
-- "complete" never appears for a scan that did not save, and never while items were skipped.
+- "complete" never appears for a scan that did not save, and never while items were skipped. `partial` wins over `checking`.
 - Every text that reports an end says whether the collection was saved.
 - "Review findings" is a link to `/review`. Nothing navigates by itself.
 - "Scan again" calls `startScan("scan-again")`. "Check again" here calls only the re-read of [scan-start.md](./scan-start.md) rule 6.

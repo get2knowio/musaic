@@ -34,3 +34,4 @@
 - Validated in one pass on 2026-12-22. No clarification marker was needed: every open point has a default recorded under Assumptions, and the five that most change behaviour are settled in the spec's Clarifications session.
 - The spec names existing screens (Library, the album panel, Review, Settings) and quotes on-screen labels because the feature corrects their current behaviour and wording.
 - FR-010 and FR-011 say what must never start a scan without naming a mechanism; the plan chooses it.
+- Re-validated on 2026-12-22 after the analysis pass. The owner's three decisions of that day are recorded under Clarifications and name the two routes and the operation they chose, since the decisions were about those. FR-049 was added for the one change to the scanning engine, and the edge case on a refused removal now says which part is deferred.
