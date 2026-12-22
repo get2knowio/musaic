@@ -10,6 +10,12 @@
 # Windows uses the synthetic test library generated on Linux, because the
 # generator's audio differs in a few files on Windows.
 #
+# A pull request that changes only planning files (agent skills and spec-kit
+# material: see the `changes` job) skips the Rust and frontend jobs, since
+# nothing they build or test reads those files. The `required` job still
+# runs and passes, so the ruleset's status is always reported. A push to main
+# always runs everything.
+#
 # The Rust steps live in rust-tests.yml, which release.yml also calls before
 # building installers.
 name: ci
@@ -31,8 +37,43 @@ env:
   NODE_VERSION: "22"
 
 jobs:
+  # Decides whether the heavy jobs are needed. Anything it cannot classify
+  # counts as code, so a mistake here runs too much, never too little.
+  changes:
+    name: changed paths
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.classify.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The pull request's merge commit and its two parents: the first
+          # parent is the base, so the diff is exactly what this run tests.
+          fetch-depth: 2
+      - name: Classify the changed files
+        id: classify
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          code=true
+          if [ "$EVENT" = "pull_request" ] && files=$(git diff --name-only HEAD^1 HEAD) && [ -n "$files" ]; then
+            # Planning-only paths. Keep this list to directories that no
+            # build, test or catalog check reads: `skills/` and `docs/` are
+            # not on it, because `musaic-cli catalog --check` and the
+            # inventory tests read them.
+            if ! printf '%s\n' "$files" | grep -qvE '^(\.claude|\.agents|\.cursor|\.specify|specs)/'; then
+              code=false
+            fi
+            printf '%s\n' "$files"
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "code changed: $code" >> "$GITHUB_STEP_SUMMARY"
+
   rust:
     name: required
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -43,6 +84,8 @@ jobs:
 
   rust-windows:
     name: required (windows-latest)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     uses: ./.github/workflows/rust-tests.yml
     with:
       os: windows-latest
@@ -50,6 +93,8 @@ jobs:
 
   frontend:
     name: frontend (eslint + typecheck + vitest + build)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     defaults:
@@ -76,17 +121,20 @@ jobs:
         run: npm run build
 
   # The single status to require: green only when every required job above
-  # is green, Windows included. The name is kept as is so the repository
-  # ruleset that requires it keeps matching.
+  # is green, Windows included, or when `changes` said that only planning
+  # files changed and every one of them was skipped for that reason. The name
+  # is kept as is so the repository ruleset that requires it keeps matching.
   required:
     name: ci passed (linux, macos, frontend)
     if: always()
-    needs: [rust, rust-windows, frontend]
+    needs: [changes, rust, rust-windows, frontend]
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     steps:
       - name: Check the required jobs
         env:
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
           RUST: ${{ needs.rust.result }}
           FRONTEND: ${{ needs.frontend.result }}
           WINDOWS: ${{ needs.rust-windows.result }}
@@ -98,6 +146,12 @@ jobs:
             echo "| frontend — required | $FRONTEND |"
             echo "| rust (windows-latest) — required | $WINDOWS |"
           } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$CHANGES" = "success" ] && [ "$CODE" = "false" ]; then
+            if [ "$RUST" = "skipped" ] && [ "$WINDOWS" = "skipped" ] && [ "$FRONTEND" = "skipped" ]; then
+              echo "Only planning files changed: the Rust and frontend jobs were not needed." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
           if [ "$RUST" != "success" ] || [ "$WINDOWS" != "success" ] || [ "$FRONTEND" != "success" ]; then
             echo "::error::a required job did not pass (rust: $RUST, windows: $WINDOWS, frontend: $FRONTEND)"
             exit 1
