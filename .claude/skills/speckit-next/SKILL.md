@@ -1,6 +1,6 @@
 ---
 name: "speckit-next"
-description: "End-to-end pipeline for one Musaic spec: take a GitHub issue, a Notion prompt (Musaic project, 'Prompt N · …' pages), a spec number or an unbuilt spec directory, confirm it with the user, then specify → clarify (auto-accept) → plan → tasks → analyze (auto-remediate) → implement (sonnet subagent) → code-review xhigh --fix (opus subagent) → commit, push, PR → opus subagents fix any issues filed during the run. Unattended after the single confirmation. Customized for get2knowio/musaic from the project-agnostic speckit-next in Notion (Home / Standards)."
+description: "End-to-end pipeline for one Musaic spec: take a GitHub issue, a Notion prompt (Musaic project, 'Prompt N · …' pages), a spec number or an unbuilt spec directory, confirm it with the user, then specify → clarify (auto-accept) → plan (all three on the session's model) → tasks (opus subagent) → analyze (auto-remediate) → implement (sonnet subagent) → code-review xhigh --fix (opus subagent) → commit, push, PR → opus subagents fix any issues filed during the run. Unattended after the single confirmation. Customized for get2knowio/musaic from the project-agnostic speckit-next in Notion (Home / Standards)."
 argument-hint: "Optional: a GitHub issue (#N, N, or URL), a Notion prompt title or URL, or a spec number / specs/NNN-slug directory — instead of auto-detecting the next prompt"
 compatibility: "get2knowio/musaic only: spec-kit (.specify/, speckit-* project skills), Rust workspace in rust/, React UI in frontend/"
 metadata:
@@ -192,14 +192,30 @@ are the detailed form of those principles. There are no
 update. Plans name the slices that each leave the workspace green; Musaic
 reviews in slices.
 
-## Step 4 — Tasks
+## Step 4 — Tasks (opus subagent)
 
-Invoke `speckit-tasks`. All checkboxes start `[ ]`. Include test tasks for
-every FR that needs test-backed verification. Musaic's precedent is that every
-new operation gets an ops test, every new route gets an inventory row, and
-boundary tests (`ops_boundary`, `thin_handlers`, `operations_inventory`,
-`ops_all_groups`) keep passing. Include doc tasks for the CLAUDE.md crate map
-and rules, `docs/operations.md`, and `docs/desktop.md` when they change.
+Steps 1–3 run in this session, on whatever model it is using; pass no `model`
+override to them or to the Explore subagents they delegate to. This step is
+the first that names a model.
+
+Spawn a **general-purpose subagent with `model: opus`** that invokes
+`speckit-tasks` and writes `tasks.md`. Its prompt includes the spec directory,
+the branch, pointers to `spec.md`, `plan.md`, `research.md`, `data-model.md`,
+`contracts/` and `quickstart.md`, the Step 0.0 invariants verbatim, and these
+requirements:
+
+- All checkboxes start `[ ]`.
+- Include test tasks for every FR that needs test-backed verification.
+  Musaic's precedent is that every new operation gets an ops test, every new
+  route gets an inventory row, and boundary tests (`ops_boundary`,
+  `thin_handlers`, `operations_inventory`, `ops_all_groups`) keep passing.
+- Include doc tasks for the CLAUDE.md crate map and rules,
+  `docs/operations.md`, and `docs/desktop.md` when they change.
+- Write only `tasks.md`. Do NOT implement anything, commit or push.
+- Report the task count, the phases, and any gap it found in the plan.
+
+Wait for its completion notification, then confirm `tasks.md` exists and
+covers every slice the plan names before going on.
 
 ## Step 5 — Analyze (auto-remediate)
 
