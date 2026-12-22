@@ -39,23 +39,24 @@ const DIALOG_ACTIONS: Record<string, FixActionCopy> = {
 const RESEARCH_TAIL =
   "Anything it can't settle is sent to your assistant for research. Add a hint to help.";
 
-/** Checks fixed by `/fix`, the four research-capable ones. */
+/** Checks fixed by `/fix`, the four research-capable ones. Each label and
+ *  tooltip says what is applied; nothing is until the dialog's review. */
 const FIX_ACTIONS: Record<string, FixActionCopy> = {
   "no-cover-art": {
     label: "Find cover art…",
-    title: `Tries MusicBrainz and the Cover Art Archive first. ${RESEARCH_TAIL}`,
+    title: `Embeds a cover found on MusicBrainz or the Cover Art Archive and writes the cover file. ${RESEARCH_TAIL}`,
   },
   "unidentified-album": {
     label: "Identify album…",
-    title: `Tries MusicBrainz first. ${RESEARCH_TAIL}`,
+    title: `Saves the MusicBrainz match; no file is changed. ${RESEARCH_TAIL}`,
   },
   "tags-out-of-sync": {
     label: "Fill missing tags…",
-    title: `Tries MusicBrainz first. ${RESEARCH_TAIL}`,
+    title: `Writes the album, sort and track tags MusicBrainz settles. ${RESEARCH_TAIL}`,
   },
   "track-gaps": {
-    label: "Check track numbers…",
-    title: `Tries MusicBrainz first. ${RESEARCH_TAIL}`,
+    label: "Fix track numbers…",
+    title: `Writes track numbers and renames files whose names include them. ${RESEARCH_TAIL}`,
   },
 };
 

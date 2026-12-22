@@ -22,7 +22,7 @@ use axum::body::Bytes;
 use axum::extract::{Path as UrlPath, State};
 use musaic_app::ops::Listening;
 use musaic_app::ops::OpError;
-use musaic_app::ops::fixes::{ConvertEvent, PlanEntry};
+use musaic_app::ops::fixes::{BulkRun, ConvertEvent, PlanEntry};
 use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
 
@@ -64,8 +64,12 @@ pub async fn fix_finding(
 
 // ------------------------------------------------------------- quick-fix-all
 
-/// `POST /api/checks/{check_id}/quick-fix-all` (SSE): 409 during a restore,
-/// 404 for an unknown check, both before anything streams; else
+/// `POST /api/checks/{check_id}/quick-fix-all?confirmed=<n>` (SSE). A query
+/// parameter other than `confirmed` and `research` is refused (422), never
+/// ignored: a client that meant to narrow the run must not get the whole
+/// check. `confirmed`, a non-negative integer, is required (422). Then, before
+/// anything streams: 409 during a restore, 404 for an unknown check, 409 with
+/// `open` when the check's open findings are not `confirmed` in number; else
 /// `start`, one `progress` per open finding, `done`. Deliberately no
 /// pause between findings (the Python app slept 1 s); the MusicBrainz limiter
 /// paces the requests. The builder's `quick_fix_pause` hook (default:
@@ -86,11 +90,20 @@ pub async fn quick_fix_all(
     UrlPath(check_id): UrlPath<String>,
     q: Q,
 ) -> ApiResult {
-    let research = matches!(qp(q).get("research"), Some("1" | "true"));
+    let q = qp(q);
+    let mut p = Params::default();
+    p.declared_only(&q);
+    let confirmed = p.req_query_count(&q, "confirmed");
+    p.finish()?;
+    let request = BulkRun {
+        research: matches!(q.get("research"), Some("1" | "true")),
+        confirmed,
+    };
     let (tx, resp) = sse::channel(&st, 1);
     // Answers once: `Ok` when the first event is out (or the stream is the
-    // answer to a failure), `Err` when the operation refused before any.
-    let (ready_tx, ready_rx) = oneshot::channel::<Result<(), ApiError>>();
+    // answer to a failure), `Err` with the answer to send instead when the
+    // operation refused before any.
+    let (ready_tx, ready_rx) = oneshot::channel::<Result<(), ApiResult>>();
     let ctx = musaic_events::context::current();
     tokio::task::spawn_blocking(move || {
         musaic_events::context::run_in(ctx, || {
@@ -98,7 +111,7 @@ pub async fn quick_fix_all(
             let result = st
                 .ops()
                 .fixes()
-                .quick_fix_all(&check_id, research, &mut |event| {
+                .quick_fix_all(&check_id, request, &mut |event| {
                     if let Some(r) = ready.take() {
                         let _ = r.send(Ok(()));
                     }
@@ -118,7 +131,7 @@ pub async fn quick_fix_all(
                         let _ = tx.send_blocking(render::quick_fix_failed_frame(e));
                     }
                     Err(e) => {
-                        let _ = r.send(Err(ApiError::from(e)));
+                        let _ = r.send(Err(render::bulk_refusal(e)));
                     }
                 }
             }
@@ -126,7 +139,7 @@ pub async fn quick_fix_all(
     });
     match ready_rx.await {
         Ok(Ok(())) => Ok(resp),
-        Ok(Err(e)) => Err(e),
+        Ok(Err(refused)) => refused,
         Err(_) => Err(ApiError::internal("the bulk fix ended without an answer")),
     }
 }

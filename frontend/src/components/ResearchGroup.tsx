@@ -9,7 +9,7 @@ import {
   type ResearchItem,
   type ResearchPreview,
 } from "@/lib/api";
-import type { Job, JobType } from "@/lib/types";
+import type { Job } from "@/lib/types";
 import { useCancelResearchGroup } from "@/hooks/useJobs";
 
 const CANCELLABLE = ["queued", "claimed", "running"];
@@ -31,57 +31,6 @@ const kinds: Record<string, string> = {
   "metadata.correct": "Research metadata",
   "cover.research": "Find cover art",
 };
-
-export function RequestResearch({
-  onRequest,
-  pending,
-}: {
-  onRequest: (kind: JobType, hint: string) => Promise<void>;
-  pending: boolean;
-}) {
-  const [kind, setKind] = useState<JobType>("metadata");
-  const [hint, setHint] = useState("");
-  return (
-    <details className="mx-4 my-3 rounded border border-line p-3 text-sm">
-      <summary className="cursor-pointer">Request assistant research</summary>
-      <form
-        className="mt-2 grid gap-2"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void onRequest(kind, hint);
-        }}
-      >
-        <label>
-          Research{" "}
-          <select
-            className="bg-panel"
-            value={kind}
-            onChange={(e) => setKind(e.target.value as JobType)}
-          >
-            <option value="metadata">Album metadata</option>
-            <option value="cover">Cover art</option>
-            <option value="metadata+cover">Metadata and cover art</option>
-          </select>
-        </label>
-        <label>
-          What should the assistant look for?{" "}
-          <input
-            className="w-full rounded border border-line bg-panel p-1"
-            maxLength={1000}
-            value={hint}
-            onChange={(e) => setHint(e.target.value)}
-          />
-        </label>
-        <span className="text-xs text-fg-3">
-          An assistant you added can pick up the request while Musaic is open.
-        </span>
-        <button className={button} disabled={pending}>
-          {pending ? "Requesting…" : "Request research"}
-        </button>
-      </form>
-    </details>
-  );
-}
 
 function Child({ item, alone }: { item: ResearchItem; alone: boolean }) {
   const [preview, setPreview] = useState<ResearchPreview | null>(null);
@@ -127,7 +76,7 @@ function Child({ item, alone }: { item: ResearchItem; alone: boolean }) {
   const error = undo.error ?? decide.error ?? fetchPreview.error;
   const busy = fetchPreview.isPending || decide.isPending || undo.isPending;
   return (
-    <section className="grid gap-2 border-t border-line py-2">
+    <section className="grid min-w-0 gap-2 border-t border-line py-2 break-words">
       <p>
         <strong>{kinds[item.kind] ?? item.kind}</strong> ·{" "}
         {states[item.state] ?? item.state}
@@ -304,7 +253,7 @@ function Child({ item, alone }: { item: ResearchItem; alone: boolean }) {
             disabled={busy}
             onClick={() => decide.mutate("retry")}
           >
-            Retry research
+            Send to assistant again
           </button>
         )}
       </div>
@@ -314,7 +263,7 @@ function Child({ item, alone }: { item: ResearchItem; alone: boolean }) {
   );
 }
 
-export function ResearchGroup({ job }: { job: Job }) {
+export function ResearchGroup({ job, highlight = false }: { job: Job; highlight?: boolean }) {
   const q = useQuery({
     queryKey: ["research", job.id],
     queryFn: () => researchItems(job.id),
@@ -325,10 +274,18 @@ export function ResearchGroup({ job }: { job: Job }) {
   // stays. The `work` events refresh the card (rule 5).
   const cancel = useCancelResearchGroup();
   const cancellable = q.data?.some((item) => CANCELLABLE.includes(item.state)) ?? false;
+  // The card's error is one of its requests' notes, which that request shows
+  // itself and in plain words; it is said here only when none does.
+  const error =
+    job.status === "failed" && !q.isPending && !q.data?.some((item) => item.note === job.error) ? job.error : null;
   return (
     <div
       data-job-id={job.id}
-      className="m-3 rounded border border-line p-3 text-sm"
+      tabIndex={-1}
+      className={
+        "m-3 rounded border border-line p-3 text-sm break-words focus:outline focus:outline-2 focus:outline-accent " +
+        (highlight ? "bg-accent-soft" : "")
+      }
     >
       <Link
         className="font-semibold underline"
@@ -336,6 +293,8 @@ export function ResearchGroup({ job }: { job: Job }) {
       >
         {job.album_title || "Album research"}
       </Link>
+      {error && <p className="text-err break-words">{error}</p>}
+      {job.hint && <p className="text-fg-3 italic break-words">{job.hint}</p>}
       {q.isPending && <p>Loading research…</p>}
       {q.error && <p role="alert">{q.error.message}</p>}
       {q.data?.map((item) => (

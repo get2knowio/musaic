@@ -178,11 +178,18 @@ export interface SourceStatus {
   retrying: boolean;
 }
 
-/** The state of one query, as the four cases above. */
-export function sourceStateOf(q: { status: "pending" | "error" | "success"; data: unknown }): SourceState {
+/** The state of one query, as the four cases above. A failed query that is
+ *  asked again is pending once more; it stays unavailable until it answers.
+ *  Calling it loading would take the rows away and put them back, and each
+ *  time their own reads of the same query would ask again, without end. */
+export function sourceStateOf(q: {
+  status: "pending" | "error" | "success";
+  data: unknown;
+  isFetched?: boolean;
+}): SourceState {
   if (q.status === "success") return "ok";
   if (q.status === "error") return q.data === undefined ? "unavailable" : "stale";
-  return "loading";
+  return q.isFetched ? "unavailable" : "loading";
 }
 
 export interface ReviewInbox {

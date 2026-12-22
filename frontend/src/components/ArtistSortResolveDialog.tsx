@@ -31,7 +31,10 @@ import { useMutation } from "@tanstack/react-query";
 import { CheckCircle2, Disc3, FileAudio, Loader2, Users, X } from "lucide-react";
 import { toast } from "sonner";
 
+import { useReturnFocus } from "@/components/DetailSheet/useReturnFocus";
+import { useAlbumsSnapshot } from "@/hooks/useAlbumsSnapshot";
 import { applyInconsistentArtistSort } from "@/lib/api";
+import { isComposingKey } from "@/lib/ime";
 import type { Finding } from "@/lib/types";
 
 /**
@@ -94,6 +97,9 @@ interface Props {
    *  so post-apply cache invalidation doesn't shift positions
    *  underneath us. Falls back to single-finding mode when omitted. */
   findings?: Finding[];
+  /** The album the dialog was opened from, when the page is narrowed to
+   *  one: the review says how many albums lie outside it. */
+  viewAlbumId?: string | null;
 }
 
 export default function ArtistSortResolveDialog({
@@ -101,6 +107,7 @@ export default function ArtistSortResolveDialog({
   open,
   onClose,
   findings,
+  viewAlbumId = null,
 }: Props) {
   // Snapshot the chain when the dialog first opens. Subsequent
   // applies invalidate the underlying findings cache, which can
@@ -110,6 +117,20 @@ export default function ArtistSortResolveDialog({
   // stays consistent with what they see.
   const [chainSnapshot, setChainSnapshot] = useState<Finding[]>([]);
   const [currentFindingId, setCurrentFindingId] = useState<number>(finding.id);
+  // Typing a value, then reviewing what it will be written to. Only the
+  // review's Confirm writes.
+  const [reviewing, setReviewing] = useState(false);
+  const returnFocus = useReturnFocus(open);
+  const { data: albums } = useAlbumsSnapshot();
+  const reviewRef = useRef<HTMLDivElement>(null);
+  const reviewButtonRef = useRef<HTMLButtonElement>(null);
+
+  // Every opening, and every next finding, starts at its field.
+  const [stepFor, setStepFor] = useState({ open, id: finding.id });
+  if (stepFor.open !== open || stepFor.id !== currentFindingId) {
+    setStepFor({ open, id: currentFindingId });
+    setReviewing(false);
+  }
 
   useEffect(() => {
     if (!open) return;
@@ -199,7 +220,10 @@ export default function ArtistSortResolveDialog({
       sortInputRef.current?.select();
     });
     return () => window.cancelAnimationFrame(handle);
-  }, [open, currentFindingId]);
+  }, [open, currentFindingId, reviewing]);
+  useEffect(() => {
+    if (reviewing) reviewRef.current?.focus();
+  }, [reviewing]);
 
   const mutation = useMutation({
     mutationFn: (v: string) =>
@@ -236,9 +260,22 @@ export default function ArtistSortResolveDialog({
     },
   });
 
+  // Every distinct album of the cluster, from album and track members. One
+  // that is Missing or no longer in the library is refused by the write, so
+  // it is listed as such and counted nowhere.
+  const listed = [...new Map(members.map((m) => [m.album_id, m.dir_name])).entries()].map(
+    ([id, dirName]) => {
+      const album = albums?.find((a) => a.id === id);
+      const skipped = album?.missing_since ? "missing" : albums && !album ? "no longer in the library" : null;
+      return { id, name: album?.title || dirName || id, skipped };
+    },
+  );
+  const written = listed.filter((a) => a.skipped === null);
+  const outside = viewAlbumId ? written.filter((a) => a.id !== viewAlbumId).length : 0;
+
   const onApply = () => {
     const v = sortValue.trim();
-    if (!v) return;
+    if (!v || mutation.isPending) return;
     mutation.mutate(v);
   };
 
@@ -251,22 +288,15 @@ export default function ArtistSortResolveDialog({
     }
   };
 
-  const applyButtonLabel = useMemo(() => {
-    const parts: string[] = [];
-    if (albumCount > 0) parts.push(`${albumCount} album${albumCount === 1 ? "" : "s"}`);
-    if (trackCount > 0) parts.push(`${trackCount} track${trackCount === 1 ? "" : "s"}`);
-    return `Set sort name on ${parts.join(" + ") || "these items"}`;
-  }, [albumCount, trackCount]);
-
   return (
     <Dialog.Root open={open} onOpenChange={(o) => { if (!o) onClose(); }}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-40 bg-black/45 backdrop-blur-[1px]" />
         <Dialog.Content
-          className="fixed left-1/2 top-1/2 z-50 -translate-x-1/2 -translate-y-1/2 w-[min(680px,95vw)] bg-panel border border-line rounded-md shadow-sheet outline-none flex flex-col"
-          aria-describedby={undefined}
+          className="fixed left-1/2 top-1/2 z-50 -translate-x-1/2 -translate-y-1/2 w-[min(680px,95vw)] max-h-[96vh] bg-panel border border-line rounded-md shadow-sheet outline-none flex flex-col"
+          onCloseAutoFocus={returnFocus}
         >
-          <div className="flex items-center justify-between px-4 h-11 border-b border-line">
+          <div className="flex items-center justify-between shrink-0 px-4 h-11 border-b border-line">
             <div className="flex items-center gap-2 min-w-0">
               <Users className="w-3.5 h-3.5 text-accent shrink-0" />
               <Dialog.Title className="font-semibold text-md truncate">
@@ -291,14 +321,40 @@ export default function ArtistSortResolveDialog({
             </Dialog.Close>
           </div>
 
-          <div className="px-4 py-3.5 space-y-3 overflow-y-auto max-h-[70vh]">
-            <p className="text-sm text-fg-2">
+          {reviewing ? (
+          <div className="px-4 py-3.5 overflow-y-auto min-h-0 max-h-[70vh]">
+            <Dialog.Description asChild>
+              <div ref={reviewRef} tabIndex={-1} className="space-y-2 text-sm text-fg-2 outline-none">
+                <p>
+                  <code className="mono text-fg">{sortValue.trim()}</code> will be written as the sort name to{" "}
+                  {written.length === 1 ? "1 album" : `${written.length} albums`}. Only the tracks
+                  listed for a compilation are changed there.
+                </p>
+                <ul className="list-disc pl-5 space-y-0.5">
+                  {listed.map((a) => (
+                    <li key={a.id} data-written-album className="break-words">
+                      {a.name}
+                      {a.skipped && ` (${a.skipped}, not written)`}
+                    </li>
+                  ))}
+                </ul>
+                {outside > 0 && (
+                  <p>
+                    {outside} of those written {outside === 1 ? "is" : "are"} outside the album you are viewing.
+                  </p>
+                )}
+              </div>
+            </Dialog.Description>
+          </div>
+          ) : (
+          <div className="px-4 py-3.5 space-y-3 overflow-y-auto min-h-0 max-h-[70vh]">
+            <Dialog.Description className="text-sm text-fg-2">
               {_summarize(albumCount, trackCount)} credit this artist in slightly
               different ways, so players like Plex and Roon can file them
               in separate places. Choose one sort name (usually{" "}
               <code className="mono text-fg">"Last, First"</code>) and Musaic
               will write it to all of them.
-            </p>
+            </Dialog.Description>
 
             {state === "propagatable" && canonical && (
               <div className="flex items-start gap-2 text-xs text-fg-2 leading-relaxed bg-ok-soft border border-ok/30 rounded px-3 py-2">
@@ -344,7 +400,12 @@ export default function ArtistSortResolveDialog({
                 onChange={(e) => setSortValue(e.target.value)}
                 placeholder="e.g. Conniff, Ray"
                 disabled={mutation.isPending}
-                onKeyDown={(e) => { if (e.key === "Enter") onApply(); }}
+                // Enter never writes: it moves to the way on.
+                onKeyDown={(e) => {
+                  if (e.key !== "Enter" || isComposingKey(e)) return;
+                  e.preventDefault();
+                  reviewButtonRef.current?.focus();
+                }}
                 className="w-full bg-bg border border-line rounded-md px-3 py-2 text-sm focus:outline-none focus:border-accent focus:ring-2 focus:ring-accent/30 disabled:opacity-60"
                 maxLength={200}
                 autoFocus
@@ -369,8 +430,19 @@ export default function ArtistSortResolveDialog({
               ))}
             </div>
           </div>
+          )}
 
-          <div className="flex items-center justify-end gap-2 px-4 py-3 border-t border-line bg-panel-2 rounded-b-md">
+          <div className="flex items-center justify-end shrink-0 flex-wrap gap-2 px-4 py-3 border-t border-line bg-panel-2 rounded-b-md">
+            {reviewing && (
+              <button
+                type="button"
+                onClick={() => setReviewing(false)}
+                disabled={mutation.isPending}
+                className="h-8 px-3 border border-line rounded text-sm hover:bg-bg-3 transition"
+              >
+                Back
+              </button>
+            )}
             {hasNext && (
               <span className="mr-auto text-[11px] text-fg-4">
                 Then opens the next finding ({currentIndex + 2} of {totalInChain}).
@@ -388,7 +460,7 @@ export default function ArtistSortResolveDialog({
                 anything (e.g. "I'm not sure about this artist, come
                 back to it later"). Only meaningful when the chain
                 has more entries to advance to. */}
-            {hasNext && (
+            {hasNext && !reviewing && (
               <button
                 onClick={onSkipNext}
                 disabled={mutation.isPending}
@@ -398,19 +470,35 @@ export default function ArtistSortResolveDialog({
                 Skip →
               </button>
             )}
-            <button
-              onClick={onApply}
-              disabled={mutation.isPending || !sortValue.trim()}
-              className="h-8 px-3 rounded bg-accent text-accent-fg text-sm font-medium hover:opacity-90 transition disabled:opacity-60 inline-flex items-center gap-1.5"
-            >
-              {mutation.isPending ? (
-                <><Loader2 className="w-3.5 h-3.5 spin" /> Applying…</>
-              ) : hasNext ? (
-                <>{applyButtonLabel} & next</>
-              ) : (
-                applyButtonLabel
-              )}
-            </button>
+            {reviewing ? (
+              <button
+                key="confirm"
+                type="button"
+                // The second click of a double click on Review change lands here.
+                onClick={(e) => { if (e.detail <= 1) onApply(); }}
+                disabled={mutation.isPending}
+                className="h-8 px-3 rounded bg-accent text-accent-fg text-sm font-medium hover:opacity-90 transition disabled:opacity-60 inline-flex items-center gap-1.5"
+              >
+                {mutation.isPending ? (
+                  <><Loader2 className="w-3.5 h-3.5 spin" /> Applying…</>
+                ) : hasNext ? (
+                  "Confirm and write & next"
+                ) : (
+                  "Confirm and write"
+                )}
+              </button>
+            ) : (
+              <button
+                key="review"
+                ref={reviewButtonRef}
+                type="button"
+                onClick={() => setReviewing(true)}
+                disabled={!sortValue.trim()}
+                className="h-8 px-3 rounded bg-accent text-accent-fg text-sm font-medium hover:opacity-90 transition disabled:opacity-60"
+              >
+                Review change
+              </button>
+            )}
           </div>
         </Dialog.Content>
       </Dialog.Portal>

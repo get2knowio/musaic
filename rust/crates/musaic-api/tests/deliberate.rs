@@ -1097,7 +1097,7 @@ fn gate_probe(method: &str, path: &str, lib: &str) -> Option<Request<Body>> {
             json_req("/api/checks/nope/findings/999999/unignore".into(), None)
         }
         ("POST", "/api/checks/{check_id}/quick-fix-all") => {
-            json_req("/api/checks/nope/quick-fix-all".into(), None)
+            json_req("/api/checks/nope/quick-fix-all?confirmed=0".into(), None)
         }
         ("POST", "/api/checks/{check_id}/run") => json_req(
             "/api/checks/nope/run".into(),

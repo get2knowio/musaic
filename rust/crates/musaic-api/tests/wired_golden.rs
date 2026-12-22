@@ -208,6 +208,19 @@ async fn wired_routes_replay_the_python_app() {
                 .collect();
             path = format!("{path}?{}", q.join("&"));
         }
+        // The Python app's bulk run had no confirmation; ours starts only
+        // for the number confirmed, which is what is open now.
+        if let Some(check) = path
+            .strip_prefix("/api/checks/")
+            .and_then(|p| p.strip_suffix("/quick-fix-all"))
+        {
+            let listing = format!("/api/checks/findings?check_id={check}");
+            let open = call(&app, "GET", &listing, None).await.json()["findings"]
+                .as_array()
+                .unwrap()
+                .len();
+            path = format!("{path}?confirmed={open}");
+        }
         let body = req.get("json").map(|j| norm.unnorm_value(j));
         let got = call(&app, method, &path, body.as_ref()).await;
 

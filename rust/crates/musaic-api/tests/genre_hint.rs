@@ -304,10 +304,21 @@ async fn the_bulk_action_never_writes_a_genre() {
     let r = rig().await;
     blank_files(&r).await;
     r.run_check().await;
+    let open = call(
+        &r.app,
+        "GET",
+        &format!("/api/checks/findings?check_id={CHECK}"),
+        None,
+    )
+    .await
+    .json()["findings"]
+        .as_array()
+        .unwrap()
+        .len();
     let got = call(
         &r.app,
         "POST",
-        &format!("/api/checks/{CHECK}/quick-fix-all"),
+        &format!("/api/checks/{CHECK}/quick-fix-all?confirmed={open}"),
         None,
     )
     .await;

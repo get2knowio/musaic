@@ -1,7 +1,7 @@
 /**
  * Review, Delegated work: grouped by state, the holder and the times of held
- * work, "Waiting for an assistant", Retry through the existing decision call, and
- * Retry reachable by keyboard. Requests of a Fix all batch fold into one row
+ * work, "Waiting for an assistant", retry through the existing decision call, and
+ * retry reachable by keyboard. Requests of a Fix all batch fold into one row
  * per batch with its counts, which opens to its items and cancels as a whole.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -103,14 +103,16 @@ describe("Delegated work", () => {
     expect(screen.getByText(/Attempt 3 of 3: gave_up: no source/)).toBeTruthy();
   });
 
-  it("Retry is a button reached by keyboard on failed and cancelled work only, and sends the existing decision", async () => {
+  it("the retry says it sends to the assistant, is reached by keyboard on failed and cancelled work only, and sends the existing decision", async () => {
     renderWork([
       item({ workId: "c", state: "failed", revision: 7 }),
       item({ workId: "d", state: "cancelled", revision: 2 }),
       item({ workId: "q", state: "queued" }),
     ]);
-    const retries = screen.getAllByRole("button", { name: /Retry/ });
+    const retries = screen.getAllByRole("button", { name: /^Send to assistant again: / });
     expect(retries).toHaveLength(2);
+    expect(retries.map((b) => b.textContent)).toEqual(["Send to assistant again", "Send to assistant again"]);
+    expect(screen.queryByRole("button", { name: /Retry/ })).toBeNull();
     retries[0].focus();
     expect(document.activeElement).toBe(retries[0]);
     fireEvent.click(retries[0]);
@@ -120,10 +122,10 @@ describe("Delegated work", () => {
     expect(JSON.parse(String(calls[0].init?.body))).toEqual({ revision: 7, action: "retry" });
   });
 
-  it("the Retry handler does not invalidate any cache itself (rule 5)", async () => {
+  it("the retry handler does not invalidate any cache itself (rule 5)", async () => {
     const qc = renderWork([item({ workId: "c", state: "failed" })]);
     const spy = vi.spyOn(qc, "invalidateQueries");
-    fireEvent.click(screen.getByRole("button", { name: /Retry/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Send to assistant again/ }));
     await waitFor(() => expect(calls).toHaveLength(1));
     expect(spy).not.toHaveBeenCalled();
   });
@@ -178,7 +180,7 @@ describe("Delegated work", () => {
       expect(calls.map((c) => c.url)).toEqual([`/api/research/batches/${B}`]);
     });
 
-    it("a failed or cancelled item of the batch keeps its Retry; one of an earlier library has none", async () => {
+    it("a failed or cancelled item of the batch keeps its retry; one of an earlier library has none", async () => {
       const failed = item({ workId: "x4", albumLabel: "Fourth - Four", state: "failed", revision: 9, batchId: B });
       const cancelled = item({ workId: "x5", albumLabel: "Fifth - Five", state: "cancelled", revision: 4, batchId: B });
       // x6 is not in the work list: an item of an earlier library epoch.
@@ -190,9 +192,9 @@ describe("Delegated work", () => {
       renderWork([failed, cancelled], [batch({ size: 3, counts: { failed: 2, cancelled: 1 } })]);
       fireEvent.click(screen.getByRole("button", { name: "Show requests (3)" }));
       const list = await screen.findByRole("list", { name: "Requests in this batch" });
-      expect(within(list).getAllByRole("button", { name: /^Retry / })).toHaveLength(2);
-      expect(within(list).queryByRole("button", { name: "Retry Sixth - Six" })).toBeNull();
-      fireEvent.click(within(list).getByRole("button", { name: "Retry Fourth - Four" }));
+      expect(within(list).getAllByRole("button", { name: /^Send to assistant again: / })).toHaveLength(2);
+      expect(within(list).queryByRole("button", { name: "Send to assistant again: Sixth - Six" })).toBeNull();
+      fireEvent.click(within(list).getByRole("button", { name: "Send to assistant again: Fourth - Four" }));
       await waitFor(() => expect(calls.map((c) => c.url)).toContain("/api/research/x4/decision"));
       const call = calls.find((c) => c.url === "/api/research/x4/decision")!;
       expect(JSON.parse(String(call.init?.body))).toEqual({ revision: 9, action: "retry" });

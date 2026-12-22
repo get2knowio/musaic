@@ -217,19 +217,27 @@ export function streamQuickFixAll(
     onError?: (detail: string) => void;
     /** The response ended (with or without a `done`); not after an abort. */
     onClosed?: () => void;
+    /** Refused, with nothing run, because the check's open findings are no
+     *  longer the number confirmed; `open` is what there is now. Reported
+     *  here instead of `onError`. */
+    onCountChanged?: (open: number) => void;
   },
   opts: {
+    /** The number of findings the user confirmed; the server starts nothing
+     *  if the check's open findings are no longer that many. */
+    confirmed: number;
     /** Send what the resolver can't settle to the assistant, as one batch. */
     research?: boolean;
-  } = {},
+  },
 ): () => void {
   // Browser EventSource only supports GET. We need a POST. fetch() with
   // streaming body parsing handles SSE manually but reliably.
   const ctrl = new AbortController();
   (async () => {
     try {
-      const query = opts.research ? "?research=1" : "";
-      const resp = await fetch(`/api/checks/${encodeURIComponent(checkId)}/quick-fix-all${query}`, {
+      const query = new URLSearchParams({ confirmed: String(opts.confirmed) });
+      if (opts.research) query.set("research", "1");
+      const resp = await fetch(`/api/checks/${encodeURIComponent(checkId)}/quick-fix-all?${query}`, {
         method: "POST",
         signal: ctrl.signal,
         headers: { "Accept": "text/event-stream" },
@@ -239,7 +247,12 @@ export function streamQuickFixAll(
         // not just the status.
         let reason: string | null = null;
         try {
-          reason = errorDetailText(((await resp.json()) as { detail?: unknown })?.detail);
+          const body = (await resp.json()) as { detail?: unknown; open?: unknown };
+          if (resp.status === 409 && typeof body?.open === "number" && callbacks.onCountChanged) {
+            callbacks.onCountChanged(body.open);
+            return;
+          }
+          reason = errorDetailText(body?.detail);
         } catch {
           reason = null;
         }

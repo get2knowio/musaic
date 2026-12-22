@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { AlertCircle, Info, XCircle } from "lucide-react";
 import { toast } from "sonner";
@@ -6,9 +6,11 @@ import { toast } from "sonner";
 import {
   useChecks,
   useFindingsForAlbum,
+  useIgnoredFindings,
   useUnignoreFinding,
 } from "@/hooks/useChecks";
 import { GENRE_HINT_POINTER, genreHintLead, suggestedGenre } from "@/lib/genreHint";
+import { findingUrl, reviewUrl } from "@/lib/reviewLinks";
 import type { Album, CheckFixKind, Finding } from "@/lib/types";
 
 import FindingFixButton from "../FindingFixButton";
@@ -22,6 +24,8 @@ interface Props {
    *  row that is not there (the proposal was discarded, or a finished job
    *  proposes no genre). */
   genreRowShown?: boolean;
+  /** The finding a link named: the section opens and its row takes focus. */
+  focusFindingId?: number | null;
 }
 
 /**
@@ -31,27 +35,31 @@ interface Props {
  * corrections are not repeated here: the panel shows them once, above
  * (CorrectionsDiff).
  */
-export default function FindingsSection({ album, genreRowShown = false }: Props) {
+export default function FindingsSection({ album, genreRowShown = false, focusFindingId = null }: Props) {
   const albumId = album.id;
+  const listed = useFindingsForAlbum(albumId);
+  // The findings list leaves ignored ones out, so a link that names one (from
+  // Review's Ignored findings) needs their own list to show it.
+  const elsewhere = focusFindingId !== null && !listed.some((f) => f.id === focusFindingId);
+  const { data: ignoredEverywhere = [] } = useIgnoredFindings(elsewhere);
+  const ignoredHere = elsewhere ? ignoredEverywhere.filter((f) => f.album_id === albumId) : [];
   // Includes ignored — we render them in a collapsed sub-bucket inside the
   // section so the user can see them but they don't dominate the count.
-  const all = useFindingsForAlbum(albumId);
+  const all = ignoredHere.some((f) => f.id === focusFindingId)
+    ? [...listed.filter((f) => !f.ignored_at), ...ignoredHere]
+    : listed;
   const open = all.filter((f) => !f.ignored_at);
   const ignored = all.filter((f) => f.ignored_at);
 
   // Hide the section entirely when there's nothing to show.
   if (open.length === 0 && ignored.length === 0) return null;
 
-  // Most-common open check on this album → drives the "Bulk fix in Review"
-  // deep-link in the section meta, so the user discovers the bulk affordance
-  // without us spending a paragraph telling them about it.
-  const topCheckId = pickTopCheck(open);
-
   return (
     <Section
       id={`findings-${albumId}`}
       title="Findings"
       defaultOpen={open.length > 0}
+      forceOpen={all.some((f) => f.id === focusFindingId)}
       meta={
         <span className="inline-flex items-center gap-2">
           {open.length > 0 ? (
@@ -64,7 +72,7 @@ export default function FindingsSection({ album, genreRowShown = false }: Props)
           )}
           {open.length > 0 && (
             <Link
-              to={`/review?album=${encodeURIComponent(albumId)}`}
+              to={reviewUrl({ album: albumId })}
               onClick={(e) => e.stopPropagation()}
               className="inline-flex items-center gap-0.5 text-fg-3 hover:text-accent hover:underline"
               title="This album's open items in Review"
@@ -72,44 +80,30 @@ export default function FindingsSection({ album, genreRowShown = false }: Props)
               In Review ↗
             </Link>
           )}
-          {topCheckId && (
-            <Link
-              to={`/review?check=${encodeURIComponent(topCheckId)}`}
-              onClick={(e) => e.stopPropagation()}
-              className="inline-flex items-center gap-0.5 text-fg-3 hover:text-accent hover:underline"
-              title="Bulk-fix similar findings across the library"
-            >
-              Bulk fix ↗
-            </Link>
-          )}
         </span>
       }
     >
-      <FindingsList findings={open} genreRowShown={genreRowShown} />
-      {ignored.length > 0 && <IgnoredCollapsed findings={ignored} />}
+      <FindingsList findings={open} genreRowShown={genreRowShown} focusFindingId={focusFindingId} />
+      {ignored.length > 0 && <IgnoredCollapsed findings={ignored} focusFindingId={focusFindingId} />}
     </Section>
   );
 }
 
-/** Most-common open check on this album. Tie-broken by Map insertion order
- *  so the deep-link target stays deterministic across renders. */
-function pickTopCheck(findings: Finding[]): string | null {
-  if (findings.length === 0) return null;
-  const counts = new Map<string, number>();
-  for (const f of findings) counts.set(f.check_id, (counts.get(f.check_id) ?? 0) + 1);
-  let topId: string | null = null;
-  let topN = 0;
-  for (const [cid, n] of counts) {
-    if (n > topN) { topId = cid; topN = n; }
-  }
-  return topId;
-}
-
-function FindingsList({ findings, genreRowShown }: { findings: Finding[]; genreRowShown: boolean }) {
+function FindingsList({
+  findings,
+  genreRowShown,
+  focusFindingId,
+}: {
+  findings: Finding[];
+  genreRowShown: boolean;
+  focusFindingId: number | null;
+}) {
   if (findings.length === 0) return null;
   return (
     <div className="divide-y divide-line">
-      {findings.map((f) => <FindingRow key={f.id} finding={f} genreRowShown={genreRowShown} />)}
+      {findings.map((f) => (
+        <FindingRow key={f.id} finding={f} genreRowShown={genreRowShown} focused={f.id === focusFindingId} />
+      ))}
     </div>
   );
 }
@@ -118,8 +112,14 @@ function FindingsList({ findings, genreRowShown }: { findings: Finding[]; genreR
  * Collapsed disclosure for ignored findings — out of the way by default,
  * one-click expand for the user who's auditing what they've dismissed.
  */
-function IgnoredCollapsed({ findings }: { findings: Finding[] }) {
-  const [expanded, setExpanded] = useState(false);
+function IgnoredCollapsed({ findings, focusFindingId }: { findings: Finding[]; focusFindingId: number | null }) {
+  const wanted = findings.some((f) => f.id === focusFindingId);
+  const [expanded, setExpanded] = useState(wanted);
+  const [wasWanted, setWasWanted] = useState(wanted);
+  if (wanted !== wasWanted) {
+    setWasWanted(wanted);
+    if (wanted) setExpanded(true);
+  }
   return (
     <div className="border-t border-line">
       <button
@@ -131,14 +131,37 @@ function IgnoredCollapsed({ findings }: { findings: Finding[] }) {
       </button>
       {expanded && (
         <div className="divide-y divide-line opacity-60">
-          {findings.map((f) => <FindingRow key={f.id} finding={f} />)}
+          {findings.map((f) => (
+            <FindingRow key={f.id} finding={f} focused={f.id === focusFindingId} />
+          ))}
         </div>
       )}
     </div>
   );
 }
 
-function FindingRow({ finding, genreRowShown = false }: { finding: Finding; genreRowShown?: boolean }) {
+function FindingRow({
+  finding,
+  genreRowShown = false,
+  focused = false,
+}: {
+  finding: Finding;
+  genreRowShown?: boolean;
+  /** A link named this finding. */
+  focused?: boolean;
+}) {
+  // Once per naming: a refresh of the lists keeps the row, so focus stays
+  // wherever the user has since put it.
+  const rowRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!focused) return;
+    const frame = requestAnimationFrame(() => {
+      rowRef.current?.scrollIntoView?.({ block: "nearest" });
+      rowRef.current?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focused]);
+
   // Look up fix_kind from the registered check so we know whether to render
   // the Fix button. Cheap — checks list is small and cached.
   const { data: checks = [] } = useChecks();
@@ -161,10 +184,17 @@ function FindingRow({ finding, genreRowShown = false }: { finding: Finding; genr
   const sevClass = finding.severity === "error" ? "text-err" : finding.severity === "info" ? "text-fg-3" : "text-warn";
 
   return (
-    <div className="px-4 py-2 flex items-start gap-3 text-sm">
+    <div
+      ref={rowRef}
+      tabIndex={-1}
+      data-finding-id={finding.id}
+      className={`px-4 py-2 flex items-start gap-3 text-sm focus:outline focus:outline-2 focus:-outline-offset-2 focus:outline-accent ${
+        focused ? "bg-accent-soft" : ""
+      }`}
+    >
       <SevIcon className={`w-4 h-4 shrink-0 mt-0.5 ${sevClass}`} />
       <div className="flex-1 min-w-0">
-        <div>{finding.summary}</div>
+        <div className="break-words">{finding.summary}</div>
         {genre && (
           <div className="text-[11px] text-fg-3 mt-0.5">
             {genreHintLead(genre)} {GENRE_HINT_POINTER}
@@ -172,7 +202,7 @@ function FindingRow({ finding, genreRowShown = false }: { finding: Finding; genr
         )}
         <div className="mono text-[11px] text-fg-4 mt-0.5 truncate">
           <Link
-            to={`/review?check=${encodeURIComponent(finding.check_id)}`}
+            to={reviewUrl({ check: finding.check_id, album: finding.album_id })}
             className="hover:underline text-fg-3"
           >
             {checkLabel}
@@ -186,9 +216,18 @@ function FindingRow({ finding, genreRowShown = false }: { finding: Finding; genr
             </>
           )}
         </div>
+        {!finding.ignored_at && (
+          <Link
+            to={findingUrl(finding)}
+            aria-label={`Open in Review: ${finding.summary}`}
+            className="text-[11px] text-accent hover:underline"
+          >
+            Open in Review
+          </Link>
+        )}
       </div>
       <div className="flex items-center gap-1 shrink-0">
-        <FindingFixButton finding={finding} fixKind={fixKind} />
+        <FindingFixButton finding={finding} fixKind={fixKind} viewAlbumId={finding.album_id} />
         {finding.ignored_at ? (
           <button
             onClick={onUnignore}

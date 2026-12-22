@@ -7,7 +7,7 @@
  * lights one entry at a time; the theme choice is stored.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 
@@ -120,6 +120,16 @@ describe("library filter bar", () => {
     expect(box.parentElement?.querySelector("kbd")).toHaveTextContent("/");
     expect(screen.getByRole("button", { name: /^Sort:/ })).toBeInTheDocument();
     expect(screen.getByTitle("Tile view")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("typing and Enter in the search field only change ?q=, and write nothing", async () => {
+    filterBarAt("/library");
+    const box = screen.getByRole("searchbox");
+    fireEvent.change(box, { target: { value: "ray" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/library?q=ray"));
+    const writes = vi.mocked(fetch).mock.calls.filter(([, init]) => (init?.method ?? "GET") !== "GET");
+    expect(writes).toEqual([]);
   });
 
   it("Tiles/List runs the View command: the URL keeps the choice", () => {

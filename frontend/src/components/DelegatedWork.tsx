@@ -26,7 +26,8 @@ const GROUPS: { state: DelegatedWorkState; title: string }[] = [
 /**
  * The research Musaic has asked an assistant to do, by state: who holds it,
  * when they last showed life and when the claim lapses, "Waiting for an
- * agent" when nobody is listening, and Retry for failed or cancelled work.
+ * agent" when nobody is listening, and a retry, labelled as sending to the
+ * assistant, for failed or cancelled work.
  * Requests a Fix all run made are folded into one entry per batch, which
  * opens to its items and cancels as a whole.
  * Shows nothing when there is none (or when the list cannot be read).
@@ -105,8 +106,8 @@ function Row({ item, busy, onRetry }: { item: DelegatedWorkItem; busy: boolean; 
         <span className="text-xs text-fg-3">{KIND_LABEL[item.kind] ?? item.kind}</span>
         <div className="flex-1" />
         {(item.state === "failed" || item.state === "cancelled") && (
-          <button type="button" onClick={onRetry} disabled={busy} className={BUTTON} aria-label={`Retry ${item.albumLabel ?? item.albumId}`}>
-            Retry
+          <button type="button" onClick={onRetry} disabled={busy} className={BUTTON} aria-label={`Send to assistant again: ${item.albumLabel ?? item.albumId}`}>
+            Send to assistant again
           </button>
         )}
       </div>

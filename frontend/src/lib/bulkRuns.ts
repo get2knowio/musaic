@@ -117,9 +117,13 @@ export interface StartBulkRun {
   fixKind: BulkRun["fixKind"];
   /** Send what the resolver can't settle to the assistant. */
   research?: boolean;
+  /** The number of findings confirmed: the run starts only for that many. */
   total: number;
   /** The album of a finding, as the page knew it when the run started. */
   albumOf: (findingId: number) => { id: string | null; label: string };
+  /** The server refused because there are `open` findings now; nothing ran
+   *  and the run is forgotten. */
+  onCountChanged?: (open: number) => void;
 }
 
 /** Start a run; returns its id. */
@@ -175,7 +179,14 @@ export function startBulkRun(opts: StartBulkRun): string {
     },
     // The response ended without `done`: the connection, not the run.
     onClosed: () => end(id, "interrupted", { error: "The connection to the run closed before it finished." }),
-  }, { research: !!opts.research });
+    // Nothing ran, so Activity has nothing to list.
+    onCountChanged: (open) => {
+      cancels.delete(id);
+      runs = runs.filter((r) => r.id !== id);
+      emit();
+      opts.onCountChanged?.(open);
+    },
+  }, { research: !!opts.research, confirmed: opts.total });
   cancels.set(id, cancel);
   return id;
 }

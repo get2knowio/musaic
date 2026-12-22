@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
-import { ResearchGroup, RequestResearch } from "./ResearchGroup";
+import { ResearchGroup } from "./ResearchGroup";
 import type { Job } from "@/lib/types";
 import type { ResearchItem } from "@/lib/api";
 
@@ -49,18 +49,49 @@ const metadata: ResearchItem = {
   },
 };
 
-it("requests metadata and cover research without a provider", () => {
-  const request = vi.fn().mockResolvedValue(undefined);
-  render(<RequestResearch onRequest={request} pending={false} />);
-  fireEvent.click(screen.getByText("Request assistant research"));
-  fireEvent.change(screen.getByRole("combobox"), {
-    target: { value: "metadata+cover" },
-  });
-  fireEvent.change(screen.getByRole("textbox"), {
-    target: { value: "Read the sleeve" },
-  });
-  fireEvent.click(screen.getByRole("button", { name: "Request research" }));
-  expect(request).toHaveBeenCalledWith("metadata+cover", "Read the sleeve");
+it.each(["failed", "cancelled"] as const)(
+  "retrying a %s request says that it sends to the assistant, and takes its own activation",
+  async (state) => {
+    const decision = vi.fn();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.endsWith("/decision")) {
+          decision(JSON.parse(String(init?.body)));
+          return Response.json({ ok: true });
+        }
+        return Response.json([{ ...metadata, state }]);
+      }),
+    );
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter>
+          <ResearchGroup job={job} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const retry = await screen.findByRole("button", { name: "Send to assistant again" });
+    expect(decision).not.toHaveBeenCalled();
+    fireEvent.click(retry);
+    await waitFor(() => expect(decision).toHaveBeenCalledWith(expect.objectContaining({ action: "retry" })));
+  },
+);
+
+it.each([
+  ["review_interrupted_check_backup_and_refresh", "failed", /Musaic stopped during this edit/],
+  ["legacy_result_unconverted", "awaiting_review", /Historical result/],
+])("says %s once, in words", async (code, state, words) => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json([{ ...metadata, state, note: code }])));
+  const status = state === "failed" ? "failed" : "completed";
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter>
+        <ResearchGroup job={{ ...job, status, error: code }} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByText(words)).toBeTruthy();
+  expect(screen.queryByText(code)).toBeNull();
 });
 
 it("shows both children and sends the exact preview digest and revision only after approval", async () => {

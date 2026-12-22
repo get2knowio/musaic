@@ -4,6 +4,7 @@ import { Link, useLocation } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
+import { isComposingKey } from "@/lib/ime";
 import { RETURN_FOCUS_KEY, type SettingsLinkState } from "@/lib/settingsSections";
 
 import {
@@ -262,7 +263,7 @@ function TagChip({
  * Vocabulary picker: a "+" button that opens a popover of approved
  * tags. Items already applied are dimmed and unclickable. Search
  * input filters the list. Keyboard: Esc closes; Enter applies the
- * top match.
+ * top match of what was typed.
  *
  * Compact = small chevron-style trigger used inside per-track rows.
  */
@@ -341,7 +342,9 @@ function TagPicker({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter") {
+              // Only for a typed choice: Enter alone, or the one that
+              // ends an input method's composition, adds nothing.
+              if (e.key === "Enter" && query.trim() && !isComposingKey(e)) {
                 const first = filtered.find((e) => !alreadyApplied.has(e.tag.toLowerCase()));
                 if (first) pick(first.tag);
               }

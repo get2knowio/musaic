@@ -1,9 +1,10 @@
 import { useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { Link, useNavigate } from "react-router-dom";
-import { ArrowUpRight, CheckCircle2, Clock, Loader2, Trash2, XCircle } from "lucide-react";
+import { Link } from "react-router-dom";
+import { CheckCircle2, Clock, Loader2, Trash2, XCircle } from "lucide-react";
 import { toast } from "sonner";
 
+import { useReturnFocus } from "@/components/DetailSheet/useReturnFocus";
 import { useBulkDeleteJobs, useCancelResearchGroup, useDeleteJob } from "@/hooks/useJobs";
 import { ResearchGroup } from "./ResearchGroup";
 import { fmtRelative } from "@/lib/relativeTime";
@@ -32,14 +33,7 @@ export function JobRow({
   /** The row a deep link points at. */
   highlight?: boolean;
 }) {
-  const navigate = useNavigate();
   const [transcriptOpen, setTranscriptOpen] = useState(false);
-
-  const onOpen = () => {
-    if (job.status === "completed") {
-      navigate(`/library/${encodeURIComponent(job.album_id)}`);
-    }
-  };
 
   // A waiting or running request is cancelled; a finished record is
   // removed from the history. Both go through the confirmation dialog.
@@ -48,64 +42,41 @@ export function JobRow({
   const failureExcerpt =
     job.status === "failed" ? job.result?.failure_excerpt ?? null : null;
 
-  if (job.result?.delegated) return <ResearchGroup job={job} />;
+  if (job.result?.delegated) return <ResearchGroup job={job} highlight={highlight} />;
 
   return (
     <div
       data-job-id={job.id}
+      tabIndex={-1}
       className={
-        "border-b border-line last:border-0 " +
-        (job.status === "completed" ? "cursor-pointer hover:bg-bg-3 " : "") +
+        "border-b border-line last:border-0 focus:outline focus:outline-2 focus:-outline-offset-2 focus:outline-accent " +
         (highlight ? "bg-accent-soft" : "")
       }
-      onClick={onOpen}
     >
-      <div
-        className="grid gap-3 px-3 py-2 items-center text-sm"
-        style={{ gridTemplateColumns: "100px minmax(0, 1.2fr) 110px 110px 72px" }}
-      >
-        <StatusPill status={job.status} actedOnAction={job.acted_on_action} />
-        <div className="min-w-0">
-          {/* Title row: album name + a small icon-link that jumps to
-              the album detail sheet on the Library page. Works for
-              ALL job statuses (the row's onClick already opens the
-              album for completed jobs only; this link is the path
-              for running / queued / failed rows too). stopPropagation
-              so clicking the icon doesn't ALSO fire the row onClick. */}
-          <div className="flex items-center gap-1.5 min-w-0">
-            <span
-              className="font-medium truncate"
-              title={job.album_title || job.album_path}
-            >
-              {job.album_title || job.album_id}
-            </span>
+      {/* Wraps by the width it has: what does not fit beside the album and
+          its error moves below them. */}
+      <div className="flex flex-wrap items-start gap-x-3 gap-y-1 px-3 py-2 text-sm">
+        <span className="w-[100px] shrink-0">
+          <StatusPill status={job.status} actedOnAction={job.acted_on_action} />
+        </span>
+        <div className="min-w-0 flex-1 basis-[240px]">
+          <div className="break-words">
             <Link
               to={`/library/${encodeURIComponent(job.album_id)}`}
-              onClick={(e) => e.stopPropagation()}
-              className="shrink-0 inline-flex items-center justify-center w-5 h-5 rounded text-fg-4 hover:text-accent hover:bg-bg-3 transition"
-              title="View album detail"
-              aria-label="View album detail"
+              className="font-medium rounded hover:text-accent hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+              title={job.album_path}
             >
-              <ArrowUpRight className="w-3.5 h-3.5" />
+              {job.album_title || job.album_id}
             </Link>
           </div>
           {job.error && job.status === "failed" && (
-            <div className="text-xs text-err truncate mt-0.5" title={job.error}>
-              {job.error}
-            </div>
+            <div className="text-xs text-err break-words mt-0.5">{job.error}</div>
           )}
-          {job.hint && (
-            <div className="text-xs text-fg-4 italic truncate mt-0.5" title={job.hint}>
-              "{job.hint}"
-            </div>
-          )}
+          {job.hint && <div className="text-xs text-fg-4 italic break-words mt-0.5">{job.hint}</div>}
           {failureExcerpt && (
             <button
               type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setTranscriptOpen((v) => !v);
-              }}
+              onClick={() => setTranscriptOpen((v) => !v)}
               className="mt-1 mono text-[11px] text-fg-3 hover:text-accent transition inline-flex items-center gap-1"
               aria-expanded={transcriptOpen}
               // Now includes the full structured transcript: text
@@ -120,17 +91,15 @@ export function JobRow({
             </button>
           )}
         </div>
-        <span className="mono text-xs text-fg-3">{jobTypeLabel(job.job_type)}</span>
-        <span className="mono text-xs text-fg-4 tabular-nums" title={job.created_at}>
-          {fmtRelative(job.completed_at || job.started_at || job.created_at)}
-        </span>
-        <div className="flex items-center justify-end gap-0.5">
+        <div className="ml-auto flex items-center gap-3">
+          <span className="mono text-xs text-fg-3">{jobTypeLabel(job.job_type)}</span>
+          <span className="mono text-xs text-fg-4 tabular-nums" title={job.created_at}>
+            {fmtRelative(job.completed_at || job.started_at || job.created_at)}
+          </span>
           <button
-            onClick={(e) => {
-              e.stopPropagation();
-              onRequestDelete(job);
-            }}
-            className="w-7 h-7 grid place-items-center rounded text-fg-4 hover:bg-bg-3 hover:text-err transition"
+            type="button"
+            onClick={() => onRequestDelete(job)}
+            className="w-7 h-7 grid place-items-center rounded text-fg-4 hover:bg-bg-3 hover:text-err transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
             title={unresolved ? "Cancel this research request" : "Remove from the history"}
             aria-label={unresolved ? "Cancel research request" : "Remove from history"}
           >
@@ -139,10 +108,7 @@ export function JobRow({
         </div>
       </div>
       {failureExcerpt && transcriptOpen && (
-        <div
-          className="px-3 pb-3 text-xs"
-          onClick={(e) => e.stopPropagation()}
-        >
+        <div className="px-3 pb-3 text-xs">
           <pre className="mono whitespace-pre-wrap break-words bg-bg-2 border border-line rounded-md p-3 max-h-80 overflow-y-auto text-fg-2 leading-relaxed">
             {failureExcerpt}
           </pre>
@@ -171,6 +137,7 @@ export function DeleteConfirmDialog({
   const bulkDelete = useBulkDeleteJobs();
   const cancelGroup = useCancelResearchGroup();
   const open = pending !== null;
+  const returnFocus = useReturnFocus(open);
   const isPending = deleteJob.isPending || bulkDelete.isPending || cancelGroup.isPending;
   const cancelling = pending?.kind === "single" && isUnresolved(pending.job);
 
@@ -220,7 +187,9 @@ export function DeleteConfirmDialog({
   } else if (pending?.kind === "bulk") {
     const records = `record${pending.count === 1 ? "" : "s"}`;
     title = `Remove ${pending.count} ${pending.label} ${records}?`;
-    body = `This will permanently remove ${pending.count} ${pending.label} ${records} from the history. Albums are not changed. This can't be undone.`;
+    // The count is the server's: batched requests and history-only records
+    // are removed too.
+    body = `This will permanently remove ${pending.count} ${pending.label} ${records} from the history; that can include records not listed here. Albums are not changed. This can't be undone.`;
     confirmLabel = `Remove ${pending.count}`;
   }
 
@@ -230,7 +199,7 @@ export function DeleteConfirmDialog({
         <Dialog.Overlay className="fixed inset-0 z-40 bg-black/50 backdrop-blur-[1px]" />
         <Dialog.Content
           className="fixed left-1/2 top-1/2 z-50 -translate-x-1/2 -translate-y-1/2 w-[420px] max-w-[92vw] bg-panel border border-line rounded-md shadow-sheet outline-none"
-          aria-describedby={undefined}
+          onCloseAutoFocus={returnFocus}
         >
           <div className="px-4 pt-4 pb-3">
             <Dialog.Title className="text-md font-semibold mb-1.5">{title}</Dialog.Title>

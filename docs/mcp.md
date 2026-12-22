@@ -170,7 +170,7 @@ the host, since Musaic cannot verify it. In-memory facts reset when Musaic resta
 
 Review shows **Delegated work** by state, with the holder, when it was last heard from and
 when its claim lapses, **"Waiting for an assistant"** for queued work while no pairing has an
-active subscription, and Retry for failed or cancelled work.
+active subscription, and **Send to assistant again** for failed or cancelled work.
 
 Whether an agent wakes up by itself depends on the host. If yours has no events or schedule
 support, use **Process pending Musaic work** in Settings, Assistants: copy the instruction and

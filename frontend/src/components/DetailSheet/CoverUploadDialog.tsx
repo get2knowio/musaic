@@ -14,7 +14,7 @@
  * server-side, so the on-disk result is identical: every FLAC re-embedded
  * + cover.jpg sidecar + thumb invalidated + post-scan checks rerun.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useReturnFocus } from "./useReturnFocus";
 import { Image as ImageIcon, Link as LinkIcon, Loader2, Upload, X } from "lucide-react";
@@ -41,6 +41,8 @@ export default function CoverUploadDialog({ album, open, onClose }: Props) {
   const [dragOver, setDragOver] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const effectId = useId();
+  const hasCover = !!(album.has_embedded_cover || album.cover_file);
 
   // Reset state on open. Revoking object URLs on close is handled by
   // the cleanup effect below.
@@ -183,7 +185,7 @@ export default function CoverUploadDialog({ album, open, onClose }: Props) {
             <div className="flex items-center gap-2">
               <ImageIcon className="w-3.5 h-3.5 text-accent" />
               <Dialog.Title className="font-semibold text-md">
-                {album.has_embedded_cover || album.cover_file ? "Replace cover" : "Add cover"}
+                {hasCover ? "Replace cover" : "Add cover"}
               </Dialog.Title>
             </div>
             <button
@@ -288,7 +290,11 @@ export default function CoverUploadDialog({ album, open, onClose }: Props) {
             </label>
           </div>
 
-          <div className="flex items-center justify-end gap-2 px-4 h-12 border-t border-line bg-panel-2 rounded-b-lg">
+          <div className="flex items-center justify-end gap-2 px-4 min-h-12 py-2 border-t border-line bg-panel-2 rounded-b-lg">
+            <p id={effectId} className="mr-auto text-xs text-fg-3 leading-snug">
+              The image is embedded in the album's files and written as its cover file
+              {hasCover ? ", replacing the current cover" : ""}.
+            </p>
             <button
               onClick={onClose}
               disabled={submitting}
@@ -298,8 +304,9 @@ export default function CoverUploadDialog({ album, open, onClose }: Props) {
             </button>
             <button
               onClick={onApply}
+              aria-describedby={effectId}
               disabled={source.kind === "empty" || submitting}
-              className="h-8 px-3 rounded bg-accent text-accent-fg font-medium text-sm hover:opacity-90 transition disabled:opacity-50 inline-flex items-center gap-1.5"
+              className="h-8 px-3 rounded bg-accent text-accent-fg font-medium text-sm hover:opacity-90 transition disabled:opacity-50 inline-flex items-center gap-1.5 shrink-0"
             >
               {submitting ? (
                 <><Loader2 className="w-3.5 h-3.5 spin" /> Applying…</>

@@ -120,7 +120,7 @@ export function ResearchBatchEntry({
 function BatchItems({ id, batchId }: { id: string; batchId: string }) {
   const detail = useResearchBatch(batchId, true);
   const [all, setAll] = useState(false);
-  // A failed or cancelled item keeps its Retry (spec 005 FR-040); batched
+  // A failed or cancelled item keeps its retry (spec 005 FR-040); batched
   // items are not listed one by one anywhere else, so it is offered here.
   // Only for an item of the current library (the work list holds those):
   // the retry decision refuses work of an earlier library epoch.
@@ -166,9 +166,9 @@ function BatchItems({ id, batchId }: { id: string; batchId: string }) {
                   className={BUTTON}
                   disabled={retry.isPending}
                   onClick={() => onRetry(retryable)}
-                  aria-label={`Retry ${i.albumLabel ?? i.albumId}`}
+                  aria-label={`Send to assistant again: ${i.albumLabel ?? i.albumId}`}
                 >
-                  Retry
+                  Send to assistant again
                 </button>
               )}
             </li>
