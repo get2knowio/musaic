@@ -777,6 +777,7 @@ fn a_thousand_unsettled_albums_make_one_batch_of_a_thousand() {
     common::clone_finding_albums(&app, &lib, "no-cover-art", N - 1);
     let work = bulk::work_events(&app);
     let feed = app.ops().system().library_events();
+    let started = Instant::now();
     // Offline every MusicBrainz request fails, and a resolution reached
     // that way is never memoized (the next call asks again), so the memo hit
     // of the request's second resolve is not observable here; the run's
@@ -796,8 +797,14 @@ fn a_thousand_unsettled_albums_make_one_batch_of_a_thousand() {
     assert_eq!(summary.summary.size, N as i64);
     assert_eq!(summary.items.len(), N);
     // Deferred publishing: a handful of relay events, not one per request.
+    // The run publishes once per full page and once at its end. The app's
+    // 30-second upkeep publishes what is pending too, so each time it ran
+    // meanwhile it split one page in two: one more event per 30 seconds of
+    // the run, which on a slow machine is more than one.
     let events = work.lock().unwrap().clone();
-    assert!(events.len() <= 9, "{} work events", events.len());
+    let upkeep_runs = started.elapsed().as_secs() as usize / 30 + 1;
+    let most = N.div_ceil(128) + upkeep_runs;
+    assert!(events.len() <= most, "{} work events", events.len());
     assert!(events.iter().all(|ids| ids.len() <= 128));
     assert_eq!(events.iter().map(Vec::len).sum::<usize>(), N);
     assert_eq!(count(&names(&feed), "BulkBatchCompleted"), 1);
