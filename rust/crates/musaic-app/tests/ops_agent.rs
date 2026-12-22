@@ -2004,10 +2004,13 @@ fn checks_start_findings_equal_a_direct_run_and_the_same_key_gives_the_same_hand
         act.iter()
             .any(|a| a.tool == "musaic_checks_start" && a.outcome == "started")
     );
-    assert!(
+    // The worker records the outcome just after it ends the operation, on its
+    // own thread: its write can still be waiting behind the calls above.
+    eventually("the ok outcome in the activity", || {
+        let act = ops.agent().activity(&p.pairing_id).unwrap();
         act.iter()
             .any(|a| a.tool == "musaic_checks_start" && a.outcome == "ok")
-    );
+    });
     // Another pairing cannot see the operation; a finished one cannot be cancelled.
     let other = w.pair("other", READ).pairing.id;
     let po = w.login(&other);
