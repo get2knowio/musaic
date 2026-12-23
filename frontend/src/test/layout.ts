@@ -160,5 +160,7 @@ export function installLayout(initial: Partial<LayoutOptions> = {}) {
     for (const spy of spies) spy.mockRestore();
     vi.unstubAllGlobals();
   };
-  return { layout, frame, resize, scrollTo, restore };
+  /** Every element some observer still watches. */
+  const observed = () => [...observers].flatMap((o) => [...o.els]);
+  return { layout, frame, resize, scrollTo, observed, restore };
 }

@@ -60,6 +60,8 @@ Security.
 
 ### Fixed
 
+- The Library search no longer loses letters typed faster than a large collection could be
+  filtered: the field keeps what you typed and the list follows.
 - A full rescan of a library folder that went away could mark every album Missing; such a
   scan now ends without saving.
 - A bulk fix started from a narrowed Review view acted on the whole library.

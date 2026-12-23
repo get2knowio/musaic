@@ -519,9 +519,14 @@ fn boots_serves_focuses_and_tears_down() {
     // Port released.
     TcpListener::bind(addr).expect("port must be free after exit");
     assert!(TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_err());
-    // No child process left behind.
+    // No child process left behind. The webview's helper ends a moment
+    // after the app, so each gets a short, bounded time to go.
     for k in &kids {
-        assert!(!alive(*k), "child {k} survived");
+        let gone = Instant::now() + Duration::from_secs(5);
+        while alive(*k) {
+            assert!(Instant::now() < gone, "child {k} survived");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
     assert!(!alive(pid));
     // No lock on library.db and the instance info file is gone.

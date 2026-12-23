@@ -15,6 +15,8 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
+import { isValid, pairPlan, recordedLaunches } from "./launches.mjs";
+
 const { chromium } = createRequire(import.meta.url)("playwright");
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const { values: args } = parseArgs({
@@ -220,27 +222,9 @@ const dists = {};
 for (const v of Object.keys(builds)) for (const view of views) dists[`${v} ${view}`] = probedDist(v, view);
 const record = await makeTemplate(builds.baseline, dists[`baseline ${views[0]}`]);
 const samplesFile = path.join(run, "samples.jsonl");
-/** Launches recorded by an earlier session: key → attempt → measure → sample. */
-const recorded = new Map();
-if (fs.existsSync(samplesFile)) {
-  for (const line of fs.readFileSync(samplesFile, "utf8").split("\n").filter(Boolean)) {
-    const s = JSON.parse(line);
-    const key = `${s.version} ${s.view} ${s.covers} ${s.rep}`;
-    if (!recorded.has(key)) recorded.set(key, new Map());
-    const attempts = recorded.get(key);
-    if (!attempts.has(s.attempt)) attempts.set(s.attempt, new Map());
-    attempts.get(s.attempt).set(s.measure, s);
-  }
-}
+/** Launches recorded by an earlier session. */
+const recorded = recordedLaunches(fs.existsSync(samplesFile) ? fs.readFileSync(samplesFile, "utf8").split("\n") : []);
 const reached = JSON.stringify([record.expected.last, record.expected.first]);
-/** As `launch_problems` in summarize.py. */
-const isValid = (launch) =>
-  !launch.has("failure") &&
-  launch.get("first_albums_ms")?.value != null &&
-  JSON.stringify(launch.get("scroll_reached")?.values) === reached;
-const isDone = (key) => [...(recorded.get(key)?.values() ?? [])].some(isValid);
-/** A number used twice would merge the samples of two launches. */
-const nextAttempt = (key) => Math.max(0, ...(recorded.get(key)?.keys() ?? [])) + 1;
 const envFile = path.join(run, "environment.json");
 if (!fs.existsSync(envFile)) {
   const probe = await chromium.launch();
@@ -280,7 +264,8 @@ let pairMs = 0;
 for (let rep = 1; rep <= Number(args.launches); rep++) {
   for (const view of views) {
     for (const version of rep % 2 ? ["baseline", "candidate"] : ["candidate", "baseline"]) {
-      if (isDone(`${version} ${view} prepared ${rep}`)) continue;
+      const plan = pairPlan(recorded, version, view, rep, reached);
+      if (!plan.length) continue;
       if (args["time-budget"] && Date.now() - began + pairMs > Number(args["time-budget"]) * 1000) {
         console.log("time budget reached; run the same command again to go on");
         process.exit(3);
@@ -289,16 +274,20 @@ for (let rep = 1; rep <= Number(args.launches); rep++) {
       const port = await freePort();
       const profile = path.join(work, "profile");
       fs.rmSync(profile, { recursive: true, force: true });
-      for (const covers of ["unprepared", "prepared"]) {
+      for (const { covers, record: counts, attempt } of plan) {
         const config = path.join(work, "config");
         fs.rmSync(config, { recursive: true, force: true });
         fs.cpSync(path.join(work, "template"), config, { recursive: true });
         if (covers === "unprepared") fs.rmSync(path.join(config, "thumbs"), { recursive: true, force: true });
         const { samples } = await launch(builds[version], view, covers, config, dists[`${version} ${view}`], port, profile);
-        const attempt = nextAttempt(`${version} ${view} ${covers} ${rep}`);
+        if (!counts) {
+          // Already recorded; run again only to leave the profile as the prepared launch expects.
+          console.log(`${version} ${view} ${covers} rep ${rep} repeated, not recorded`);
+          continue;
+        }
         const tag = { version, surface: "browser", view, covers, rep, attempt, port };
         fs.appendFileSync(samplesFile, samples.map((s) => JSON.stringify({ ...tag, ...s }) + "\n").join(""));
-        const valid = isValid(new Map(samples.map((s) => [s.measure, s])));
+        const valid = isValid(new Map(samples.map((s) => [s.measure, s])), reached);
         console.log(`${version} ${view} ${covers} rep ${rep} ${valid ? "done" : "INVALID"}`);
       }
       fs.rmSync(profile, { recursive: true, force: true });

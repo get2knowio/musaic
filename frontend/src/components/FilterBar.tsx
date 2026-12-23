@@ -1,6 +1,6 @@
 import { Check, ChevronDown, Grid, List, Search, X } from "lucide-react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { useSearchParams } from "react-router-dom";
 
 import { useCommands } from "@/hooks/useCommands";
@@ -10,6 +10,7 @@ import {
   setTileColumns,
   useTileColumns,
 } from "@/hooks/useTileColumns";
+import { useTypedText } from "@/hooks/useTypedText";
 import { SORT_OPTIONS, shortLabel } from "@/lib/albumSort";
 import { SORT_COMMANDS, currentSort, currentView } from "@/lib/commands";
 import { takeSearchFocus, useSearchFocusRequest } from "@/lib/uiRequests";
@@ -199,12 +200,18 @@ function SearchField() {
     ref.current?.select();
   }, [focusRequest]);
 
-  const onChange = (value: string) => {
-    const next = new URLSearchParams(params);
-    if (value) next.set("q", value);
-    else next.delete("q");
-    setParams(next, { replace: true });
-  };
+  const write = useCallback(
+    (value: string) => {
+      const next = new URLSearchParams(params);
+      if (value) next.set("q", value);
+      else next.delete("q");
+      setParams(next, { replace: true });
+    },
+    [params, setParams],
+  );
+  // The field holds what was typed; the address follows. Drawn from the
+  // address alone, a large Library lost keys typed faster than it updated.
+  const [text, onChange] = useTypedText(query, write);
 
   return (
     <div className="flex items-center gap-2 bg-panel border border-line rounded px-2 h-7 w-64 min-w-28 shrink focus-within:border-accent focus-within:shadow-[0_0_0_2px_var(--accent-soft)] transition">
@@ -212,7 +219,7 @@ function SearchField() {
       <input
         ref={ref}
         type="search"
-        value={query}
+        value={text}
         onChange={(e) => onChange(e.target.value)}
         placeholder="Filter albums and artists…"
         aria-label="Filter albums and artists"
