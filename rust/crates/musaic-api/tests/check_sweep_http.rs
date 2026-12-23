@@ -154,7 +154,7 @@ async fn every_check_runs_on_its_own_and_the_library_is_never_written() {
     )
     .await;
     assert_eq!(r.status, 200, "{}", r.text());
-    let r = call(&app, "GET", "/api/scan/stream", None).await;
+    let r = common::scan(&app).await;
     assert_eq!(r.status, 200);
     quiet(&st).await;
 
@@ -327,7 +327,7 @@ async fn configure_and_scan(app: &axum::Router, sb: &Sandbox, st: &AppState) {
     )
     .await;
     assert_eq!(r.status, 200, "{}", r.text());
-    let r = call(app, "GET", "/api/scan/stream", None).await;
+    let r = common::scan(app).await;
     assert_eq!(r.status, 200);
     quiet(st).await;
 }

@@ -565,13 +565,13 @@ fn a_saved_scan_makes_waiting_legacy_work_claimable_when_the_album_returns() {
             .to_json()
     };
     assert_eq!(listed()["items"], json!([]));
-    assert!(w.app.ops().scan().subscribe(true).unwrap().count() > 2);
+    assert!(common::scan(&w.app, true).count() > 2);
     assert_eq!(listed()["items"], json!([]));
     common::wait_for_fingerprints(&w.app);
 
     let events = w.app.relay().connect();
     std::fs::rename(&away, &album).unwrap();
-    assert!(w.app.ops().scan().subscribe(true).unwrap().count() > 2);
+    assert!(common::scan(&w.app, true).count() > 2);
     assert_eq!(listed()["items"][0]["workId"], WORK);
     let changes = std::iter::from_fn(|| events.try_recv());
     assert!(

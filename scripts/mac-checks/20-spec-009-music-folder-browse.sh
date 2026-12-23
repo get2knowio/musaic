@@ -17,7 +17,7 @@ if [ -f "$ROOT/specs/009-music-folder-browse/quickstart.md" ]; then
 "   While the status still shows a scan (use Rescan if it ended), go to Review
    and back and open and close three albums. In the config folder's
    server.log there is one POST /api/scan/start per scan you asked for and no
-   GET /api/scan/stream."
+   other."
 
   manual spec-009-unreadable "A folder that cannot be opened" \
 "   In Terminal: mkdir a scratch folder and chmod 000 it. Use \"Enter a path

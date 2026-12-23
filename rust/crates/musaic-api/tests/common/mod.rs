@@ -199,6 +199,13 @@ pub async fn call(app: &Router, method: &str, path: &str, json: Option<&Value>) 
     .await
 }
 
+/// Start a scan and follow it to its end: the scan's events, from the first.
+pub async fn scan(app: &Router) -> Got {
+    let started = call(app, "POST", "/api/scan/start", None).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    call(app, "GET", "/api/scan/follow", None).await
+}
+
 pub fn get(path: &str) -> Request<Body> {
     Request::builder()
         .uri(path)

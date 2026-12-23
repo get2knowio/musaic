@@ -18,7 +18,7 @@ Applies to opening, switching between and closing albums in the Library, by mous
 | `GET /api/albums/{id}/resolution` | searches MusicBrainz, can fingerprint and query AcoustID, stores the anchor |
 | `GET /api/albums/{id}/cover-preview` | fetches the image from the Cover Art Archive; only after the collector asked for the MusicBrainz cover, or for a lookup of an album with no cover |
 | `POST /api/albums/{id}/analyze/stream` | writes tags |
-| `POST /api/scan/start`, `POST /api/scan/rescan`, `GET /api/scan/stream` | starts a scan |
+| `POST /api/scan/start`, `POST /api/scan/rescan` | starts a scan |
 | `POST /api/ai/jobs`, any `/fix`, `/quick-fix-all` | creates research or writes |
 | any `POST`, `PUT`, `PATCH`, `DELETE` | a mutation |
 

@@ -18,7 +18,7 @@ use common::{Sandbox, call};
 use serde_json::{Value, json};
 
 async fn scan_until_done(app: &axum::Router) {
-    let r = call(app, "GET", "/api/scan/stream", None).await;
+    let r = common::scan(app).await;
     assert_eq!(r.status, 200);
     for _ in 0..2000 {
         let s = call(app, "GET", "/api/scan/status", None).await.json();
@@ -284,7 +284,7 @@ async fn failing_scan_drains_thumbnails_before_the_event_and_releases_the_gate()
     )
     .await;
     assert_eq!(r.status, 200, "{}", r.text());
-    let r = call(&app, "GET", "/api/scan/stream", None).await;
+    let r = common::scan(&app).await;
     assert!(r.text().contains("event: error"), "{}", r.text());
     let mut status = Value::Null;
     for _ in 0..2000 {

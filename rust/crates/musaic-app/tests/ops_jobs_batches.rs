@@ -30,7 +30,7 @@ fn eventually(what: &str, mut f: impl FnMut() -> bool) {
 fn checked() -> (App, common::Scratch) {
     let (app, s) = common::app_quiet_pool(|b| b);
     common::configure(&app, &s);
-    app.ops().scan().subscribe(false).unwrap().count();
+    common::scan(&app, false).count();
     eventually("the work guard released", || {
         app.gate().snapshot() == (0, false)
     });

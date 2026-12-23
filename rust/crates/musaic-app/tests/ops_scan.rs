@@ -57,7 +57,7 @@ fn terminals(events: &[ScanEvent]) -> usize {
 fn a_scan_yields_start_then_albums_then_exactly_one_terminal_event() {
     let (app, s) = common::app_quiet_pool(|b| b);
     common::configure(&app, &s);
-    let events: Vec<ScanEvent> = app.ops().scan().subscribe(false).unwrap().collect();
+    let events: Vec<ScanEvent> = common::scan(&app, false).collect();
     assert!(
         matches!(events.first(), Some(ScanEvent::Start { .. })),
         "{events:?}"
@@ -85,10 +85,10 @@ fn a_scan_yields_start_then_albums_then_exactly_one_terminal_event() {
 fn a_second_subscriber_replays_the_running_scan_from_its_first_event() {
     let (app, s, park) = parking_app();
     common::configure(&app, &s);
-    let first = app.ops().scan().subscribe(false).unwrap();
+    let first = common::scan(&app, false);
     eventually("the first album", || app.ops().scan().status().scanned >= 1);
     // A scan runs: this one joins it rather than starting another.
-    let second = app.ops().scan().subscribe(false).unwrap();
+    let second = common::scan(&app, false);
     park.store(false, Ordering::SeqCst);
     let a: Vec<ScanEvent> = first.collect();
     let b: Vec<ScanEvent> = second.collect();
@@ -102,7 +102,7 @@ fn a_second_subscriber_replays_the_running_scan_from_its_first_event() {
 fn cancel_during_a_scan_yields_cancelling_then_cancelled_and_saves_nothing() {
     let (app, s, park) = parking_app();
     common::configure(&app, &s);
-    let sub = app.ops().scan().subscribe(false).unwrap();
+    let sub = common::scan(&app, false);
     eventually("the first album", || app.ops().scan().status().scanned >= 1);
     let ends = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let e2 = Arc::clone(&ends);
@@ -153,9 +153,9 @@ fn cancel_works_while_a_restore_guard_is_held() {
 }
 
 #[test]
-fn subscribe_without_a_library_is_no_library() {
+fn start_without_a_library_is_no_library() {
     let (app, _s) = common::app();
-    let err = app.ops().scan().subscribe(false).err().unwrap();
+    let err = app.ops().scan().start(false).unwrap_err();
     assert!(matches!(err, OpError::NoLibrary { .. }), "{err:?}");
 }
 
@@ -164,13 +164,13 @@ fn a_missing_library_folder_is_no_library() {
     let (app, s) = common::app();
     let lib = common::configure(&app, &s);
     std::fs::remove_dir_all(lib).unwrap();
-    let err = app.ops().scan().subscribe(false).err().unwrap();
+    let err = app.ops().scan().start(false).unwrap_err();
     assert!(matches!(err, OpError::NoLibrary { .. }), "{err:?}");
 }
 
 #[test]
 fn scan_operations_during_a_restore_are_busy_before_the_library_is_looked_at() {
-    // No library is configured: Busy is still the answer, as the stream route's.
+    // No library is configured: Busy is still the answer, as the start route's.
     let (app, _s) = common::app();
     let _restore = common::hold_restore(&app);
     let busy = |e: OpError| {
@@ -182,7 +182,6 @@ fn scan_operations_during_a_restore_are_busy_before_the_library_is_looked_at() {
             }
         )
     };
-    assert!(busy(app.ops().scan().subscribe(false).err().unwrap()));
     assert!(busy(app.ops().scan().start(false).unwrap_err()));
     assert!(busy(app.ops().scan().rescan().unwrap_err()));
 }
@@ -198,7 +197,7 @@ fn rescan_checks_the_library_after_the_guard_and_starts_a_forced_scan() {
         Some(started.library_dir),
         app.ops().library().config().library_dir
     );
-    let events: Vec<ScanEvent> = app.ops().scan().subscribe(false).unwrap().collect();
+    let events: Vec<ScanEvent> = following(app.ops().scan().follow());
     assert!(
         matches!(events.first(), Some(ScanEvent::Start { force: true, .. })),
         "{events:?}"
@@ -233,7 +232,7 @@ fn follow_with_no_scan_since_startup_is_idle_and_starts_none() {
 fn follow_after_a_scan_ended_replays_it_and_starts_no_other() {
     let (app, s) = common::app_quiet_pool(|b| b);
     common::configure(&app, &s);
-    let first: Vec<ScanEvent> = app.ops().scan().subscribe(false).unwrap().collect();
+    let first: Vec<ScanEvent> = common::scan(&app, false).collect();
     guard_released(&app);
     let ended = app.ops().scan().status();
     assert_eq!(ended.status, ScanStatus::Done);
@@ -265,7 +264,7 @@ fn follow_after_a_scan_ended_replays_it_and_starts_no_other() {
 fn follow_joins_a_running_scan_from_its_first_event() {
     let (app, s, park) = parking_app();
     common::configure(&app, &s);
-    let first = app.ops().scan().subscribe(false).unwrap();
+    let first = common::scan(&app, false);
     eventually("the first album", || app.ops().scan().status().scanned >= 1);
     let follower = app.ops().scan().follow();
     park.store(false, Ordering::SeqCst);
@@ -354,7 +353,7 @@ fn settled_library() -> (App, common::Scratch, std::path::PathBuf, Arc<AtomicBoo
     let (app, s, park) = parking_app();
     park.store(false, Ordering::SeqCst);
     let lib = common::configure(&app, &s);
-    let events: Vec<ScanEvent> = app.ops().scan().subscribe(false).unwrap().collect();
+    let events: Vec<ScanEvent> = common::scan(&app, false).collect();
     assert!(matches!(events.last(), Some(ScanEvent::Done(_))));
     common::wait_for_fingerprints(&app);
     guard_released(&app);
@@ -432,7 +431,7 @@ fn assert_saved_nothing(
 /// The folder is back: a scan leaves every album Present, with what was
 /// recorded about it.
 fn assert_back(app: &App, before: &Rows) {
-    let events: Vec<ScanEvent> = app.ops().scan().subscribe(false).unwrap().collect();
+    let events: Vec<ScanEvent> = common::scan(app, false).collect();
     assert!(
         matches!(events.last(), Some(ScanEvent::Done(d)) if d.marked_missing_count == 0),
         "{events:?}"
@@ -458,7 +457,7 @@ fn album_folders_that_vanish_before_an_incremental_scan_abort_it() {
     let away = s.tmp.path().join("away");
     move_albums(&lib, &away);
     let ends = stops(&app);
-    let events: Vec<ScanEvent> = app.ops().scan().subscribe(false).unwrap().collect();
+    let events: Vec<ScanEvent> = common::scan(&app, false).collect();
     assert_saved_nothing(&app, &events, &before, &ends);
     move_albums(&away, &lib);
     assert_back(&app, &before);
@@ -470,7 +469,7 @@ fn a_library_that_goes_away_after_discovery_saves_nothing() {
     let before = rows(&app);
     let ends = stops(&app);
     park.store(true, Ordering::SeqCst);
-    let sub = app.ops().scan().subscribe(false).unwrap();
+    let sub = common::scan(&app, false);
     eventually("the first album", || app.ops().scan().status().scanned >= 1);
     let away = s.tmp.path().join("library-away");
     std::fs::rename(&lib, &away).unwrap();

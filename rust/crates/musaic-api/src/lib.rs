@@ -435,10 +435,6 @@ fn routes() -> (Router<AppState>, Vec<RouteRow>) {
             "/api/fingerprint-pool/stream",
             get(system::fingerprint_pool_stream),
         )
-        .route(
-            "/api/scan/stream",
-            get(library::scan_stream).query(&["force"]),
-        )
         .route("/api/scan/rescan", post(library::rescan))
         // Not a Python app route: cancel a running scan ([`EXTRA_ROUTES`]).
         .route(SCAN_CANCEL_ROUTE, post(library::scan_cancel))

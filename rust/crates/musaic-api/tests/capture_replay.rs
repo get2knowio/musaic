@@ -771,8 +771,10 @@ async fn api_offline_capture_replays() {
             continue;
         }
         if name.starts_with("009-") {
-            // The capture streamed the scan here (events/scan-stream.jsonl).
-            let got = call(&app, "GET", "/api/scan/stream", None).await;
+            // The capture streamed the scan here (events/scan-stream.jsonl) from
+            // a route that started it on connect, since retired: started and
+            // followed here, with the same events.
+            let got = common::scan(&app).await;
             let got_ev: Vec<Value> = sse_events(&got.text())
                 .into_iter()
                 .map(|(e, d)| json!({"event": e, "data": d}))

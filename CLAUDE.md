@@ -339,10 +339,10 @@ nothing and nobody is marked Missing from a partial walk.
   the sanity check, cancellation and the scan stream's events (`start`, `album`,
   `progress`, `marked_missing`, `cancelling`, then exactly one of `done` / `aborted` /
   `cancelled` / `error`): `musaic-services/src/scan.rs` (module docs). Routes
-  `GET /api/scan/status`, `GET /api/scan/stream`, `GET /api/scan/follow`,
-  `POST /api/scan/start`, `POST /api/scan/rescan`, `POST /api/scan/cancel`:
-  `musaic-api/src/routes/library.rs`. The UI starts with `start` / `rescan` and watches
-  with `follow`; watching never starts a scan there. A scan whose library folder goes away
+  `GET /api/scan/status`, `GET /api/scan/follow`, `POST /api/scan/start`,
+  `POST /api/scan/rescan`, `POST /api/scan/cancel`:
+  `musaic-api/src/routes/library.rs`. A scan is started with `start` / `rescan` and
+  watched with `follow`; no `GET` starts one. A scan whose library folder goes away
   (not listable when it would save) ends `aborted` and saves nothing.
 - Checks: `musaic-checks/src/runner.rs` drops Missing albums from scope and keeps their
   open findings; SQL-only checks filter `missing_since IS NULL` themselves.

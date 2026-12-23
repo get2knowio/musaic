@@ -11,12 +11,13 @@ use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::http::Request;
-use common::{Got, Sandbox, call, send};
+use common::{Got, Sandbox, call, get, send};
 use musaic_api::{AppState, Fingerprinting, Network, router};
 use musaic_events::{Event, Subscriber, Topic};
 use musaic_services::fingerprint::{CancelToken, Fingerprinter};
 use musaic_services::fingerprint_pool::PoolSleeper;
 use serde_json::{Value, json};
+use tower::ServiceExt;
 
 struct Fixed;
 
@@ -158,32 +159,69 @@ async fn start_answers_the_scan_state_and_a_second_start_is_the_same_scan() {
     assert_eq!(r.completed.load(Ordering::SeqCst), 1);
 }
 
-/// `start` and `stream` refuse for the same reasons with the same bodies.
-async fn assert_same_refusal(app: &axum::Router) -> Value {
+async fn refusal(app: &axum::Router) -> Value {
     let got = start(app).await;
-    let stream = call(app, "GET", "/api/scan/stream", None).await;
     assert_eq!(got.status, 409, "{}", got.text());
-    assert_eq!(stream.status, 409, "{}", stream.text());
-    assert_eq!(got.json(), stream.json());
     got.json()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn start_is_refused_as_the_stream_is() {
+async fn start_is_refused_during_a_restore_then_without_a_library() {
     let sb = Sandbox::new();
     let r = rig(&sb);
     // A restore holds the gate: said before the library is looked at.
     let restore = r.st.gate().begin_restore().unwrap();
-    let busy = assert_same_refusal(&r.app).await;
+    let busy = refusal(&r.app).await;
     drop(restore);
     // No folder configured.
-    let none = assert_same_refusal(&r.app).await;
+    let none = refusal(&r.app).await;
+    assert_eq!(none, json!({"detail": "No library directory configured"}));
     assert_ne!(busy, none);
     // A configured folder that is gone.
     configure(&r.app, &sb).await;
     std::fs::remove_dir_all(&sb.lib).unwrap();
-    assert_same_refusal(&r.app).await;
+    let gone = refusal(&r.app).await;
+    let detail = gone["detail"].as_str().unwrap();
+    assert!(
+        detail.starts_with("Configured library directory does not exist: "),
+        "{detail}"
+    );
     assert_eq!(status(&r.app).await["status"], "idle", "nothing started");
+}
+
+/// A path of the route table with every parameter filled in.
+fn concrete(path: &str) -> String {
+    let filled = |seg: &str| if seg.starts_with('{') { "1" } else { seg }.to_string();
+    path.split('/').map(filled).collect::<Vec<_>>().join("/")
+}
+
+/// Connecting starts nothing: with a library configured and no scan run, every
+/// GET the router serves, and the retired `/api/scan/stream`, leaves the scan
+/// idle. A reader that reconnects on its own can therefore never start one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_get_starts_a_scan() {
+    let sb = Sandbox::new();
+    let r = rig(&sb);
+    configure(&r.app, &sb).await;
+    let mut paths: Vec<String> = musaic_api::route_table()
+        .iter()
+        .filter(|row| row.method == "GET")
+        .map(|row| concrete(row.path))
+        .collect();
+    assert!(paths.iter().any(|p| p == "/api/scan/follow"), "{paths:?}");
+    paths.push("/api/scan/stream".into());
+    paths.push("/api/scan/stream?force=true".into());
+    for path in paths {
+        // The response only, not its body: the feeds never end. A scan would
+        // have been started before the response exists.
+        let resp = r.app.clone().oneshot(get(&path)).await.unwrap();
+        let state = r.st.scan().state();
+        assert_eq!(state.status.as_str(), "idle", "GET {path} started a scan");
+        if path.starts_with("/api/scan/stream") {
+            assert_eq!(resp.status().as_u16(), 404, "GET {path}");
+        }
+    }
+    assert_eq!(r.completed.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

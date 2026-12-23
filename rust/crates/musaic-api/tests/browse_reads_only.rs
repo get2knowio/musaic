@@ -118,10 +118,7 @@ async fn looking_at_every_album_changes_nothing() {
     )
     .await;
     assert_eq!(r.status, 200, "{}", r.text());
-    assert_eq!(
-        call(&app, "GET", "/api/scan/stream", None).await.status,
-        200
-    );
+    assert_eq!(common::scan(&app).await.status, 200);
     let deadline = Instant::now() + Duration::from_secs(30);
     while gate.snapshot() != (0, false) {
         assert!(Instant::now() < deadline, "the scan did not let go");

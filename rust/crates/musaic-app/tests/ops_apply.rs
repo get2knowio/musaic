@@ -30,7 +30,7 @@ fn eventually(what: &str, mut f: impl FnMut() -> bool) {
 fn scanned() -> (App, common::Scratch) {
     let (app, s) = common::app_quiet_pool(|b| b);
     common::configure(&app, &s);
-    let n = app.ops().scan().subscribe(false).unwrap().count();
+    let n = common::scan(&app, false).count();
     assert!(n > 2);
     eventually("the work guard released", || {
         app.gate().snapshot() == (0, false)
@@ -295,7 +295,7 @@ fn a_refusal_is_returned_before_the_sink_is_called() {
     // A folder that is gone makes the album Missing after a rescan: refused as
     // the apply pipeline always did.
     std::fs::remove_dir_all(&path).unwrap();
-    app.ops().scan().subscribe(true).unwrap().count();
+    common::scan(&app, true).count();
     eventually("the work guard released", || {
         app.gate().snapshot() == (0, false)
     });

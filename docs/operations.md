@@ -55,21 +55,21 @@ requirement FR-019.
 ## The inventory
 
 The table below has one row per row of `musaic_api::route_table()`, in registration order.
-**114 rows**: 67 routes of the Python app (its provider list, queue resume, job retry and
+**113 rows**: 66 routes of the Python app (its provider list, queue resume, job retry and
 acted-on routes are removed: Musaic has no built-in model, research goes to an assistant
-the user added), the 45 `EXTRA_ROUTES` (the agent bridge's routes among them), and 2 routing aliases
-(`DELETE /api/ai/jobs/stream`, `POST /api/ai/jobs/active/{album_id}`). **110 rows are
+the user added; its `GET /api/scan/stream`, which started a scan on connect, is retired), the 45 `EXTRA_ROUTES` (the agent bridge's routes among them), and 2 routing aliases
+(`DELETE /api/ai/jobs/stream`, `POST /api/ai/jobs/active/{album_id}`). **109 rows are
 operation-bearing** (each names exactly one operation, which `operations_inventory.rs`
 checks); 4 are HTTP face only (the two aliases and the two static-file routes).
-**11 rows are streamed**: the scan and its follow-only reader, 5 runs (apply, cover upload, analyze, quick-fix-all and
+**10 rows are streamed**: the scan (`scan.follow`), 5 runs (apply, cover upload, analyze, quick-fix-all and
 the conversion, which streams only when asked) and 4 feeds (library events, fingerprint
-pool, check runs, research requests as job cards). That is 11 streamed operations by name; `apply_changes` and
-`upload_cover` are two entry points to one apply run (one event type), and `scan.follow`
-reads the same scan stream as `scan.subscribe`, so there are nine distinct streams.
+pool, check runs, research requests as job cards). That is 10 streamed operations by name; `apply_changes` and
+`upload_cover` are two entry points to one apply run (one event type), so there are nine
+distinct streams.
 
 Who starts a scan and who watches one: watchers use `scan.follow`, which starts nothing;
-starters use `scan.start` or `scan.rescan`. `GET /api/scan/stream` (`scan.subscribe`) still
-starts a scan when none runs and has no caller in the UI.
+starters use `scan.start` or `scan.rescan`. No `GET` starts a scan
+(`musaic-api/tests/scan_start_http.rs`).
 
 Columns: method, path, group, classification (thin adapter, or carries behaviour), what
 moves into the operation (or stays HTTP, where said), operation, result type, `OpError`
@@ -95,7 +95,6 @@ is `{*full_path}` and a path parameter keeps its name). Further cells are free t
 | `GET` | `/api/library-events/stream` | system | carries behaviour | stream assembly: relay connect before the response, `ready` frame first, ping | `system.library_events` | LibraryEvents (subscription yielding LibraryEvent: name and payload as the relay renders them) | none | feed | default |
 | `GET` | `/api/fingerprint-pool/status` | system | thin adapter | body construction | `system.pool_status` | PoolState | none | no | default |
 | `GET` | `/api/fingerprint-pool/stream` | system | carries behaviour | stream assembly: subscribe before the first read, coalesce, keepalive frame | `system.pool_feed` | Feed of PoolState | none | feed | default |
-| `GET` | `/api/scan/stream` | scan | carries behaviour | guard; library check; start-or-join the scan; stream assembly | `scan.subscribe` | ScanSubscription | Busy, NoLibrary, Internal | scan | query 422, guard, library configured and present, subscribe (a guard not needed is released at once) |
 | `POST` | `/api/scan/start` | scan | thin adapter | body construction (the scan state); starts a scan unless one runs, and streams nothing | `scan.start` | ScanState | Busy, NoLibrary, Internal | no | guard, then library check (no body to validate) |
 | `POST` | `/api/scan/rescan` | scan | carries behaviour | guard; library check; snapshot drop; start scan; body construction | `scan.rescan` | RescanStarted (library folder and ScanState) | Busy, NoLibrary, Internal | no | guard, then library check (no body to validate) |
 | `POST` | `/api/scan/cancel` | scan | thin adapter | body construction (`outcome`, `scan`); no guard, works during a restore | `scan.cancel` | CancelOutcome with ScanState | none | no | default |
@@ -233,7 +232,7 @@ take the guard before the meaning validation, listed per row and below).
 - The desktop shell's reveal-in-file-manager finds the album folder with
   `library.album_folder` (the same lookup as the tracks route), so the shell goes through
   `ops` like the HTTP face.
-- `App::start_scan` and `App::scan_and_subscribe` are `pub(crate)`: only `ops/scan.rs` calls them.
+- `App::start_scan` is `pub(crate)`: only `ops/scan.rs` calls them.
 
 - `POST /api/checks/{check_id}/run` takes the guard before it checks the scope (400) and the
   library (409), so a restore running answers 409 even for a bad scope. The lifecycle in
@@ -469,7 +468,7 @@ take the guard before the meaning validation, listed per row and below).
 `AppState::begin_work` and `begin_work_as` are gone; the work gate is reached only inside an
 operation (`self.app.gate().begin_work()`), and `thin_handlers.rs` bans `begin_work` in any
 file under `routes/`. The guard-taking helpers are `pub(crate)`: `start_scan`,
-`scan_and_subscribe`, `cancel_scan`, `cancel_scan_and_wait`, `with_apply_env`,
+`cancel_scan`, `cancel_scan_and_wait`, `with_apply_env`,
 `with_analyze_env`, `with_tag_env`, `with_fix_env`.
 These stay `pub`, because an existing test or another crate calls them:
 

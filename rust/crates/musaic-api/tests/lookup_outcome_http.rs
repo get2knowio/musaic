@@ -123,10 +123,7 @@ async fn the_lookup_says_when_the_catalog_was_not_reached() {
     )
     .await;
     assert_eq!(r.status, 200, "{}", r.text());
-    assert_eq!(
-        call(&app, "GET", "/api/scan/stream", None).await.status,
-        200
-    );
+    assert_eq!(common::scan(&app).await.status, 200);
     let albums = call(&app, "GET", "/api/albums", None).await.json();
     let album = albums["albums"]
         .as_array()
@@ -208,10 +205,7 @@ async fn the_lookup_says_when_matching_by_audio_did_not_finish() {
     )
     .await;
     assert_eq!(r.status, 200, "{}", r.text());
-    assert_eq!(
-        call(&app, "GET", "/api/scan/stream", None).await.status,
-        200
-    );
+    assert_eq!(common::scan(&app).await.status, 200);
     let albums = call(&app, "GET", "/api/albums", None).await.json();
     let id = albums["albums"][0]["id"].as_str().unwrap().to_owned();
     let by_audio = async || {

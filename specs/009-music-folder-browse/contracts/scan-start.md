@@ -9,15 +9,17 @@ Decided (owner, 2026-12-22): option A of OPEN-1 in [plan.md](../plan.md). A scan
 | Operation | `scan.start` (`musaic_app::ops::scan::Scan::start(false)`), existing |
 | Request | no body, no query parameter |
 | 200 | the scan state, rendered as `GET /api/scan/status` renders it. `status` is `running` whether this request started the scan or one was already running |
-| 409 | `Busy` (a restore or another exclusive operation holds the gate), then `NoLibrary` (no folder configured, or the folder is not there). Same bodies as `GET /api/scan/stream` gives for them |
-| Order | guard, library, start (the order `scan.subscribe` uses) |
+| 409 | `Busy` (a restore or another exclusive operation holds the gate), then `NoLibrary` (no folder configured, or the folder is not there). |
+| Order | guard, library, start |
 | Effects | at most one scan runs. A request while one runs starts nothing and changes nothing |
 | Events | none of its own; the scan publishes what a scan publishes |
 | Guards | Host/Origin check and the launch cookie, as every `/api` route |
 
 Inventory: a row in `docs/operations.md` (group `scan`, thin adapter, not streamed) with the counts above the table raised by one, an `EXTRA_ROUTES` entry ("start the library scan without subscribing to it; not a route of the Python app"), and the same entry in the pinned list of `musaic-api/tests/inventory.rs`.
 
-Unchanged: `GET /api/scan/status`, `GET /api/scan/follow`, `GET /api/scan/stream`, `POST /api/scan/rescan`, `POST /api/scan/cancel`.
+Unchanged: `GET /api/scan/status`, `GET /api/scan/follow`, `POST /api/scan/rescan`, `POST /api/scan/cancel`.
+
+Retired since (issue #408): `GET /api/scan/stream`, which started a scan when a client connected. No `GET` starts a scan.
 
 ## Client rules
 
@@ -25,7 +27,7 @@ Unchanged: `GET /api/scan/status`, `GET /api/scan/follow`, `GET /api/scan/stream
 2. **A start has a reason**: `folder-chosen`, `startup`, `scan-again`, `check-again`, `rescan`. Nothing else starts a scan: not mounting a page, not opening an album, not a reconnect, not a status "Check again" on lost contact.
 3. **One at a time**: while the scan record is active or a start request is unanswered, a further call sends nothing and resolves as joined.
 4. **Startup** is decided once per page load from `GET /api/config` and `GET /api/scan/status`: start when the folder exists and the status is `idle`; join when `running` or `cancelling`; nothing otherwise, except once on the reload after a database restore, whose rows no scan has compared with the disk yet.
-5. **Watching** uses `GET /api/scan/follow` only. The UI never opens `GET /api/scan/stream`.
+5. **Watching** uses `GET /api/scan/follow` only.
 6. **After a lost connection**: `GET /api/scan/status`, then `follow` (to rejoin, or to replay the ended scan). Never a start.
 7. **A refused start** shows the server's reason and is not retried by the UI.
 

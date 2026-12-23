@@ -87,7 +87,7 @@ async fn apply_refuses_private_cover_urls_like_a_failed_download() {
     )
     .await;
     assert_eq!(r.status, 200);
-    let scan = call(&app, "GET", "/api/scan/stream", None).await;
+    let scan = common::scan(&app).await;
     assert!(scan.text().contains("event: done"));
     let albums = call(&app, "GET", "/api/albums", None).await.json();
     let id = albums["albums"][0]["id"].as_str().unwrap().to_owned();

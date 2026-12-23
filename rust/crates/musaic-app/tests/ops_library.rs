@@ -28,7 +28,7 @@ fn eventually(what: &str, mut f: impl FnMut() -> bool) {
 fn scanned() -> (App, common::Scratch) {
     let (app, s) = common::app_quiet_pool(|b| b);
     common::configure(&app, &s);
-    let n = app.ops().scan().subscribe(false).unwrap().count();
+    let n = common::scan(&app, false).count();
     assert!(n > 2);
     eventually("the work guard released", || {
         app.gate().snapshot() == (0, false)
@@ -433,7 +433,7 @@ fn set_library_dir_while_a_scan_runs_is_busy_and_saves_nothing() {
     let in_use = app.ops().library().config().library_dir;
     let other = s.tmp.path().join("other");
     std::fs::create_dir(&other).unwrap();
-    let sub = app.ops().scan().subscribe(false).unwrap();
+    let sub = common::scan(&app, false);
     eventually("the first album", || app.ops().scan().status().scanned >= 1);
     let config = std::fs::read(s.config.join("config.json")).unwrap();
     let err = app
@@ -488,7 +488,7 @@ fn stored_resolution_only_reads_what_is_held() {
         Err(OpError::NoLibrary { .. })
     ));
     common::configure(&app, &s);
-    assert!(app.ops().scan().subscribe(false).unwrap().count() > 2);
+    assert!(common::scan(&app, false).count() > 2);
     eventually("the work guard released", || {
         app.gate().snapshot() == (0, false)
     });
@@ -589,7 +589,7 @@ fn a_removed_album_that_returns_is_new_but_keeps_its_my_tags() {
         eventually("the work guard released", || {
             app.gate().snapshot() == (0, false)
         });
-        assert!(ops.scan().subscribe(false).unwrap().count() > 0);
+        assert!(common::scan(&app, false).count() > 0);
         eventually("the work guard released", || {
             app.gate().snapshot() == (0, false)
         });

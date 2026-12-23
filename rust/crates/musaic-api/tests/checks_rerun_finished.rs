@@ -30,12 +30,7 @@ async fn a_user_started_run_publishes_one_finished_event() {
     )
     .await;
     assert_eq!(r.status, 200, "{}", r.text());
-    assert!(
-        call(&app, "GET", "/api/scan/stream", None)
-            .await
-            .text()
-            .contains("event: done")
-    );
+    assert!(common::scan(&app).await.text().contains("event: done"));
 
     let conn = relay.connect();
     let r = call(&app, "POST", "/api/checks/nope/run", Some(&json!({}))).await;

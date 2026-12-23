@@ -243,7 +243,7 @@ pub fn scan_event_data(e: &ScanEvent) -> Json {
     }
 }
 
-/// One frame of `GET /api/scan/stream`: `sse_event(name, payload)`.
+/// One frame of `GET /api/scan/follow`: `sse_event(name, payload)`.
 pub fn scan_frame(e: &ScanEvent) -> String {
     format!(
         "event: {}\ndata: {}\n\n",

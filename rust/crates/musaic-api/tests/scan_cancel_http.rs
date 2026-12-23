@@ -147,7 +147,7 @@ async fn cancel_from_the_route_ends_the_scan_without_saving() {
     let r = rig(&sb);
     configure(&r.app, &sb).await;
     let app = r.app.clone();
-    let stream = tokio::spawn(async move { call(&app, "GET", "/api/scan/stream", None).await });
+    let stream = tokio::spawn(async move { common::scan(&app).await });
     let st = r.st.clone();
     eventually("the first album", || st.scan().state().scanned >= 1).await;
 
@@ -193,7 +193,7 @@ async fn cancel_from_the_route_ends_the_scan_without_saving() {
 
     // The next scan runs normally.
     r.park.store(0, Ordering::SeqCst);
-    let text = call(&r.app, "GET", "/api/scan/stream", None).await.text();
+    let text = common::scan(&r.app).await.text();
     assert!(text.contains("event: done\n"), "{text}");
     let s = call(&r.app, "GET", "/api/scan/status", None).await.json();
     assert_eq!(s["status"], "done");
@@ -213,7 +213,7 @@ async fn shutdown_cancels_a_running_scan() {
     let r = rig(&sb);
     configure(&r.app, &sb).await;
     let app = r.app.clone();
-    let stream = tokio::spawn(async move { call(&app, "GET", "/api/scan/stream", None).await });
+    let stream = tokio::spawn(async move { common::scan(&app).await });
     let st = r.st.clone();
     eventually("the first album", || st.scan().state().scanned >= 1).await;
 

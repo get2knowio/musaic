@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use musaic_app::ops::checks::FindingsQuery;
 use musaic_app::ops::fixes::BulkRun;
+use musaic_app::ops::scan::{ScanFollow, ScanSubscription};
 use musaic_app::{App, AppBuilder};
 use musaic_services::gate::RestoreGuard;
 use musaic_services::production::Network;
@@ -196,11 +197,20 @@ pub fn agent_world() -> AgentWorld {
     }
 }
 
+/// Start a scan and follow it from its first event.
+pub fn scan(app: &App, force: bool) -> ScanSubscription {
+    app.ops().scan().start(force).unwrap();
+    match app.ops().scan().follow() {
+        ScanFollow::Following(sub) => sub,
+        ScanFollow::Idle(s) => panic!("expected a scan to follow, got idle: {s:?}"),
+    }
+}
+
 /// An agent world whose library was configured and scanned.
 pub fn agent_world_scanned() -> AgentWorld {
     let w = agent_world();
     configure(&w.app, &w.scratch);
-    let n = w.app.ops().scan().subscribe(false).unwrap().count();
+    let n = scan(&w.app, false).count();
     assert!(n > 2);
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while w.app.gate().snapshot() != (0, false) {

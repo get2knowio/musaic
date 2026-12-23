@@ -240,7 +240,7 @@ impl World {
         )
         .await;
         assert_eq!(r.status, 200, "{}", r.text());
-        let r = call(&self.app, "GET", "/api/scan/stream", None).await;
+        let r = common::scan(&self.app).await;
         assert!(r.text().contains("event: done"), "{}", r.text());
     }
 

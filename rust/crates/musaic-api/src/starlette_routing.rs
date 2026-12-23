@@ -44,7 +44,6 @@ pub const PYTHON_ROUTES: &[(&str, &str)] = &[
     ("/api/library-events/stream", "GET"),
     ("/api/fingerprint-pool/status", "GET"),
     ("/api/fingerprint-pool/stream", "GET"),
-    ("/api/scan/stream", "GET"),
     ("/api/scan/rescan", "POST"),
     ("/api/albums/{album_id}", "GET"),
     ("/api/albums/{album_id}", "DELETE"),

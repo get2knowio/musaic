@@ -1,8 +1,8 @@
 /**
  * Thin EventSource wrapper that delivers typed events to a callback and
- * cleans up on completion. Used for the scan's events (/api/scan/follow;
- * the UI does not open /api/scan/stream). Apply and analysis need a
- * fetch-based parser since EventSource is GET-only (see `postSse`).
+ * cleans up on completion. Used for the scan's events (/api/scan/follow,
+ * which starts no scan). Apply and analysis need a fetch-based parser since
+ * EventSource is GET-only (see `postSse`).
  */
 
 import type { ScanEvent } from "./types";

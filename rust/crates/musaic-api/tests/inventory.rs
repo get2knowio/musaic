@@ -79,7 +79,7 @@ async fn every_python_route_is_registered_with_its_method() {
     let sb = Sandbox::new();
     let app = router(sb.state_no_lifespan());
     let routes = python_routes();
-    assert_eq!(routes.len(), 67, "the Python app's OpenAPI document");
+    assert_eq!(routes.len(), 66, "the Python app's OpenAPI document");
     let stubs: BTreeSet<(String, String)> = STUBS
         .iter()
         .map(|(m, p, _)| (m.to_string(), p.to_string()))
@@ -113,7 +113,7 @@ async fn every_python_route_is_registered_with_its_method() {
     }
 }
 
-// The exact list of routes not built: none. All 67 Python app routes
+// The exact list of routes not built: none. All 66 Python app routes
 // are implemented (the kept AI-queue routes: tests/research_jobs_http.rs; the
 // duplicate-tracks canonical lookup, the last stub:
 // tests/recording_canonical_http.rs).
@@ -316,14 +316,17 @@ fn path_params(python_path: &str) -> Vec<String> {
 // parameters. The only differences are listed: EXTRA_ROUTES (each against a
 // decided unknown) and ROUTING_ALIASES (no new behaviour on the wire;
 // pinned by tests/starlette_routing.rs against testdata/golden/api/route_order.json).
-// Removals: none (the Python app's /openapi.json, /docs, /docs/oauth2-redirect
+// Removals: the routes retired with the built-in model provider, and
+// `GET /api/scan/stream`, which started a scan when a client connected (scans
+// start with `POST /api/scan/start` and are watched with
+// `GET /api/scan/follow`); the golden no longer lists them. (The Python app's /openapi.json, /docs, /docs/oauth2-redirect
 // and /redoc are not in its OpenAPI document; deliberately not served).
 // The desktop launch path (`launch::LAUNCH_PATH`) is a
 // middleware in front of the router, not a route, and is not in the table.
 #[test]
 fn route_table_equals_the_python_inventory() {
     let python = python_inventory();
-    assert_eq!(python.len(), 67, "the Python app's OpenAPI document");
+    assert_eq!(python.len(), 66, "the Python app's OpenAPI document");
     let table = route_table();
     let extra: BTreeSet<(String, String)> = EXTRA_ROUTES
         .iter()

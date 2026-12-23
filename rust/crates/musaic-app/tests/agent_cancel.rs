@@ -97,7 +97,7 @@ fn world(more: impl FnOnce(AppBuilder) -> AppBuilder + 'static) -> (AgentWorld, 
         store,
     };
     configure(&w.app, &w.scratch);
-    assert!(w.app.ops().scan().subscribe(false).unwrap().count() > 2);
+    assert!(common::scan(&w.app, false).count() > 2);
     eventually("the scan to let go of the gate", || {
         w.app.gate().snapshot() == (0, false)
     });

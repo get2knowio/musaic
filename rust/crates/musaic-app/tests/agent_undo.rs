@@ -118,7 +118,7 @@ fn case() -> Case {
 }
 
 fn rescan(w: &AgentWorld) {
-    assert!(w.app.ops().scan().subscribe(false).unwrap().count() > 2);
+    assert!(common::scan(&w.app, false).count() > 2);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while w.app.gate().snapshot() != (0, false) {
         assert!(std::time::Instant::now() < deadline);
