@@ -150,11 +150,11 @@ a comment on issue 421 (the Activity panel's lists are what is left of it).
 
 ## Final gate (T071)
 
-- fmt and clippy clean. Rust: 1994 passed, 17 failed (the baseline list above), 7 ignored;
-  `unwritable_config_dir_exits_1` skipped. `ops_review` 19, `ops_boundary` 5,
+- fmt and clippy clean. Rust (after the review's fixes): 1996 passed, 17 failed (the baseline list above), 7 ignored;
+  `unwritable_config_dir_exits_1` skipped. `ops_review` 21, `ops_boundary` 5,
   `ops_all_groups` 2, `thin_handlers` 2, `operations_inventory` 4, `inventory` 10,
   `stream_equivalence` 8, all passed. `catalog --check` ok.
-- Frontend: 94 files, 1264 tests; lint 0 errors, 38 warnings; both typechecks; build.
+- Frontend: 95 files, 1290 tests; lint 0 errors, 38 warnings; both typechecks; build.
 - `rust/testdata/`, `frontend/package.json` and lock, and `rust/Cargo.lock` unchanged.
 - `invalidateQueries` is called only from the two stream hooks and from `refreshReview`
   (`useReviewSnapshot.ts`), which only those two hooks call.
