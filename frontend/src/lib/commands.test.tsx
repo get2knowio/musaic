@@ -210,6 +210,26 @@ describe("screens the commands open", () => {
     expect(dialog).toHaveTextContent(/(⌘|Ctrl\+)2/);
   });
 
+  it("Keyboard Shortcuts lists the album list's keys and the ways out of it", async () => {
+    render(<KeyboardShortcutsDialog />);
+    await act(async () => openShortcutsDialog());
+    const library = screen.getByRole("heading", { name: "Library" }).closest("section")!;
+    const rows = [...library.querySelectorAll("dl > div")].map((row) => [
+      [...row.querySelectorAll("kbd")].map((k) => k.textContent).join(" "),
+      row.querySelector("dd")!.textContent,
+    ]);
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        ["Tab Shift+Tab", "Next and previous album"],
+        ["Home End", "First and last album"],
+        ["Page Up Page Down", "One window of albums"],
+        ["/", "Focus the search field (also leaves the album list)"],
+        ["End Tab", "Leave the album list, forwards"],
+        ["Home Shift+Tab", "Leave the album list, backwards"],
+      ]),
+    );
+  });
+
   it("a browser lists no menu keys (they stay the browser's)", async () => {
     render(<KeyboardShortcutsDialog />);
     await act(async () => openShortcutsDialog());

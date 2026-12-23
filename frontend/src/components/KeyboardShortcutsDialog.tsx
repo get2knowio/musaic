@@ -42,7 +42,12 @@ function shortcutRows(): { title: string; rows: Row[] }[] {
     {
       title: "Library",
       rows: [
-        { keys: ["/"], what: "Focus the search field" },
+        { keys: ["/"], what: "Focus the search field (also leaves the album list)" },
+        { keys: ["Tab", "Shift+Tab"], what: "Next and previous album" },
+        { keys: ["Home", "End"], what: "First and last album" },
+        { keys: ["Page Up", "Page Down"], what: "One window of albums" },
+        { keys: ["End", "Tab"], what: "Leave the album list, forwards" },
+        { keys: ["Home", "Shift+Tab"], what: "Leave the album list, backwards" },
         { keys: ["Enter"], what: "Open the focused album in the inspector" },
         { keys: ["F6"], what: "Move focus between the album list and the inspector" },
         { keys: ["Esc"], what: "Close the inspector (back to where you opened it)" },
@@ -76,7 +81,7 @@ export default function KeyboardShortcutsDialog() {
                 <dl className="text-sm">
                   {g.rows.map((r) => (
                     <div key={r.what} className="flex items-center gap-3 py-1 border-b border-line last:border-b-0">
-                      <dt className="w-24 shrink-0">
+                      <dt className="w-32 shrink-0 flex flex-wrap gap-1">
                         {r.keys.map((k) => (
                           <kbd key={k} className="mono text-xs text-fg-2 border border-line bg-bg-2 px-1.5 py-0.5 rounded-sm">
                             {k}

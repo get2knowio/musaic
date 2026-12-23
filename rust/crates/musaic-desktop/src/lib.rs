@@ -77,12 +77,12 @@ use tauri_plugin_opener::OpenerExt;
 use tokio::sync::oneshot;
 
 use crate::backend::Backend;
-use crate::gate::{DialogKind, Hooks};
+use crate::gate::{DialogKind, Hooks, SelftestError};
 use crate::instance::{Acquired, InstanceLock};
 use crate::nav::Decision;
 use crate::options::Options;
 use crate::quit::{QuitGate, QuitOutcome, QuitRoute, QuitSource};
-use crate::report::Report;
+use crate::report::{Report, SampleError};
 
 pub const MAIN_WINDOW: &str = "main";
 
@@ -270,6 +270,10 @@ impl Hooks for TauriHooks {
         self.report.seen(method.as_str(), path);
     }
 
+    fn is_selftest_run(&self) -> bool {
+        self.report.enabled()
+    }
+
     /// Selftest controls for the hidden-window quit test (tests/boot.rs):
     ///
     /// * `hold-work`: hold an "applying changes" work guard (the quit
@@ -280,12 +284,15 @@ impl Hooks for TauriHooks {
     ///   `CloseRequested`); a prompt records `answer` (default `quit`).
     /// * `menu?id=<command>`: on the main thread, run what choosing that
     ///   menu command runs (menu.rs: the allow-listed event to the page).
+    /// * `bench-sample`: keep the body, one sample of the Library benchmark
+    ///   (scripts/bench), in the report. The other controls ignore the body.
     fn selftest(
         &self,
         cmd: &str,
         query: Option<&str>,
+        body: &[u8],
         app: &musaic_api::AppState,
-    ) -> Option<Result<serde_json::Value, String>> {
+    ) -> Option<Result<serde_json::Value, SelftestError>> {
         if !self.report.enabled() {
             return None;
         }
@@ -298,6 +305,16 @@ impl Hooks for TauriHooks {
             })
         };
         let r = match cmd {
+            "bench-sample" => {
+                return Some(match self.report.bench_sample(body) {
+                    Ok(()) => Ok(serde_json::json!({})),
+                    Err(SampleError::Malformed(e)) => Err(SelftestError::Malformed(e)),
+                    Err(SampleError::Write(e)) => {
+                        eprintln!("[musaic-desktop] cannot write the selftest report: {e}");
+                        Err(SelftestError::WriteFailed)
+                    }
+                });
+            }
             "hold-work" => match app.app().gate().begin(musaic_api::WorkKind::Apply) {
                 Ok(g) => {
                     let mut held = shell.held.lock().unwrap_or_else(PoisonError::into_inner);
@@ -318,11 +335,11 @@ impl Hooks for TauriHooks {
                 let answer = match param("answer").as_deref() {
                     None | Some("quit") => true,
                     Some("keep") => false,
-                    Some(a) => return Some(Err(format!("unknown answer {a:?}"))),
+                    Some(a) => return Some(Err(format!("unknown answer {a:?}").into())),
                 };
                 let via = param("via").unwrap_or_default();
                 if via != "menu" && via != "close" {
-                    return Some(Err(format!("unknown via {via:?} (menu|close)")));
+                    return Some(Err(format!("unknown via {via:?} (menu|close)").into()));
                 }
                 shell.selftest_quit_answer.store(answer, Ordering::SeqCst);
                 let handle = self.app.clone();
@@ -341,7 +358,7 @@ impl Hooks for TauriHooks {
             "menu" => {
                 let id = param("id").unwrap_or_default();
                 let Some(cmd) = menu::command(&id) else {
-                    return Some(Err(format!("not a menu command: {id:?}")));
+                    return Some(Err(format!("not a menu command: {id:?}").into()));
                 };
                 let handle = self.app.clone();
                 let s = shell.clone();
@@ -352,7 +369,7 @@ impl Hooks for TauriHooks {
             }
             _ => return None,
         };
-        Some(r)
+        Some(r.map_err(SelftestError::from))
     }
 }
 

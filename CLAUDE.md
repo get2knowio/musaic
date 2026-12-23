@@ -24,6 +24,7 @@ rust/testdata/           public test data (goldens, databases, synthetic-library
 rust/rust-toolchain.toml the pinned toolchain
 frontend/                React + Vite + TypeScript + Tailwind v4 + TanStack Query
 scripts/                 packaging and release helpers (package_macos.sh, desktop_notices.py)
+scripts/bench/           the Library measurement on a generated 10,000-album collection (README there)
 docs/                    design notes (desktop.md: the shell, packaging, quitting, data locations)
 ```
 
@@ -152,6 +153,8 @@ when that job got no runner) and manual checks of the desktop app (packaged wind
 VoiceOver, input methods, keyboard). Each check is a line in `scripts/mac-checks/*.sh`
 (`auto`, `manual`); a change that leaves something verifiable only on a Mac adds its
 checks there, in a file named for the spec. `--list` shows them without running any.
+`MUSAIC_CHECK_LIBRARY` names another generated folder for the app checks to copy (default:
+the synthetic library).
 
 ## Tests and test data
 
@@ -323,6 +326,14 @@ album reads only what is held (`…/resolution/stored`). The UI's only starter o
 handlers in the UI do not call `invalidateQueries`. Caches kept fresh this way use
 `staleTime: Infinity`; any other stale time in `frontend/src/hooks/` needs a comment
 saying why.
+
+The Library list itself draws only a window of its albums (rows and tiles,
+`frontend/src/components/VirtualAlbums.tsx`; the arithmetic is `lib/virtualRange.ts` and
+`lib/placeMarker.ts`). So an album is looked for in the results before the DOM: anything
+that focuses or shows one goes through `components/DetailSheet/panelFocus.ts`
+(`revealAlbum`, `focusAlbumEntry`), never a `querySelector` for its entry. Layout is read
+only in `lib/listGeometry.ts`, and all entries of a view have one height (a line that may
+be empty is still reserved).
 
 ### 6. Presence is data: scans observe, users decide
 

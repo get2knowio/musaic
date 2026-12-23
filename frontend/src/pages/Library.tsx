@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { Disc3, FolderX, RotateCcw, TriangleAlert } from "lucide-react";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
@@ -8,11 +8,13 @@ import TileGrid from "@/components/TileGrid";
 import AlbumList from "@/components/AlbumList";
 import AlbumPanel from "@/components/DetailSheet";
 import {
-  findAlbumTile,
+  firstAlbumInView,
+  focusAlbumEntry,
   focusAlbumListOrMain,
-  focusAlbumTileOrMain,
   focusMain,
+  revealAlbum,
 } from "@/components/DetailSheet/panelFocus";
+import type { PlaceProps } from "@/components/VirtualAlbums";
 import { panelFillsRow } from "@/components/DetailSheet/layout";
 import { albumOpenedFrom, isRememberedLibraryUrl } from "@/hooks/useRememberedLibraryUrl";
 import { useChecks } from "@/hooks/useChecks";
@@ -130,6 +132,18 @@ export default function LibraryPage() {
     [inCollection, query, sortKey],
   );
 
+  // A change of search, collection or sort is the collector's own: the list
+  // goes to its start, not back to where it was.
+  const resultsKey = JSON.stringify([query, filterKey, sortKey]);
+  const [results, setResults] = useState({ key: resultsKey, epoch: 0 });
+  if (results.key !== resultsKey) setResults({ key: resultsKey, epoch: results.epoch + 1 });
+  const shownEpoch = useRef<number | null>(null);
+  const noteEpoch = useCallback((epoch: number) => {
+    const changed = shownEpoch.current !== null && shownEpoch.current !== epoch;
+    shownEpoch.current = epoch;
+    return changed;
+  }, []);
+
   // Skeletons during a fresh scan: how many slots we expect that haven't arrived.
   const skeletonCount =
     scan.status === "scanning" && scan.total > 0
@@ -174,7 +188,7 @@ export default function LibraryPage() {
       // The grid may be inert under a full-width panel; inert elements
       // cannot take focus, so lift it now rather than after the re-render.
       gridRef.current?.removeAttribute("inert");
-      focusAlbumTileOrMain(albumId);
+      focusAlbumEntry(albumId);
       navigate(`/library${withoutFinding(location.search)}`);
     }
   }, [albumId, location.key, location.search, navigate]);
@@ -206,7 +220,7 @@ export default function LibraryPage() {
     const previous = lastOpenId.current;
     lastOpenId.current = openId;
     if (previous && !openId && (!document.activeElement || document.activeElement === document.body)) {
-      focusAlbumTileOrMain(previous);
+      focusAlbumEntry(previous);
     }
   }, [openId]);
 
@@ -226,7 +240,7 @@ export default function LibraryPage() {
       const keep = keepScrollFor.current === openId;
       keepScrollFor.current = null;
       if (keep) return;
-      findAlbumTile(openId, gridRef.current ?? document)?.scrollIntoView?.({ block: "nearest" });
+      revealAlbum(openId);
     });
     return () => cancelAnimationFrame(raf);
   }, [openId, openTileListed, panelCoversGrid]);
@@ -245,11 +259,11 @@ export default function LibraryPage() {
       if (active?.closest('[role="dialog"], [role="alertdialog"]')) return;
       e.preventDefault();
       if (active && panel.contains(active)) {
-        const target =
-          findAlbumTile(openId, grid) ??
-          grid.querySelector<HTMLElement>("[data-album-id]") ??
-          grid;
-        target.focus();
+        // The open album's entry, else the first in view, else the list.
+        if (revealAlbum(openId, { focus: true }) === "absent") {
+          const first = firstAlbumInView();
+          if (!first || revealAlbum(first, { focus: true }) === "absent") grid.focus();
+        }
       } else {
         panel.querySelector<HTMLElement>("[data-panel-heading]")?.focus();
       }
@@ -273,6 +287,24 @@ export default function LibraryPage() {
     if (!data) return;
     const r = await scanReturnedFolder(data);
     if (r?.outcome === "refused") toast.error("Couldn't start the scan", { description: r.reason });
+  };
+
+  const place: PlaceProps = {
+    storageKey: `mm.library.scroll.${view}`,
+    complete: loaded && !scan.canCancel,
+    isDetour,
+    results: resultsKey,
+    epoch: results.epoch,
+    noteEpoch,
+  };
+  const listProps = {
+    albums: filtered,
+    skeletonCount: query || filterKey ? 0 : skeletonCount,
+    activeJobs: activeJobsMap,
+    search: location.search,
+    state: location.state,
+    openId: albumId ?? null,
+    place,
   };
 
   // ---- Empty / loading shells -------------------------------------------
@@ -333,13 +365,7 @@ export default function LibraryPage() {
       {/* Above the list, outside what an album panel makes inert. */}
       <ScanStatus shown={scanShown} onRefused={() => void config.refetch()} />
       <div ref={rowRef} className="relative flex-1 min-h-0 flex">
-        <ScrollPersistedArea
-          ref={gridRef}
-          inert={panelCoversGrid}
-          storageKey={`mm.library.scroll.${view}`}
-          complete={loaded && !scan.canCancel}
-          isDetour={isDetour}
-        >
+        <ScrollArea ref={gridRef} inert={panelCoversGrid}>
           {scanShown.kind === "verified-empty" ? (
             <EmptyLibrary dir={libraryDir ?? config.data.library_dir} onSaved={onFolderSaved} />
           ) : filtered.length === 0 && (query || filterKey) ? (
@@ -349,19 +375,11 @@ export default function LibraryPage() {
               here={location.pathname + location.search}
             />
           ) : view === "list" ? (
-            <AlbumList
-              albums={filtered}
-              skeletonCount={query || filterKey ? 0 : skeletonCount}
-              activeJobs={activeJobsMap}
-            />
+            <AlbumList {...listProps} />
           ) : (
-            <TileGrid
-              albums={filtered}
-              skeletonCount={query || filterKey ? 0 : skeletonCount}
-              activeJobs={activeJobsMap}
-            />
+            <TileGrid {...listProps} />
           )}
-        </ScrollPersistedArea>
+        </ScrollArea>
         {openAlbum && (
           <AlbumPanel
             ref={panelRef}
@@ -614,31 +632,15 @@ function originName(from: string, checkLabel: (id: string) => string): string {
   return "previous page";
 }
 
-// ---------- scroll persistence ----------
+// ---------- the scrolling area ----------
 
-/**
- * Wraps a scrollable region and saves/restores its scrollTop in
- * sessionStorage, so leaving the Library and coming back (or a reload) finds
- * the same place. The position is restored once, when the content first has
- * the height for it; until then the clamped offset of a short list is not
- * stored over it. A complete list that no longer has the height (albums gone,
- * a larger window) goes as far down as it can. An album opened from another
- * page scrolls the list to itself; that is not where the collector left it.
- */
-function ScrollPersistedArea({
-  storageKey,
-  complete,
-  isDetour,
+/** The region the list scrolls in; the list keeps and restores the position
+ *  (components/VirtualAlbums.tsx). */
+function ScrollArea({
   children,
   ref: outerRef,
   inert = false,
 }: {
-  storageKey: string;
-  /** The list is loaded and no scan is adding to it. */
-  complete: boolean;
-  /** Whether the page shows an album opened from elsewhere. Asked at each
-   *  scroll: the visit is noted only after this has rendered. */
-  isDetour: () => boolean;
   children: React.ReactNode;
   ref?: React.Ref<HTMLDivElement>;
   /** Covered by a full-width album panel: out of the tab order and the
@@ -647,57 +649,9 @@ function ScrollPersistedArea({
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useImperativeHandle(outerRef, () => ref.current as HTMLDivElement);
-  const pending = useRef<number | null>(null);
-
-  useLayoutEffect(() => {
-    // 0 is a position too: the element is shared by both views, so the other
-    // view's offset has to be undone.
-    const saved = parseInt(sessionStorage.getItem(storageKey) ?? "", 10);
-    pending.current = Number.isNaN(saved) ? null : saved;
-  }, [storageKey]);
-
-  // After every render: the content may have just arrived.
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el || pending.current === null) return;
-    if (el.scrollHeight - el.clientHeight >= pending.current) {
-      el.scrollTop = pending.current;
-      pending.current = null;
-    }
-  });
-
-  // A complete list still too short stays so: go to its end (the browser
-  // clamps). Two frames on, since rows get their final height only once their
-  // width is measured (useElementWidth), after the first.
-  useEffect(() => {
-    if (!complete) return;
-    let raf = requestAnimationFrame(() => {
-      raf = requestAnimationFrame(() => {
-        const el = ref.current;
-        if (!el || pending.current === null || el.scrollHeight <= el.clientHeight) return;
-        el.scrollTop = pending.current;
-        pending.current = null;
-      });
-    });
-    return () => cancelAnimationFrame(raf);
-  }, [complete, storageKey]);
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const onScroll = () => {
-      // A scroll of a list that can be scrolled is the collector's.
-      if (pending.current !== null && el.scrollHeight <= el.clientHeight) return;
-      pending.current = null;
-      if (isDetour()) return;
-      sessionStorage.setItem(storageKey, String(el.scrollTop));
-    };
-    el.addEventListener("scroll", onScroll, { passive: true });
-    return () => el.removeEventListener("scroll", onScroll);
-  }, [storageKey, isDetour]);
-
   return (
     // tabIndex -1: F6 and a closing panel can land here when no tile does.
+    // The list moves itself when content changes: no scroll anchoring.
     <div
       ref={ref}
       tabIndex={-1}
@@ -705,7 +659,7 @@ function ScrollPersistedArea({
       aria-label="Albums"
       data-library-list
       inert={inert}
-      className="flex-1 min-w-0 overflow-y-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+      className="flex-1 min-w-0 overflow-y-auto [overflow-anchor:none] outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
     >
       {children}
     </div>

@@ -1,0 +1,33 @@
+{
+  "commits": {
+    "baseline": "f7109c8+harness",
+    "candidate": "f7109c8+spec-010-working-tree"
+  },
+  "cpu": "4 x Intel(R) Xeon(R) Processor @ 2.10GHz",
+  "date": "2026-12-23",
+  "display": "Xvfb virtual display",
+  "expected_ids": {
+    "first": "ef63a09e808f58ac",
+    "last": "95c38521615553f6"
+  },
+  "fixture_albums": 10000,
+  "fixture_digest": "3d838248915659f0cc35735206ef40baf150d58e826e77d1aebd18b547bfa912",
+  "fixture_matches_committed_digest": true,
+  "machine": "virtual machine or container",
+  "memory_attribution": "VmRSS of the app's process and its descendants (/proc)",
+  "memory_gb": 15.7,
+  "os": "Ubuntu 24.04.5 LTS (kernel 6.18.44-fc-v5705)",
+  "os_family": "Linux",
+  "python": "3.13.18",
+  "rendering": "software",
+  "surface": "native",
+  "tool_versions": {
+    "Pillow": "13.0.0",
+    "libsndfile": "1.2.2",
+    "mutagen": "1.48.1",
+    "numpy": "2.5.4",
+    "soundfile": "0.14.0"
+  },
+  "webview": "WebKitGTK 2.52.6-0ubuntu0.24.04.2",
+  "window": "1280x860"
+}

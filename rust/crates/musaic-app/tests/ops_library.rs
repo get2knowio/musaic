@@ -230,10 +230,13 @@ fn removal_refused(app: &App, id: &str) -> String {
 fn remove_album_refuses_while_a_scan_runs() {
     let park = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let p2 = Arc::clone(&park);
+    let held = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let h2 = Arc::clone(&held);
     let (app, s) = common::app_quiet_pool(|b| {
         b.on_scan_album(Arc::new(move |_album, _fresh| {
             let deadline = Instant::now() + Duration::from_secs(30);
             while p2.load(std::sync::atomic::Ordering::SeqCst) {
+                h2.store(true, std::sync::atomic::Ordering::SeqCst);
                 assert!(Instant::now() < deadline, "the scan was never released");
                 std::thread::sleep(Duration::from_millis(2));
             }
@@ -254,7 +257,13 @@ fn remove_album_refuses_while_a_scan_runs() {
         app.ops().library().remove_album("0000000000000000"),
         Err(OpError::NotFound { .. })
     ));
-    // A scan asked to stop still runs until it ends.
+    // A scan asked to stop still runs until it ends. It is held at an album
+    // first: one cancelled before it reads any would already be over.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !held.load(std::sync::atomic::Ordering::SeqCst) {
+        assert!(Instant::now() < deadline, "the scan never reached an album");
+        std::thread::sleep(Duration::from_millis(2));
+    }
     app.ops().scan().cancel();
     let message = removal_refused(&app, &id);
     assert!(message.contains("scan is running"), "{message}");
@@ -408,10 +417,13 @@ fn a_refused_folder_choice_changes_nothing() {
 fn set_library_dir_while_a_scan_runs_is_busy_and_saves_nothing() {
     let park = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let p2 = Arc::clone(&park);
+    let held = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let h2 = Arc::clone(&held);
     let (app, s) = common::app_quiet_pool(|b| {
         b.on_scan_album(Arc::new(move |_album, _fresh| {
             let deadline = Instant::now() + Duration::from_secs(30);
             while p2.load(std::sync::atomic::Ordering::SeqCst) {
+                h2.store(true, std::sync::atomic::Ordering::SeqCst);
                 assert!(Instant::now() < deadline, "the scan was never released");
                 std::thread::sleep(Duration::from_millis(2));
             }

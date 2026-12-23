@@ -1,5 +1,6 @@
 import { CloudOff, Music } from "lucide-react";
-import { Link, useLocation, useParams } from "react-router-dom";
+import { memo } from "react";
+import { Link } from "react-router-dom";
 import { requestPanelFocus } from "@/components/DetailSheet/panelFocus";
 import { coverUrl } from "@/lib/api";
 import { displayArtist as displayArtistField } from "@/lib/albumFields";
@@ -10,6 +11,15 @@ interface TileProps {
   album: Album;
   /** Active research request for this album (queued | running | completed-not-acted-on), if any. */
   activeJob?: Job | null;
+  /** This album's cover failed to load at its present address. */
+  coverFailed: boolean;
+  onCoverError: (address: string) => void;
+  /** The page's address parts the link carries on. */
+  search: string;
+  state: unknown;
+  isOpen: boolean;
+  /** An album is open: opening another replaces the history entry. */
+  replace: boolean;
 }
 
 /**
@@ -23,32 +33,36 @@ interface TileProps {
  * so the user can open the DetailSheet to see what we knew, when we
  * last saw it, and either wait for it to come back or remove it from
  * the library explicitly.
+ *
+ * What the link holds (`TileContent`) is redrawn only when the album or its
+ * badge changes, not at each keystroke of a search.
  */
-export default function Tile({ album, activeJob }: TileProps) {
-  const location = useLocation();
-  const { albumId: openAlbumId } = useParams<{ albumId: string }>();
-  const isOpen = openAlbumId === album.id;
-  const artist = displayArtist(album);
-  const subParts = [
-    album.year,
-    album.track_count ? `${album.track_count} tr` : "",
-  ].filter(Boolean);
+export default function Tile({
+  album,
+  activeJob,
+  coverFailed,
+  onCoverError,
+  search,
+  state,
+  isOpen,
+  replace,
+}: TileProps) {
   const isMissing = !!album.missing_since;
 
   return (
     <Link
       // Preserve current ?filter= and ?q= so opening an album doesn't drop
       // the user out of their filtered view when they come back from the sheet.
-      to={`/library/${encodeURIComponent(album.id)}${location.search}`}
-      replace={!!openAlbumId}
-      state={location.state}
+      to={`/library/${encodeURIComponent(album.id)}${search}`}
+      replace={replace}
+      state={state}
       onClick={(e) => {
         // detail 0: activated from the keyboard, not a pointer.
         if (e.detail === 0) requestPanelFocus(album.id);
       }}
       data-album-id={album.id}
       aria-current={isOpen ? "true" : undefined}
-      className={`group relative flex flex-col overflow-hidden rounded-md border bg-panel transition cursor-pointer scroll-m-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+      className={`group relative flex min-w-0 flex-col overflow-hidden rounded-md border bg-panel transition cursor-pointer scroll-m-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
         isMissing
           ? "border-warn/30 hover:border-warn/60"
           : "border-line hover:border-accent hover:-translate-y-0.5 hover:shadow-card"
@@ -59,8 +73,28 @@ export default function Tile({ album, activeJob }: TileProps) {
           : album.path
       }
     >
+      <TileContent album={album} activeJob={activeJob} coverFailed={coverFailed} onCoverError={onCoverError} />
+    </Link>
+  );
+}
+
+const TileContent = memo(function TileContent({
+  album,
+  activeJob,
+  coverFailed,
+  onCoverError,
+}: Pick<TileProps, "album" | "activeJob" | "coverFailed" | "onCoverError">) {
+  const artist = displayArtist(album);
+  const subParts = [
+    album.year,
+    album.track_count ? `${album.track_count} tr` : "",
+  ].filter(Boolean);
+  const isMissing = !!album.missing_since;
+
+  return (
+    <>
       <div className={`relative aspect-square bg-bg-2 ${isMissing ? "grayscale opacity-50" : ""}`}>
-        <CoverImage album={album} />
+        <CoverImage album={album} failed={coverFailed} onError={onCoverError} />
         {/* Research overlay: tells the user at a glance which albums already
             have a job queued/running/awaiting-review, so they don't double-
             queue while they're triaging the library. Hidden on Missing
@@ -92,26 +126,33 @@ export default function Tile({ album, activeJob }: TileProps) {
           <span className="sr-only">, not seen on disk since {formatMissingDate(album.missing_since!)}</span>
         </span>
       )}
-      <div className={`p-2.5 min-h-[64px] ${isMissing ? "opacity-60" : ""}`}>
+      <div data-caption className={`p-2.5 min-h-[64px] ${isMissing ? "opacity-60" : ""}`}>
         <div className="text-md font-medium truncate" title={album.title ?? album.dir_name}>
           {album.title || album.dir_name}
         </div>
         <div className="text-sm text-fg-3 truncate" title={artist}>
           {artist}
         </div>
-        {subParts.length > 0 && (
-          <div className="mono text-xs text-fg-4 mt-0.5 tabular-nums">
-            {subParts.join(" · ")}
-          </div>
-        )}
+        {/* Kept when empty: every tile is the same height. */}
+        <div className="mono text-xs text-fg-4 mt-0.5 tabular-nums empty:before:content-['\00a0']">
+          {subParts.join(" · ")}
+        </div>
       </div>
-    </Link>
+    </>
   );
-}
+});
 
-function CoverImage({ album }: { album: Album }) {
+function CoverImage({
+  album,
+  failed,
+  onError,
+}: {
+  album: Album;
+  failed: boolean;
+  onError: (address: string) => void;
+}) {
   const hasCover = album.has_embedded_cover || album.cover_file !== null;
-  if (!hasCover) {
+  if (!hasCover || failed) {
     return (
       <div className="w-full h-full grid place-items-center text-fg-4">
         <Music className="w-8 h-8" />
@@ -120,15 +161,12 @@ function CoverImage({ album }: { album: Album }) {
   }
   return (
     <img
+      key={coverUrl(album)}
       src={coverUrl(album)}
       alt=""
       loading="lazy"
       className="w-full h-full object-cover"
-      onError={(e) => {
-        // Cover endpoint returned 404 — replace with placeholder
-        e.currentTarget.style.display = "none";
-        e.currentTarget.parentElement?.classList.add("cover-failed");
-      }}
+      onError={() => onError(coverUrl(album))}
     />
   );
 }

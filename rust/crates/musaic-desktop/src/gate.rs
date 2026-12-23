@@ -68,7 +68,11 @@
 //!   `POST /__musaic/selftest/{cmd}` lets the hidden-window tests hold a
 //!   piece of work and send a quit request down the same paths the close
 //!   button and the app menu's Quit use (lib.rs, [`Hooks::selftest`]).
-//!   Same checks as the reveal endpoints.
+//!   Same checks as the reveal endpoints; then 404 outside a selftest run,
+//!   before the body is read; then a 1 MiB cap on the body (413).
+//!   `bench-sample` appends its body, one JSON object, to the report (the
+//!   Library benchmark, scripts/bench): 400 when it is not one, 500 when the
+//!   report cannot be written. The other controls take no body.
 //!
 //! Order, outermost first: this layer → musaic-api's Host / Origin check →
 //! launch token → routes.
@@ -176,6 +180,21 @@ pub enum DialogKind {
     Alert,
 }
 
+/// Why a selftest control did not do what was asked.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SelftestError {
+    /// The request made no sense: 400 with the reason.
+    Malformed(String),
+    /// What was to be kept could not be written: 500.
+    WriteFailed,
+}
+
+impl From<String> for SelftestError {
+    fn from(reason: String) -> Self {
+        SelftestError::Malformed(reason)
+    }
+}
+
 /// What the gate calls back into (the Tauri side, or a test double).
 pub trait Hooks: Send + Sync {
     /// A second launch asked this instance to come to the front.
@@ -209,15 +228,20 @@ pub trait Hooks: Send + Sync {
     fn menu_state(&self, _items: Vec<crate::menu::ItemState>) {}
     /// An authenticated request reached the backend (selftest bookkeeping).
     fn seen(&self, _method: &Method, _path: &str) {}
-    /// A selftest control (`POST /__musaic/selftest/{cmd}?{query}`).
-    /// `None`: not a selftest run, answered 404 (the default). `Err` is a
-    /// 400 with the reason.
+    /// Whether this run was started with `--selftest-report`: without it
+    /// no selftest control exists and no body is read.
+    fn is_selftest_run(&self) -> bool {
+        false
+    }
+    /// A selftest control (`POST /__musaic/selftest/{cmd}?{query}`) with the
+    /// request's body. `None`: no such control, answered 404 (the default).
     fn selftest(
         &self,
         _cmd: &str,
         _query: Option<&str>,
+        _body: &[u8],
         _app: &AppState,
-    ) -> Option<Result<serde_json::Value, String>> {
+    ) -> Option<Result<serde_json::Value, SelftestError>> {
         None
     }
 }
@@ -352,19 +376,7 @@ pub async fn guard(State(gate): State<Arc<Gate>>, req: Request, next: Next) -> R
         if req.method() != Method::POST || !gate.launch.origin_is_self(h) {
             return with_csp(detail(StatusCode::FORBIDDEN, "Forbidden"));
         }
-        let r = match gate.hooks.selftest(cmd, req.uri().query(), &gate.app) {
-            None => detail(StatusCode::NOT_FOUND, "Not Found"),
-            Some(Err(e)) => detail(StatusCode::BAD_REQUEST, &e),
-            Some(Ok(v)) => {
-                let mut r = Response::new(Body::from(v.to_string()));
-                r.headers_mut().insert(
-                    header::CONTENT_TYPE,
-                    HeaderValue::from_static("application/json"),
-                );
-                r
-            }
-        };
-        return with_csp(r);
+        return with_csp(selftest(&gate, cmd, req).await);
     }
     if gate.launch.authorizes(req.headers()) {
         gate.hooks.seen(req.method(), &path);
@@ -373,6 +385,35 @@ pub async fn guard(State(gate): State<Arc<Gate>>, req: Request, next: Next) -> R
 }
 
 const DIALOG_BODY_LIMIT: usize = 16 * 1024;
+/// A benchmark sample holds a few thousand frame times; this is far above.
+const SELFTEST_BODY_LIMIT: usize = 1024 * 1024;
+
+async fn selftest(gate: &Gate, cmd: &str, req: Request) -> Response {
+    let not_found = || detail(StatusCode::NOT_FOUND, "Not Found");
+    if !gate.hooks.is_selftest_run() {
+        return not_found();
+    }
+    let query = req.uri().query().map(str::to_owned);
+    let Ok(body) = axum::body::to_bytes(req.into_body(), SELFTEST_BODY_LIMIT).await else {
+        return detail(StatusCode::PAYLOAD_TOO_LARGE, "Body too large");
+    };
+    match gate.hooks.selftest(cmd, query.as_deref(), &body, &gate.app) {
+        None => not_found(),
+        Some(Err(SelftestError::Malformed(e))) => detail(StatusCode::BAD_REQUEST, &e),
+        Some(Err(SelftestError::WriteFailed)) => detail(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Couldn't write the selftest report.",
+        ),
+        Some(Ok(v)) => {
+            let mut r = Response::new(Body::from(v.to_string()));
+            r.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            );
+            r
+        }
+    }
+}
 
 async fn menu_state(gate: &Gate, req: Request) -> Response {
     let Ok(bytes) = axum::body::to_bytes(req.into_body(), crate::menu::STATE_BODY_LIMIT).await

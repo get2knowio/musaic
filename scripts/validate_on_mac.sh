@@ -20,6 +20,8 @@
 # and calls stop_app after: the first of them that runs starts the desktop app
 # on a scratch config directory and a copy of the synthetic library (never
 # ~/.musaic, never a real library, keys in memory, no network).
+# MUSAIC_CHECK_LIBRARY names another generated folder to copy instead (for
+# checks that need a large collection).
 #
 # Every run writes a report under rust/target/mac-validation/ (gitignored) and
 # exits 1 if any check failed. Works with the bash that macOS ships (3.2).
@@ -109,12 +111,13 @@ manual() { # <id> <title> <instructions>
 }
 
 # The desktop app on a scratch config directory, with a copy of the synthetic
-# library to choose as the music folder. Prints (and copies) that folder.
+# library (or MUSAIC_CHECK_LIBRARY) to choose as the music folder. Prints (and
+# copies) that folder.
 start_app() {
   if [ "$NO_APP" = 1 ] || [ -n "$APP_PID" ]; then return 0; fi
-  local src="$ROOT/rust/testdata/synthetic-library/library"
+  local src="${MUSAIC_CHECK_LIBRARY:-$ROOT/rust/testdata/synthetic-library/library}"
   if [ ! -d "$src" ]; then
-    echo "   The synthetic library is not generated (run the ci-macos checks first, or see CLAUDE.md)." >&2
+    echo "   No music folder at $src (run the ci-macos checks first, or see CLAUDE.md)." >&2
     return 1
   fi
   APP_TMP="$(mktemp -d)"

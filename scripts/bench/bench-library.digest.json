@@ -1,0 +1,11 @@
+{
+  "count": 10000,
+  "library_digest": "3d838248915659f0cc35735206ef40baf150d58e826e77d1aebd18b547bfa912",
+  "tool_versions": {
+    "Pillow": "13.0.0",
+    "libsndfile": "1.2.2",
+    "mutagen": "1.48.1",
+    "numpy": "2.5.4",
+    "soundfile": "0.14.0"
+  }
+}

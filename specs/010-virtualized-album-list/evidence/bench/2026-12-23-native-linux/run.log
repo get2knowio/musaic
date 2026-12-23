@@ -1,0 +1,67 @@
+03:17:14Z launch baseline rows unprepared rep 1 attempt 1 port 21957
+03:30:25Z   791 s, valid
+03:30:25Z launch baseline rows prepared rep 1 attempt 1 port 21957
+03:43:17Z   772 s, valid
+03:43:17Z launch candidate rows unprepared rep 1 attempt 1 port 24017
+03:44:01Z   43 s, valid
+03:44:01Z launch candidate rows prepared rep 1 attempt 1 port 24017
+03:44:44Z   43 s, valid
+03:44:45Z launch baseline tiles unprepared rep 1 attempt 1 port 21240
+04:14:33Z   1788 s, valid
+04:14:33Z launch baseline tiles prepared rep 1 attempt 1 port 21240
+04:40:31Z   1558 s, valid
+04:40:31Z launch candidate tiles unprepared rep 1 attempt 1 port 22280
+04:41:09Z   38 s, valid
+04:41:10Z launch candidate tiles prepared rep 1 attempt 1 port 22280
+04:41:46Z   36 s, valid
+04:41:46Z launch candidate rows unprepared rep 2 attempt 1 port 21745
+04:42:29Z   42 s, valid
+04:42:29Z launch candidate rows prepared rep 2 attempt 1 port 21745
+04:43:09Z   40 s, valid
+04:43:09Z launch baseline rows unprepared rep 2 attempt 1 port 28825
+04:56:11Z   782 s, valid
+04:56:12Z launch baseline rows prepared rep 2 attempt 1 port 28825
+05:09:36Z   804 s, valid
+05:09:36Z launch candidate tiles unprepared rep 2 attempt 1 port 27749
+05:10:10Z   34 s, valid
+05:10:10Z launch candidate tiles prepared rep 2 attempt 1 port 27749
+05:10:42Z   32 s, valid
+05:10:42Z launch baseline tiles unprepared rep 2 attempt 1 port 26274
+05:10:56Z launch baseline rows unprepared rep 3 attempt 1 port 21581
+05:23:47Z   771 s, valid
+05:23:47Z launch baseline rows prepared rep 3 attempt 1 port 21581
+05:37:14Z   806 s, valid
+05:37:14Z launch candidate rows unprepared rep 3 attempt 1 port 25171
+05:37:54Z   40 s, valid
+05:37:54Z launch candidate rows prepared rep 3 attempt 1 port 25171
+05:38:36Z   41 s, valid
+05:38:36Z launch candidate rows unprepared rep 4 attempt 1 port 31305
+05:39:17Z   41 s, valid
+05:39:18Z launch candidate rows prepared rep 4 attempt 1 port 31305
+05:39:59Z   41 s, valid
+05:39:59Z launch baseline rows unprepared rep 4 attempt 1 port 20631
+05:53:44Z   825 s, valid
+05:53:44Z launch baseline rows prepared rep 4 attempt 1 port 20631
+06:08:46Z   901 s, valid
+06:08:46Z launch baseline rows unprepared rep 5 attempt 1 port 30283
+06:24:00Z   914 s, valid
+06:24:00Z launch baseline rows prepared rep 5 attempt 1 port 30283
+06:37:48Z   828 s, valid
+06:37:48Z launch candidate rows unprepared rep 5 attempt 1 port 21843
+06:38:33Z   45 s, valid
+06:38:33Z launch candidate rows prepared rep 5 attempt 1 port 21843
+06:39:16Z   43 s, valid
+06:39:16Z all configurations measured
+06:39:23Z launch candidate tiles unprepared rep 3 attempt 1 port 29447
+06:40:00Z   37 s, valid
+06:40:01Z launch candidate tiles prepared rep 3 attempt 1 port 29447
+06:40:38Z   38 s, valid
+06:40:39Z launch candidate tiles unprepared rep 4 attempt 1 port 21486
+06:41:17Z   39 s, valid
+06:41:17Z launch candidate tiles prepared rep 4 attempt 1 port 21486
+06:41:54Z   37 s, valid
+06:41:55Z launch candidate tiles unprepared rep 5 attempt 1 port 23919
+06:42:32Z   37 s, valid
+06:42:32Z launch candidate tiles prepared rep 5 attempt 1 port 23919
+06:43:10Z   37 s, valid
+06:43:10Z all configurations measured
