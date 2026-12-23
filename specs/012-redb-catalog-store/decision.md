@@ -241,9 +241,9 @@ one author. Format: version 3; the major versions of the last two years each bro
 code. By default one process holds the file exclusively; other modes exist and were not measured.
 Default cache 1 GiB.
 
-**The prototype's commit**: `PLACEHOLDER-PROTOTYPE-COMMIT` (the parent session commits and pushes
-it, records the id here and in `scripts/bench/store/README.md`, and then removes the prototype
-from what is merged).
+**The prototype's commit**: `c2ef25b1a6fed8dc558aea45d0fa6ca79c92d987`. It holds
+`rust/crates/musaic-db-proto` and the redb half of the harness, which are not in what is merged.
+`scripts/bench/store/README.md` says how to fetch it.
 
 ## 7. Recommendation
 
@@ -289,3 +289,14 @@ claim the second series showed no cost).
 - The UI: no measure here is what a person sees.
 - Whether a better prototype design would remove the slower rows.
 - A pull request and CI run (the run that wrote this could not push).
+
+## 9. The owner's answer
+
+2026-12-23: the owner answered **stay on SQLite**. There is no migration and no amendment to the
+constitution.
+
+The owner's condition was that staying must not require unsafe code. It does not. Musaic's own
+crates forbid `unsafe` (`unsafe_code = "forbid"` in `rust/Cargo.toml`). Both stores have unsafe
+code beneath them, as dependencies: SQLite is a C library behind `rusqlite`, and redb uses
+`unsafe` for file locking, file reads and a faster hash. So the condition does not tell the two
+apart.

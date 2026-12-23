@@ -1,5 +1,5 @@
 //! The least a program does with the app's store: open, write, read. Built to
-//! measure build time and binary size, against its redb counterpart.
+//! measure build time and binary size.
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::env::args()

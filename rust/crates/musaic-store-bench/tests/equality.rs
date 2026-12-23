@@ -7,8 +7,7 @@ use musaic_db::{Db, open_connection};
 use musaic_store_bench::canonical::{difference, sorted};
 use musaic_store_bench::fixture::{Params, generate, invented_albums};
 use musaic_store_bench::run::{self, Job};
-use musaic_store_bench::stores::redb;
-use musaic_store_bench::stores::sqlite::{Sqlite, content};
+use musaic_store_bench::stores::sqlite::Sqlite;
 use musaic_store_bench::stores::{Connection, Input, Measured, Store, Workload};
 use serde_json::{Value, json};
 
@@ -238,58 +237,17 @@ fn a_failure_stays_on_record_until_the_same_entry_passes() {
     // The call does not reach its end.
     let cut = std::panic::catch_unwind(|| {
         call(vec![
-            Box::new(Fixed("redb, default", false)),
+            Box::new(Fixed("other, default", false)),
             Box::new(CutOff),
         ]);
     });
     assert!(cut.is_err());
-    assert_eq!(held(), ["findings_list (redb, default)"]);
+    assert_eq!(held(), ["findings_list (other, default)"]);
     // Another store passing the same workload says nothing about this one.
     call(vec![Box::new(Fixed("sqlite, default", true))]);
-    assert_eq!(held(), ["findings_list (redb, default)"]);
-    call(vec![Box::new(Fixed("redb, default", false))]);
+    assert_eq!(held(), ["findings_list (other, default)"]);
+    call(vec![Box::new(Fixed("other, default", false))]);
     assert_eq!(held().len(), 1);
-    call(vec![Box::new(Fixed("redb, default", true))]);
+    call(vec![Box::new(Fixed("other, default", true))]);
     assert!(held().is_empty());
-}
-
-#[test]
-fn the_candidate_answers_every_workload_as_sqlite_does() {
-    let catalog = Catalog::new();
-    let master = catalog.master();
-    redb::fill(&master.join("library.db"), &master.join("catalog.redb")).unwrap();
-    assert_eq!(
-        difference(
-            &content(&master.join("library.db")).unwrap(),
-            &redb::content(&master.join("catalog.redb")).unwrap()
-        ),
-        None
-    );
-    for workload in Workload::ALL {
-        let reference = catalog.reference(workload);
-        // For a write the answer holds the content afterwards.
-        run::check(
-            &mut redb::Redb::default(),
-            workload,
-            &catalog.input,
-            catalog.tmp.path(),
-            &master,
-            &reference,
-        )
-        .unwrap_or_else(|why| panic!("{}: {why}", workload.id()));
-        // The one series whose samples share a handle and a copy.
-        if workload != Workload::WorkChange {
-            continue;
-        }
-        let samples = run::measure(
-            &mut redb::Redb::default(),
-            workload,
-            &catalog.input,
-            catalog.tmp.path(),
-            &master,
-            1,
-        )
-        .unwrap_or_else(|why| panic!("{}: {why}", workload.id()));
-        assert!(!samples.is_empty());
-    }
 }

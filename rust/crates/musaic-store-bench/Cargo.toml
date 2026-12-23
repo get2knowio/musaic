@@ -13,12 +13,9 @@ default-run = "musaic-store-bench"
 default = ["harness"]
 harness = [
     "dep:musaic-api",
-    "dep:musaic-db-proto",
-    "dep:musaic-secrets",
     "dep:musaic-scan",
     "dep:musaic-services",
     "dep:rusqlite",
-    "dep:serde",
     "dep:serde_json",
     "dep:tempfile",
 ]
@@ -27,12 +24,9 @@ harness = [
 musaic-api = { path = "../musaic-api", optional = true }
 musaic-core = { path = "../musaic-core" }
 musaic-db = { path = "../musaic-db" }
-musaic-db-proto = { path = "../musaic-db-proto", optional = true }
 musaic-scan = { path = "../musaic-scan", optional = true }
-musaic-secrets = { path = "../musaic-secrets", optional = true }
 musaic-services = { path = "../musaic-services", optional = true }
 rusqlite = { workspace = true, optional = true }
-serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
 

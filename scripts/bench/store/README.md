@@ -63,23 +63,36 @@ dropped with `dd iflag=nocache` before each sample. SQLite's reads and `work_cha
 are taken both with a connection opened inside the time (`per_op`, as the app does)
 and with one already open.
 
-Recovery after a killed writer is measured by an ignored test on the same prepared folder,
-which appends to `samples.jsonl`:
+### The redb prototype and the recovery test
+
+SQLite was once measured beside a redb prototype, and the catalog stayed on SQLite
+(`specs/012-redb-catalog-store/decision.md`). The prototype is not in this tree. Two things
+work only at the commit that holds it:
+
+- `run --store redb`, `--store both` and `--store redb-quick-repair`. Here they stop with a
+  message naming the commit.
+- Recovery after a killed writer, on both stores, by an ignored test on the same prepared
+  folder, which appends to `samples.jsonl`:
+
+  ```bash
+  MUSAIC_STORE_BENCH_WORK="$SCRATCH/work" cargo test --release -p musaic-store-bench \
+      --test recovery -- --ignored
+  ```
+
+**The prototype's commit**: `c2ef25b1a6fed8dc558aea45d0fa6ca79c92d987`. Fetch it by its id:
 
 ```bash
-MUSAIC_STORE_BENCH_WORK="$SCRATCH/work" cargo test --release -p musaic-store-bench \
-    --test recovery -- --ignored
+git fetch origin c2ef25b1a6fed8dc558aea45d0fa6ca79c92d987 && git checkout c2ef25b1a6fed8dc558aea45d0fa6ca79c92d987
 ```
 
-`--store redb`, `--store both` and `--store redb-quick-repair` work only at the commit that holds the prototype;
-`specs/012-redb-catalog-store/decision.md` records it.
-
-**The prototype's commit**: `PLACEHOLDER-PROTOTYPE-COMMIT`. Once the pull request is merged without
-the prototype, fetch it from the pull request's ref:
+If the server does not serve it by id (its branch is gone), fetch the pull request's ref
+first:
 
 ```bash
-git fetch origin pull/PLACEHOLDER-PR-NUMBER/head && git checkout PLACEHOLDER-PROTOTYPE-COMMIT
+git fetch origin pull/PLACEHOLDER-PR-NUMBER/head && git checkout c2ef25b1a6fed8dc558aea45d0fa6ca79c92d987
 ```
+
+Run the procedure above from that checkout, with a fresh `prepare`.
 
 `build --only TARGET:STORE` makes one target (`store-crate`, `minimal-binary`, `app`),
 so that each call stays short. It builds into `$SCRATCH/work/build-target` and removes
@@ -94,8 +107,8 @@ python3 scripts/bench/store/inventory.py --check specs/012-redb-catalog-store/in
 ## Time and disk
 
 As observed on 4 cores (2.1 GHz): the collection takes under a minute and 306 MB, `prepare`
-under a minute and 1.1 GB, a full `run --store sqlite` about 5 minutes and `--store both` about
-20 (the start-up copy is most of it), and `build` about 25 minutes. Allow 15 GB of free disk
+under a minute and 1.1 GB, a full `run --store sqlite` about 5 minutes (at the prototype's commit,
+`--store both` about 20; the start-up copy is most of it), and `build` about 25 minutes. Allow 15 GB of free disk
 for the builds and the copies.
 
 ## Cleaning up

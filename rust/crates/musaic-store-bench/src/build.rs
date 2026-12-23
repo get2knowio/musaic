@@ -1,6 +1,6 @@
 //! `build`: clean and incremental release build times, stripped binary sizes
-//! and dependency counts. Each store's crate, one minimal program each, and
-//! the app, which only exists with SQLite.
+//! and dependency counts. The store's crate, a minimal program on it, and
+//! the app.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -48,22 +48,6 @@ pub const TARGETS: &[Target] = &[
         package: "musaic-store-bench",
         binary: Some("minimal-sqlite"),
         touched: "musaic-db/src/lib.rs",
-    },
-    Target {
-        target: "store-crate",
-        store: "redb",
-        args: &["-p", "musaic-db-proto"],
-        package: "musaic-db-proto",
-        binary: None,
-        touched: "musaic-db-proto/src/lib.rs",
-    },
-    Target {
-        target: "minimal-binary",
-        store: "redb",
-        args: &["-p", "musaic-db-proto", "--bin", "minimal-redb"],
-        package: "musaic-db-proto",
-        binary: Some("minimal-redb"),
-        touched: "musaic-db-proto/src/lib.rs",
     },
     Target {
         target: "app",

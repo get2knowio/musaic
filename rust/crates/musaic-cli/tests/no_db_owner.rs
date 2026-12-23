@@ -89,22 +89,10 @@ fn the_app_links_no_measurement_crate() {
     let meta = metadata();
     for app in ["musaic-app", "musaic-api", "musaic-desktop", "musaic-cli"] {
         let c = closure(&meta, app);
-        for banned in ["musaic-store-bench", "musaic-db-proto", "redb"] {
+        for banned in ["musaic-store-bench", "redb"] {
             assert!(!c.contains(banned), "{app} must not depend on {banned}");
         }
     }
     // The closure does see what a crate depends on, so the check can fail.
     assert!(closure(&meta, "musaic-store-bench").contains("musaic-db"));
-}
-
-#[test]
-fn the_prototype_shares_no_engine() {
-    let c = closure(&metadata(), "musaic-db-proto");
-    for banned in ["musaic-db", "rusqlite"] {
-        assert!(
-            !c.contains(banned),
-            "musaic-db-proto must not depend on {banned}"
-        );
-    }
-    assert!(c.contains("redb"));
 }

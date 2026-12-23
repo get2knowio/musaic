@@ -195,3 +195,7 @@ The dependency counts come from `cargo tree -e normal`, not `cargo metadata`.
 `redb` and the two new members. `scripts/desktop_notices.py` asks `cargo about` for the desktop
 crate's dependencies only, so `redb` is not in the notices; the script itself was not run
 (`cargo-about` is not installed here).
+
+## Final gate
+
+PLACEHOLDER-FINAL-GATE

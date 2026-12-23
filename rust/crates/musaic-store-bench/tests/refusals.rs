@@ -113,3 +113,22 @@ fn has_no_other_commands_or_options() {
         assert!(!bench(home.path(), args).status.success(), "{args:?}");
     }
 }
+
+#[test]
+fn the_stores_that_needed_the_prototype_say_where_it_is() {
+    let home = tempfile::tempdir().unwrap();
+    let work = home.path().join("fresh");
+    let work = work.to_str().unwrap();
+    for store in ["redb", "both", "redb-quick-repair"] {
+        let out = bench(
+            home.path(),
+            &["run", "--work", work, "--store", store, "--runs", "1"],
+        );
+        let text = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{store} was accepted");
+        assert!(
+            text.contains("c2ef25b1a6fed8dc558aea45d0fa6ca79c92d987"),
+            "{store}: {text}"
+        );
+    }
+}

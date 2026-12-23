@@ -54,7 +54,7 @@ docs/                    design notes (desktop.md: the shell, packaging, quittin
 | `musaic-cli` | The bundled `musaic-cli`: the stdio MCP server, `call`, `doctor`, `setup`/`uninstall` (and `--skill`), `catalog --check`. It must not link `musaic-db`, `rusqlite`, `musaic-app` or `musaic-api` (`tests/no_db_owner.rs`) |
 | `musaic-desktop` | The Tauri 2 shell: single-instance lock, loopback server, navigation lock, native dialogs, reveal in file manager, the Claude Desktop hand-off (`POST /__musaic/connect/claude-desktop`: opens one generated file), window state, quit handling |
 | `musaic-testdata` | Dev-only: locates public test data and the optional private test data |
-| `musaic-store-bench` | Dev-only: measures the catalog store on a generated catalog (`scripts/bench/store/README.md`); nothing the app ships depends on it |
+| `musaic-store-bench` | Dev-only: measures the catalog store on a generated catalog (`scripts/bench/store/README.md`); nothing the app ships depends on it. The redb prototype once measured beside SQLite is not in the tree: that README names the commit that holds it |
 
 ## Commands
 

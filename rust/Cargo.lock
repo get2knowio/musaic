@@ -2886,18 +2886,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "musaic-db-proto"
-version = "0.2.0-rc.2"
-dependencies = [
- "musaic-core",
- "redb",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "musaic-desktop"
 version = "0.2.0-rc.2"
 dependencies = [
@@ -3094,12 +3082,9 @@ dependencies = [
  "musaic-checks",
  "musaic-core",
  "musaic-db",
- "musaic-db-proto",
  "musaic-scan",
- "musaic-secrets",
  "musaic-services",
  "rusqlite",
- "serde",
  "serde_json",
  "tempfile",
 ]
@@ -3945,15 +3930,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "538895ccf2006b473aafbe8d72770e21038961ab67aae34f3c577485fc703a7d"
 dependencies = [
  "rustfft",
-]
-
-[[package]]
-name = "redb"
-version = "5.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ef6032b210f6fbd634cb44e40f960d25b7b48f93f7e6a7d4b4e30692f5c7717c"
-dependencies = [
- "libc",
 ]
 
 [[package]]

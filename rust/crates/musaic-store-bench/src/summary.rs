@@ -128,29 +128,6 @@ fn build_table(out: &mut String, builds: &[Value]) {
             whole(median_of(rows, "dependency_count")),
         );
     }
-    let of = |target: &str, store: &str, key: &str| {
-        groups
-            .get(&(target.to_owned(), store.to_owned()))
-            .and_then(|rows| median_of(rows, key))
-    };
-    let estimate = |key: &str| {
-        Some(
-            of("app", "sqlite", key)? - of("minimal-binary", "sqlite", key)?
-                + of("minimal-binary", "redb", key)?,
-        )
-    };
-    if let Some(size) = estimate("binary_bytes") {
-        let _ = writeln!(
-            out,
-            "| app-estimated | redb | - | {} | {} | {size:.0} | - |",
-            tenth(estimate("clean_build_s")),
-            tenth(estimate("incremental_build_s")),
-        );
-        out.push_str(
-            "\n`app-estimated` is not a build: it is the app with SQLite, less the minimal SQLite \
-             program's figure, plus the minimal redb program's.\n",
-        );
-    }
 }
 
 /// Write `summary.md` from what the work folder holds.

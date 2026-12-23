@@ -1,24 +1,23 @@
 //! The command line. It takes `prepare`, `run`, `build` and `summary` and
 //! refuses anything else. `run` starts one child process of itself per
-//! workload, store and setting, so that each has its own peak memory.
+//! workload, so that each has its own peak memory.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::SystemTime;
 
-use musaic_db_proto::Options;
 use musaic_store_bench::prepare::{Prepared, write_json};
 use musaic_store_bench::run::{self, Job};
-use musaic_store_bench::stores::{Store, Workload, redb::Redb, sqlite::Sqlite};
+use musaic_store_bench::stores::{Workload, sqlite::Sqlite};
 use musaic_store_bench::{Result, build, prepare, scratch, summary, text};
 use serde_json::{Value, json};
 
-/// Set in a child: `check:<workload>:<store>:<setting>` or `measure:...`.
+/// Set in a child: `check:<workload>` or `measure:<workload>`.
 const CHILD: &str = "MUSAIC_STORE_BENCH_CHILD";
 
 const USAGE: &str = "usage:
   musaic-store-bench prepare --library DIR --work DIR
-  musaic-store-bench run --work DIR --store sqlite|redb|both|redb-quick-repair --runs N [--workloads A,B]
+  musaic-store-bench run --work DIR --store sqlite --runs N [--workloads A,B]
   musaic-store-bench build --work DIR [--only TARGET:STORE] [--runs N]
   musaic-store-bench summary --work DIR";
 
@@ -48,44 +47,25 @@ fn number(value: &str) -> Result<usize> {
         .map_err(|_| format!("{value} is not a number"))
 }
 
-/// The stores and settings a `--store` value stands for, in the order they
-/// take turns.
-fn settings(store: &str) -> Result<Vec<(&'static str, &'static str)>> {
-    const SQLITE: (&str, &str) = ("sqlite", "default");
-    const REDB: [(&str, &str); 2] = [("redb", "default"), ("redb", "64MiB")];
-    match store {
-        "sqlite" => Ok(vec![SQLITE]),
-        "redb" => Ok(REDB.to_vec()),
-        "both" => Ok([SQLITE].into_iter().chain(REDB).collect()),
-        "redb-quick-repair" => Ok(vec![("redb", "quick_repair")]),
-        other => Err(format!("unknown store {other}\n{USAGE}")),
-    }
-}
+/// The commit that holds the redb prototype, which was measured beside SQLite
+/// and not kept.
+const PROTOTYPE_COMMIT: &str = "c2ef25b1a6fed8dc558aea45d0fa6ca79c92d987";
 
-fn store_of(name: &str, setting: &str) -> Result<Box<dyn Store>> {
-    let options = match setting {
-        "64MiB" => Options {
-            cache_bytes: Some(64 * 1024 * 1024),
-            quick_repair: false,
-        },
-        "quick_repair" => Options {
-            cache_bytes: None,
-            quick_repair: true,
-        },
-        _ => Options::default(),
-    };
-    match name {
-        "sqlite" => Ok(Box::new(Sqlite::default())),
-        "redb" => Ok(Box::new(Redb::with(options))),
-        other => Err(format!("unknown store {other}")),
+/// That `--store` names the store this harness measures.
+fn known_store(store: &str) -> Result<()> {
+    match store {
+        "sqlite" => Ok(()),
+        "redb" | "both" | "redb-quick-repair" => Err(format!(
+            "--store {store} needs the redb prototype, which is only at commit \
+             {PROTOTYPE_COMMIT} (see scripts/bench/store/README.md)"
+        )),
+        other => Err(format!("unknown store {other}\n{USAGE}")),
     }
 }
 
 /// A job that runs each half in a child process.
 struct Child {
     work: PathBuf,
-    store: &'static str,
-    setting: &'static str,
     runs: usize,
     commit: String,
     machine: String,
@@ -94,14 +74,11 @@ struct Child {
 impl Child {
     fn start(&self, role: &str, workload: Workload) -> Result<String> {
         let out = Command::new(std::env::current_exe().map_err(text)?)
-            .args(["run", "--store", "both", "--runs"])
+            .args(["run", "--store", "sqlite", "--runs"])
             .arg(self.runs.to_string())
             .arg("--work")
             .arg(&self.work)
-            .env(
-                CHILD,
-                format!("{role}:{}:{}:{}", workload.id(), self.store, self.setting),
-            )
+            .env(CHILD, format!("{role}:{}", workload.id()))
             .output()
             .map_err(text)?;
         if !out.status.success() {
@@ -113,7 +90,7 @@ impl Child {
 
 impl Job for Child {
     fn label(&self) -> String {
-        format!("{}, {}", self.store, self.setting)
+        "sqlite, default".to_owned()
     }
 
     fn check(&mut self, workload: Workload) -> Result<()> {
@@ -128,7 +105,7 @@ impl Job for Child {
         out.lines()
             .map(|line| {
                 let mut sample: Value = serde_json::from_str(line).map_err(text)?;
-                sample["cache_setting"] = json!(self.setting);
+                sample["cache_setting"] = json!("default");
                 sample["commit"] = json!(self.commit);
                 sample["machine"] = json!(self.machine);
                 sample["at_unix"] = json!(at);
@@ -141,14 +118,14 @@ impl Job for Child {
 fn child(role: &str, work: &Path, runs: usize) -> Result<()> {
     let mut parts = role.split(':');
     let mut next = || parts.next().ok_or("a child without its role");
-    let (what, workload, name, setting) = (next()?, next()?, next()?, next()?);
+    let (what, workload) = (next()?, next()?);
     let workload = Workload::from_id(workload).ok_or("an unknown workload")?;
     let prepared = Prepared::open(work)?;
     let input = prepared.input(workload)?;
-    let mut store = store_of(name, setting)?;
+    let mut store = Sqlite::default();
     if what == "check" {
         return run::check(
-            store.as_mut(),
+            &mut store,
             workload,
             &input,
             &prepared.work,
@@ -157,7 +134,7 @@ fn child(role: &str, work: &Path, runs: usize) -> Result<()> {
         );
     }
     let mut lines = run::measure(
-        store.as_mut(),
+        &mut store,
         workload,
         &input,
         &prepared.work,
@@ -172,28 +149,19 @@ fn child(role: &str, work: &Path, runs: usize) -> Result<()> {
     Ok(())
 }
 
-fn run_all(work: &Path, store: &str, runs: usize, workloads: &[Workload]) -> Result<()> {
+fn run_all(work: &Path, runs: usize, workloads: &[Workload]) -> Result<()> {
     let prepared = Prepared::open(work)?;
     prepared.verify()?;
-    let chosen = settings(store)?;
     let (commit, machine) = (run::commit(), run::machine());
     let mut sizes = prepare::read_json(&prepared.work.join("sizes.json")).unwrap_or(json!({}));
-    let mut jobs: Vec<Box<dyn Job>> = Vec::new();
-    for (name, setting) in chosen {
-        if setting == "default" {
-            let mut measured = store_of(name, setting)?;
-            sizes[name] = run::sizes(measured.as_mut(), &prepared.work, &prepared.master)?;
-        }
-        jobs.push(Box::new(Child {
-            work: prepared.work.clone(),
-            store: name,
-            setting,
-            runs,
-            commit: commit.clone(),
-            machine: machine.clone(),
-        }));
-    }
+    sizes["sqlite"] = run::sizes(&mut Sqlite::default(), &prepared.work, &prepared.master)?;
     write_json(&prepared.work.join("sizes.json"), &sizes)?;
+    let mut jobs: Vec<Box<dyn Job>> = vec![Box::new(Child {
+        work: prepared.work.clone(),
+        runs,
+        commit,
+        machine,
+    })];
     let failed = run::all(workloads, &mut jobs, &prepared.work)?;
     if failed.is_empty() {
         Ok(())
@@ -219,6 +187,7 @@ fn command(args: &[String]) -> Result<()> {
             match std::env::var(CHILD) {
                 Ok(role) => child(&role, &work, runs),
                 Err(_) => {
+                    known_store(needed(found[1], "--store")?)?;
                     let chosen = match found[3] {
                         None => Workload::ALL.to_vec(),
                         Some(list) => list
@@ -226,7 +195,7 @@ fn command(args: &[String]) -> Result<()> {
                             .map(|id| Workload::from_id(id).ok_or(format!("unknown workload {id}")))
                             .collect::<Result<_>>()?,
                     };
-                    run_all(&work, needed(found[1], "--store")?, runs, &chosen)
+                    run_all(&work, runs, &chosen)
                 }
             }
         }

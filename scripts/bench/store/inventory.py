@@ -19,7 +19,7 @@ A statement is one SQL verb written as text in a non-test source file under
 
 Not counted: comments; `#[cfg(test)]` items and the files of `#[cfg(test)]`
 modules; `tests/` and `benches/` folders; the crates `musaic-testdata` (test
-data), `musaic-store-bench` and `musaic-db-proto` (the measurement itself).
+data) and `musaic-store-bench` (the measurement itself).
 rusqlite's backup API and transaction constructors hold no SQL text and are
 not statements; the inventory document names them under its guarantees.
 
@@ -38,7 +38,7 @@ from collections import defaultdict, namedtuple
 
 Statement = namedtuple("Statement", "file line kind tables text")
 
-SKIP_CRATES = {"musaic-testdata", "musaic-store-bench", "musaic-db-proto"}
+SKIP_CRATES = {"musaic-testdata", "musaic-store-bench"}
 
 VERBS = re.compile(
     r"""(?x)^(?:

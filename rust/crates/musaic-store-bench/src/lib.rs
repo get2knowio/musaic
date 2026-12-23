@@ -1,6 +1,6 @@
-//! Measures the app's catalog store, and a candidate beside it, on a generated
-//! catalog. Dev-only: nothing the app ships depends on this crate. The
-//! procedure is in `scripts/bench/store/README.md`.
+//! Measures the app's catalog store on a generated catalog. Dev-only: nothing
+//! the app ships depends on this crate. The procedure is in
+//! `scripts/bench/store/README.md`.
 
 #![cfg(feature = "harness")]
 

@@ -73,7 +73,7 @@ def tree(root):
     put("rust/crates/one/src/schema.sql", SQL_FILE)
     put("rust/crates/one/src/outline.rs", 'const X: &str = "DELETE FROM outline";')
     put("rust/crates/one/tests/t.rs", 'const X: &str = "DELETE FROM in_tests";')
-    for skipped in ("musaic-testdata", "musaic-store-bench", "musaic-db-proto"):
+    for skipped in ("musaic-testdata", "musaic-store-bench"):
         put(f"rust/crates/{skipped}/src/lib.rs", 'const X: &str = "DELETE FROM skipped";')
 
 

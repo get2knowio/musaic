@@ -1,6 +1,5 @@
 //! The workloads, and what a store must do to be measured on them.
 
-pub mod redb;
 pub mod sqlite;
 
 use std::path::{Path, PathBuf};

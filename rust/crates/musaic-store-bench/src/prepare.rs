@@ -137,11 +137,8 @@ impl Prepared {
     pub fn verify(&self) -> Result<()> {
         let held = read_json(&self.work.join("catalog.json"))?;
         let content = sqlite::content(&self.master.join("library.db"))?;
-        let candidate = crate::stores::redb::content(&self.master.join("catalog.redb"))?;
-        for content in [content, candidate] {
-            if held["content_digest"].as_str() != Some(digest_of(&content).as_str()) {
-                return Err("a catalog is not the one that was prepared: prepare again".into());
-            }
+        if held["content_digest"].as_str() != Some(digest_of(&content).as_str()) {
+            return Err("the catalog is not the one that was prepared: prepare again".into());
         }
         Ok(())
     }
@@ -229,9 +226,6 @@ pub fn prepare(library: &Path, work: &Path) -> Result<()> {
             "epoch": facts.epoch,
         }),
     )?;
-
-    // The candidate's file is filled from this one, never generated again.
-    crate::stores::redb::fill(&path, &master.join("catalog.redb"))?;
 
     let input = Input::from_facts(&root, &scanned, &facts);
     for workload in Workload::ALL {

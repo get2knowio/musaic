@@ -207,7 +207,7 @@ pub fn all(
     Ok(failed)
 }
 
-/// The commit of the sources measured, with a digest of the two crates'
+/// The commit of the sources measured, with a digest of the harness's
 /// sources where they are not committed.
 pub fn commit() -> String {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -232,10 +232,7 @@ pub fn commit() -> String {
         return head;
     }
     let mut files = Vec::new();
-    let mut dirs: Vec<PathBuf> = ["musaic-store-bench/src", "musaic-db-proto/src"]
-        .iter()
-        .map(|d| crates.join(d))
-        .collect();
+    let mut dirs = vec![crates.join("musaic-store-bench/src")];
     while let Some(dir) = dirs.pop() {
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let path = entry.path();
