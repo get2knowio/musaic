@@ -177,7 +177,8 @@ describe.each<[ViewKind, number]>([
     expect(panel()).toBeNull();
     expect(active()).toBe(albumId(9500));
     inView(9500);
-  });
+    // 500 key presses, each a redraw: about 3 s here, over the default 5 s on a slow runner.
+  }, 30_000);
 
   it("moves between the panel and the list with F6", async () => {
     await open("", `/library/${albumId(9500)}`);
