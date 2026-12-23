@@ -7,10 +7,11 @@
  */
 import { describe, it, expect, vi } from "vitest";
 import type { ReactNode } from "react";
-import { renderHook } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { useLibraryEventsStream } from "@/hooks/useLibraryEventsStream";
 import { DELEGATED_WORK_QUERY_KEY } from "@/hooks/useDelegatedWork";
+import { clearPass, renamedTo, skippedRows, skipRow } from "@/lib/reviewPass";
 import { RESEARCH_BATCHES_QUERY_KEY } from "@/hooks/useResearchBatches";
 import { MockEventSource } from "@/test/setup";
 
@@ -32,8 +33,10 @@ function setup() {
 }
 
 /** queryKeys passed to a spied invalidate/removeQueries call. */
-const keysOf = (spy: { mock: { calls: unknown[][] } }) =>
+const allKeysOf = (spy: { mock: { calls: unknown[][] } }) =>
   spy.mock.calls.map((c) => (c[0] as { queryKey: unknown[] }).queryKey);
+/** Without the Review snapshot, which has its own cases below. */
+const keysOf = (spy: { mock: { calls: unknown[][] } }) => allKeysOf(spy).filter((k) => k[0] !== "review");
 
 describe("useLibraryEventsStream", () => {
   it("subscribes to the library-events SSE channel on mount", () => {
@@ -165,6 +168,7 @@ describe("useLibraryEventsStream", () => {
     });
     expect(keysOf(invalidate)).toEqual([["findings"], ["checks"], ["check"]]);
     for (const call of invalidate.mock.calls) {
+      if ((call[0] as { queryKey: unknown[] }).queryKey[0] === "review") continue;
       expect(call[1]).toEqual({ cancelRefetch: false });
     }
   });
@@ -269,5 +273,86 @@ describe("useLibraryEventsStream", () => {
     expect(es.closed).toBe(false);
     unmount();
     expect(es.closed).toBe(true);
+  });
+});
+
+describe("the Review snapshot", () => {
+  const changes: [string, unknown?][] = [
+    ["ChecksRerunFinished", { checks: [], failed: [], album_ids: [] }],
+    ["AgentStateChanged", { what: "work", ids: [] }],
+    ["AgentStateChanged", { what: "approvals", ids: [] }],
+    ["AgentStateChanged", { what: "something-new", ids: [] }],
+    ["AlbumRenamed", { old_album_id: "a", new_album_id: "b" }],
+    ["AlbumDeleted", { album_id: "a" }],
+    ["AlbumMarkedMissing", { album_id: "a" }],
+    ["AlbumTagsChanged", { album_id: "a" }],
+    ["LibraryScanCompleted", { album_count: 1 }],
+    ["BulkBatchCompleted", {}],
+    ["SettingsChanged", { keys: ["library_dir"] }],
+    ["open", {}],
+  ];
+  const reviewCalls = (invalidate: ReturnType<typeof setup>["invalidate"]) =>
+    invalidate.mock.calls.filter((c) => (c[0] as { queryKey: unknown[] }).queryKey[0] === "review");
+
+  it.each(changes)("is refreshed by %s %j", (name, data) => {
+    const { invalidate, es } = setup();
+    es.emit(name, data);
+    expect(reviewCalls(invalidate)).toHaveLength(1);
+    expect(reviewCalls(invalidate)[0][1]).toBeUndefined();
+  });
+
+  it("is not refreshed by events whose findings follow with ChecksRerunFinished", () => {
+    const { invalidate, es } = setup();
+    es.emit("TrackFingerprinted", { album_id: "a" });
+    es.emit("AlbumCoverChanged", { album_id: "a" });
+    es.emit("AlbumMbAnchorSet", { album_id: "a" });
+    es.emit("AgentStateChanged", { what: "activity", ids: [] });
+    es.emit("AgentStateChanged", { what: "hosts", ids: [] });
+    expect(reviewCalls(invalidate)).toHaveLength(0);
+  });
+
+  // Many events can arrive during one read. Cancelling it for each would
+  // keep the server working for answers nobody takes, and show none of them.
+  it("lets a running read finish, then reads once more for the events that arrived", async () => {
+    const qc = new QueryClient();
+    const answers: ((v: number) => void)[] = [];
+    const queryFn = vi.fn(() => new Promise<number>((done) => answers.push(done)));
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+    );
+    const view = renderHook(
+      () => {
+        useLibraryEventsStream();
+        return useQuery({ queryKey: ["review"], queryFn, staleTime: Infinity });
+      },
+      { wrapper },
+    );
+    await act(async () => answers[0](1));
+    const es = MockEventSource.last!;
+    act(() => es.emit("ChecksRerunFinished", {}));
+    act(() => es.emit("AlbumDeleted", { album_id: "a" }));
+    act(() => es.emit("ChecksRerunFinished", {}));
+    expect(queryFn).toHaveBeenCalledTimes(2);
+
+    await act(async () => answers[1](2));
+    await waitFor(() => expect(queryFn).toHaveBeenCalledTimes(3));
+    expect(view.result.current.data).toBe(2);
+    await act(async () => answers[2](3));
+    await waitFor(() => expect(view.result.current.data).toBe(3));
+    expect(queryFn).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("a pass through Review", () => {
+  it("is told of a rename, so that a row follows its album", () => {
+    const qc = new QueryClient();
+    renderHook(() => useLibraryEventsStream(), {
+      wrapper: ({ children }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider>,
+    });
+    skipRow("old");
+    act(() => MockEventSource.instances.at(-1)!.emit("AlbumRenamed", { old_album_id: "old", new_album_id: "new" }));
+    expect([...skippedRows()]).toEqual(["new"]);
+    expect(renamedTo("old")).toBe("new");
+    clearPass();
   });
 });

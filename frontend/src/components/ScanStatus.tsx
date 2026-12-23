@@ -9,11 +9,12 @@ import { CheckCircle2, Loader2, RotateCcw, TriangleAlert, X } from "lucide-react
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 
-import { useChecks, useFindings } from "@/hooks/useChecks";
+import { useChecks } from "@/hooks/useChecks";
 import { useCheckSweepStatus } from "@/hooks/useCheckSweepStatus";
-import { useReview } from "@/hooks/useReview";
+import { useReviewSnapshot } from "@/hooks/useReviewSnapshot";
 import { checkScanStatus } from "@/hooks/useScanFollower";
 import { claimFirstScan, clearFirstScan } from "@/lib/firstScan";
+import { nothingLeft } from "@/lib/reviewEmpty";
 import { cancelRunningScan, useScanActivity } from "@/lib/scanActivity";
 import { startScan } from "@/lib/scanSession";
 import { shownStatus, type ShownScanStatus } from "@/lib/scanStatus";
@@ -40,24 +41,31 @@ export function useScanStatus(input: {
 }): ShownScan {
   const record = useScanActivity();
   const sweep = useCheckSweepStatus();
-  const review = useReview();
-  const findings = useFindings();
-  const { data: checks = [] } = useChecks();
-  // "Nothing to review" needs findings read after the checks that followed
-  // this scan reported; the ones cached from before it prove nothing, and
-  // neither does a check whose last run failed.
+  const review = useReviewSnapshot();
+  const { data: checks } = useChecks();
+  // "Nothing to review" needs a snapshot read after the checks that followed
+  // this scan reported; one from before it proves nothing.
   const checked =
-    !checks.some((c) => c.last_run?.status === "failed") &&
     record.endedAt !== null &&
     record.checksReportedAt !== null &&
     record.checksReportedAt >= record.endedAt &&
-    findings.dataUpdatedAt >= record.checksReportedAt;
+    review.updatedAt >= record.checksReportedAt;
+  const clear = nothingLeft(review.snapshot, review.incomplete, {
+    scanning: false,
+    sweep: sweep.data?.status ?? null,
+    checkRunning: checks ? checks.some((c) => c.last_run?.status === "running") : null,
+  });
   const [dismissed, setDismissed] = useState(readDismissed);
   const shown = shownStatus({
     ...input,
     record,
     sweep: sweep.data?.status,
-    review: { count: review.count, lowerBound: review.countIsLowerBound, allClear: review.allClear && checked },
+    review: {
+      albums: review.snapshot?.counts.albums ?? 0,
+      requests: review.snapshot?.counts.requests ?? 0,
+      atLeast: review.incomplete.length > 0,
+      allClear: clear && checked && !checks?.some((c) => c.last_run?.status === "failed"),
+    },
     firstScan: record.phase === "done" && claimFirstScan(record.endedAt),
     dismissed,
   });

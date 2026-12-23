@@ -14,6 +14,7 @@ pub mod fixes;
 pub mod jobs;
 pub mod library;
 pub mod record;
+pub mod review;
 pub mod scan;
 pub mod settings;
 pub mod system;
@@ -63,6 +64,9 @@ impl Ops {
     }
     pub fn jobs(&self) -> jobs::Jobs<'_> {
         jobs::Jobs { app: &self.app }
+    }
+    pub fn review(&self) -> review::Review<'_> {
+        review::Review { app: &self.app }
     }
     pub fn agent(&self) -> agent::Agent<'_> {
         agent::Agent { app: &self.app }

@@ -12,6 +12,7 @@ import CorrectionsDiff, { CORRECTIONS_ID } from "./CorrectionsDiff";
 import { resolverOffersCover, useCorrections } from "./corrections";
 import ApplyProgress from "./ApplyProgress";
 import FindingsSection from "./FindingsSection";
+import { useAlbumFindings } from "@/hooks/useChecks";
 import MoreMenu from "./MoreMenu";
 import MyTagsSection from "./MyTagsSection";
 import Section from "./Section";
@@ -52,6 +53,11 @@ export interface AlbumPanelProps {
   album: Album;
   /** The finding a link named: its row is shown and focused. */
   focusFindingId?: number | null;
+  /** Opened to decide something (from Review, or by a link naming it): what
+   *  there is to decide comes before the tracks and takes focus. */
+  decisionFirst?: boolean;
+  /** The research request a link named. */
+  focusRequestId?: string | null;
   /** Close the panel (the owner decides where that leads). */
   onClose: () => void;
   /** Where closing leads, when not to the list beside it ("Back to Track
@@ -90,6 +96,8 @@ export const ALBUM_PANEL_ID = "album-panel";
 export default function AlbumPanel({
   album,
   focusFindingId = null,
+  decisionFirst = false,
+  focusRequestId = null,
   onClose,
   returnLabel,
   onAlbumUpdated,
@@ -189,6 +197,8 @@ export default function AlbumPanel({
       <SheetBody
         album={album}
         focusFindingId={focusFindingId}
+        decisionFirst={decisionFirst}
+        focusRequestId={focusRequestId}
         onAlbumUpdated={onAlbumUpdated}
         lastScanned={lastScanned}
         onRemoved={onRemoved}
@@ -204,6 +214,8 @@ export default function AlbumPanel({
 function SheetBody({
   album,
   focusFindingId,
+  decisionFirst,
+  focusRequestId,
   onAlbumUpdated,
   lastScanned,
   onRemoved,
@@ -214,6 +226,8 @@ function SheetBody({
 }: {
   album: Album;
   focusFindingId: number | null;
+  decisionFirst: boolean;
+  focusRequestId: string | null;
   onAlbumUpdated?: (a: Album) => void;
   lastScanned: string | null;
   onRemoved?: () => void;
@@ -223,6 +237,9 @@ function SheetBody({
   headingRef: Ref<HTMLHeadingElement>;
 }) {
   const tracks = useTracks(album.id);
+  const decideId = useId();
+  const decideRef = useRef<HTMLHeadingElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
   // Lives in the app-level apply registry: switching albums or closing the
   // panel mid-write is safe (the server finishes the apply regardless), and
   // the progress is back when this album is opened again.
@@ -247,9 +264,18 @@ function SheetBody({
   // Requests a Fix all run made for this album have no job card; the
   // delegated work list carries them. Unresolved ones (waiting, held,
   // running or awaiting review) count as a request like a card does.
-  const batchedItems = (Array.isArray(work) ? work : []).filter(
-    (i) => i.albumId === album.id && !!i.batchId && UNRESOLVED.has(i.state),
-  );
+  const batched = (Array.isArray(work) ? work : []).filter((i) => i.albumId === album.id && !!i.batchId);
+  const batchedItems = batched.filter((i) => UNRESOLVED.has(i.state));
+  // Opened to decide, the ones that wait for an answer are shown in full, as
+  // a card's are, instead of pointing back to Review.
+  const batchedDecisions = decisionFirst
+    ? [
+        ...new Set(
+          batched.filter((i) => i.state === "awaiting_review" || i.state === "failed").map((i) => i.groupId ?? i.workId),
+        ),
+      ]
+    : [];
+  const batchedWaiting = batchedItems.filter((i) => !batchedDecisions.includes(i.groupId ?? i.workId));
 
   // Opening an album reads what is held and looks nothing up; the lookup is
   // the collector's to ask for (LookupSection).
@@ -288,6 +314,11 @@ function SheetBody({
   // 409) and reads tracks from disk, so the panel keeps only what is stored
   // (hero, album info) plus "Remove from library".
   const isMissing = !!(apply.state.updatedAlbum ?? album).missing_since;
+  // A Missing album's findings are not shown, so none is looked for.
+  const { findings: albumFindings, isLoading: findingsLoading } = useAlbumFindings(
+    album.id,
+    isMissing ? null : focusFindingId,
+  );
   const isApplying = isApplyInFlight(apply.state);
   const showApplying = isApplying || apply.state.status === "done" || apply.state.status === "error";
 
@@ -519,6 +550,124 @@ function SheetBody({
     }
   };
 
+  // What there is to decide: the research requests and the findings. Shown
+  // above the tracks when the album was opened to decide, else in place.
+  const research = (
+    <>
+        {/* In-flight request banner — shown while a request for THIS album
+            is waiting or in progress. Cancel cancels the research behind
+            the card (POST /api/ai/jobs/{id}/cancel), never deletes it. */}
+        {activeJob?.result?.delegated && <ResearchGroup job={activeJob} missing={isMissing} />}
+        {batchedDecisions.map((id) => (
+          <ResearchGroup key={id} groupId={id} albumId={album.id} title={displayAlbum.title} missing={isMissing} />
+        ))}
+        {!activeJob && batchedWaiting.length > 0 && !isMissing && (
+          <BatchedRequestBanner
+            items={batchedWaiting}
+            onCancel={onCancelResearch}
+            cancelling={cancelGroup.isPending}
+          />
+        )}
+        {isQueued && activeJob && !activeJob.result?.delegated && (
+          <div className="mx-4 my-3 rounded-md border border-accent/40 bg-accent-soft p-3 text-sm flex items-center gap-2.5">
+            <Loader2 className="w-4 h-4 spin text-accent shrink-0" />
+            <div className="flex-1 min-w-0">
+              <div className="font-medium text-fg">
+                {activeJob.status === "queued" ? "Queued" : "Running"}
+              </div>
+              <div className="text-xs text-fg-3 mt-0.5">
+                {jobTypeBlurb(activeJob.job_type)} · you can close this panel and we'll let you know
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void onCancelResearch(activeJob.id)}
+              disabled={cancelGroup.isPending}
+              title="Cancel this research request"
+              className="h-7 px-2.5 border border-line bg-panel rounded text-xs text-fg-2 hover:bg-bg-3 hover:text-fg transition disabled:opacity-60 shrink-0"
+            >
+              {cancelGroup.isPending ? "Cancelling…" : "Cancel"}
+            </button>
+          </div>
+        )}
+
+        {/* Failed-request banner — surfaces the most recent failure for
+            this album inline, instead of navigating to Review and finding
+            the row. */}
+        {recentFailedJob?.result?.delegated && <ResearchGroup job={recentFailedJob} missing={isMissing} />}
+        {recentFailedJob && !recentFailedJob.result?.delegated && (
+          <div className="mx-4 my-3 rounded-md border border-err/40 bg-err-soft p-3 text-sm flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-err shrink-0 mt-0.5" />
+            <div className="flex-1 min-w-0">
+              <div className="font-medium text-fg">Last attempt failed</div>
+              {recentFailedJob.error && (
+                <div
+                  className="text-xs text-fg-3 mt-0.5 truncate"
+                  title={recentFailedJob.error}
+                >
+                  {recentFailedJob.error}
+                </div>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <Link
+                to={`/review?job=${encodeURIComponent(recentFailedJob.id)}`}
+                className="h-7 px-2.5 border border-line bg-panel rounded text-xs text-fg-2 hover:bg-bg-3 hover:text-fg transition inline-flex items-center"
+              >
+                View in Review
+              </Link>
+            </div>
+          </div>
+        )}
+    </>
+  );
+  const findings = (
+    <>
+        {/* Findings. Hidden on Missing albums: their open findings persist
+            (findings stay real across the Present → Missing transition),
+            but every Fix path would fail at the FS layer. Findings will
+            reappear when the album returns. */}
+        {!isMissing && (
+          <FindingsSection
+            album={displayAlbum}
+            focusFindingId={focusFindingId}
+            genreRowShown={corrections.rows.some((r) => r.key === "album:genre")}
+          />
+        )}
+    </>
+  );
+  const toDecide =
+    decisionFirst &&
+    !isMissing &&
+    (!!activeJob ||
+      batchedDecisions.length > 0 ||
+      batchedItems.length > 0 ||
+      !!recentFailedJob ||
+      albumFindings.length > 0);
+
+  // Opened to decide: focus goes to the named request, else to the heading
+  // (a named finding's row takes it itself), once per album and link. A
+  // Missing album's one thing to decide is its notice.
+  const focusedFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!decisionFirst) return;
+    const link = `${album.id}:${focusRequestId ?? focusFindingId ?? ""}`;
+    if (focusedFor.current === link) return;
+    const card = focusRequestId
+      ? bodyRef.current?.querySelector<HTMLElement>(`[data-job-id="${CSS.escape(focusRequestId)}"]`)
+      : null;
+    // The named finding may still be on its way, or not be this album's.
+    if (focusFindingId !== null && findingsLoading) return;
+    const findingShown = albumFindings.some((f) => f.id === focusFindingId);
+    const target = isMissing
+      ? bodyRef.current?.querySelector<HTMLElement>("[data-missing-notice]")
+      : (card ?? (findingShown ? null : decideRef.current));
+    if (!target) return;
+    focusedFor.current = link;
+    target.scrollIntoView?.({ block: "nearest" });
+    target.focus({ preventScroll: true });
+  });
+
   const footerHasContent = isApplying || isMissing || reviewing || researchEntry;
 
   return (
@@ -565,7 +714,7 @@ function SheetBody({
       </div>
 
       {/* Panel body — scrolls */}
-      <div className="flex-1 overflow-y-auto">
+      <div ref={bodyRef} className="flex-1 overflow-y-auto">
         <AlbumHero
           album={displayAlbum}
           resolution={resolution}
@@ -585,6 +734,21 @@ function SheetBody({
             path={displayAlbum.path}
             lastScanned={lastScanned}
           />
+        )}
+
+        {toDecide && (
+          <div role="region" aria-labelledby={decideId}>
+            <h3
+              id={decideId}
+              ref={decideRef}
+              tabIndex={-1}
+              className="mx-4 mt-3 mb-1 text-sm font-medium rounded outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              To decide
+            </h3>
+            {research}
+            {findings}
+          </div>
         )}
 
         {/* Tracks are read from the files, so a Missing album has none
@@ -620,68 +784,7 @@ function SheetBody({
         {/* Apply progress, then the research banners. */}
         <div ref={progressRef}>{showApplying && <ApplyProgress state={apply.state} />}</div>
 
-        {/* In-flight request banner — shown while a request for THIS album
-            is waiting or in progress. Cancel cancels the research behind
-            the card (POST /api/ai/jobs/{id}/cancel), never deletes it. */}
-        {activeJob?.result?.delegated && <ResearchGroup job={activeJob} />}
-        {!activeJob && batchedItems.length > 0 && !isMissing && (
-          <BatchedRequestBanner
-            items={batchedItems}
-            onCancel={onCancelResearch}
-            cancelling={cancelGroup.isPending}
-          />
-        )}
-        {isQueued && activeJob && !activeJob.result?.delegated && (
-          <div className="mx-4 my-3 rounded-md border border-accent/40 bg-accent-soft p-3 text-sm flex items-center gap-2.5">
-            <Loader2 className="w-4 h-4 spin text-accent shrink-0" />
-            <div className="flex-1 min-w-0">
-              <div className="font-medium text-fg">
-                {activeJob.status === "queued" ? "Queued" : "Running"}
-              </div>
-              <div className="text-xs text-fg-3 mt-0.5">
-                {jobTypeBlurb(activeJob.job_type)} · you can close this panel and we'll let you know
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => void onCancelResearch(activeJob.id)}
-              disabled={cancelGroup.isPending}
-              title="Cancel this research request"
-              className="h-7 px-2.5 border border-line bg-panel rounded text-xs text-fg-2 hover:bg-bg-3 hover:text-fg transition disabled:opacity-60 shrink-0"
-            >
-              {cancelGroup.isPending ? "Cancelling…" : "Cancel"}
-            </button>
-          </div>
-        )}
-
-        {/* Failed-request banner — surfaces the most recent failure for
-            this album inline, instead of navigating to Review and finding
-            the row. */}
-        {recentFailedJob?.result?.delegated && <ResearchGroup job={recentFailedJob} />}
-        {recentFailedJob && !recentFailedJob.result?.delegated && (
-          <div className="mx-4 my-3 rounded-md border border-err/40 bg-err-soft p-3 text-sm flex items-start gap-2.5">
-            <AlertTriangle className="w-4 h-4 text-err shrink-0 mt-0.5" />
-            <div className="flex-1 min-w-0">
-              <div className="font-medium text-fg">Last attempt failed</div>
-              {recentFailedJob.error && (
-                <div
-                  className="text-xs text-fg-3 mt-0.5 truncate"
-                  title={recentFailedJob.error}
-                >
-                  {recentFailedJob.error}
-                </div>
-              )}
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <Link
-                to={`/review?job=${encodeURIComponent(recentFailedJob.id)}`}
-                className="h-7 px-2.5 border border-line bg-panel rounded text-xs text-fg-2 hover:bg-bg-3 hover:text-fg transition inline-flex items-center"
-              >
-                View in Review
-              </Link>
-            </div>
-          </div>
-        )}
+        {!toDecide && research}
 
         {/* The explicit lookup, its answer, and the proposed corrections. */}
         <div ref={lookupRef}>
@@ -720,17 +823,7 @@ function SheetBody({
           />
         )}
 
-        {/* Findings. Hidden on Missing albums: their open findings persist
-            (findings stay real across the Present → Missing transition),
-            but every Fix path would fail at the FS layer. Findings will
-            reappear when the album returns. */}
-        {!isMissing && (
-          <FindingsSection
-            album={displayAlbum}
-            focusFindingId={focusFindingId}
-            genreRowShown={corrections.rows.some((r) => r.key === "album:genre")}
-          />
-        )}
+        {!toDecide && findings}
 
         {/* My Tags — user's own taxonomy ("Cocktail Hour", "Christmas",
             "Instrumental"…) for shuffling and playlist construction.
@@ -947,7 +1040,9 @@ function MissingNotice({
     <div
       role="group"
       aria-labelledby={titleId}
-      className="mx-4 my-3 rounded-md border border-warn/40 bg-warn-soft p-3 text-sm flex items-start gap-2.5"
+      data-missing-notice
+      tabIndex={-1}
+      className="mx-4 my-3 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-accent border border-warn/40 bg-warn-soft p-3 text-sm flex items-start gap-2.5"
     >
       <CloudOff className="w-4 h-4 text-warn shrink-0 mt-0.5" aria-hidden="true" />
       <div className="flex-1 min-w-0">

@@ -33,6 +33,7 @@ import {
 } from "@/lib/scanActivity";
 import { MockEventSource } from "@/test/setup";
 import { makeAlbum } from "@/test/fixtures";
+import { snapshotOf } from "@/test/reviewSnapshot";
 import type { Album, AppConfig, CheckSweepStatus, Finding } from "@/lib/types";
 
 const PICKED = "/srv/music/FLAC";
@@ -114,6 +115,7 @@ function client(config: AppConfig, opts: { findings?: Finding[]; sweep?: CheckSw
   qc.setQueryData(["checks"], []);
   qc.setQueryData(["findings"], opts.findings ?? []);
   qc.setQueryData(["albums-snapshot"], serverAlbums);
+  qc.setQueryData(["review"], snapshotOf({ findings: opts.findings, albums: serverAlbums }));
   qc.setQueryData(["settings"], { acoustid_api_key_set: false });
   if (opts.sweep) qc.setQueryData(["check-sweep-status"], opts.sweep);
   return qc;
@@ -239,7 +241,7 @@ describe("after the first scan", () => {
     const stream = await scanStream();
     act(() => stream.emit("done", { count: 1, scanned_at: "2026-01-01T00:00:00Z" }));
     await waitFor(() => expect(report()).toHaveTextContent("First scan complete: 1 album in your library."));
-    expect(report()).toHaveTextContent("Checks found 2 items to review.");
+    expect(report()).toHaveTextContent("1 album needs a look.");
     fireEvent.click(within(report()!).getByRole("link", { name: "Review findings" }));
     expect(screen.getByText("REVIEW PAGE")).toBeInTheDocument();
     expect(sessionStorage.getItem("mm.library.firstScan")).toBeNull();

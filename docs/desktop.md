@@ -271,7 +271,8 @@ browser those keys stay the browser's. Everywhere: `/` focuses the Library
 search, `,` opens Settings, `?` shows Keyboard Shortcuts, F6 moves focus
 between the album list and the inspector, Esc closes the inspector. On a
 focused album Tab and Shift+Tab go to the next and previous one, Home and End
-to the first and last, Page Up and Page Down by a window of albums; `/`, End
+to the first and last, Page Up and Page Down by a window of albums (in Review the
+same keys move between rows); `/`, End
 then Tab, or Home then Shift+Tab leave the list.
 
 Not yet in the menu bar (#334 lists them): Musaic Help, Album → Review
@@ -304,7 +305,7 @@ address) so the guard can check both. `musaic-api`'s loopback server writes
 The webview manages pairings and decides approvals through the ordinary `/api/agent/*`
 routes (launch cookie required), refreshed by the `AgentStateChanged` bus event.
 
-Research requests and the operations behind MCP Tasks are stored in the same library database as the albums. Musaic has no built-in model and starts no agent: the desktop resolves an album locally when it can, and an assistant you added can claim unresolved metadata or cover research while the bridge is running. A bulk Fix all can send what the resolver cannot settle as one batch of requests. Review groups the results by album request. Approving a proposal checks the current files and saves a before-image for Undo.
+Research requests and the operations behind MCP Tasks are stored in the same library database as the albums. Musaic has no built-in model and starts no agent: the desktop resolves an album locally when it can, and an assistant you added can claim unresolved metadata or cover research while the bridge is running. A bulk Fix all can send what the resolver cannot settle as one batch of requests. Review lists one row per album that needs you, with that album's findings and research results in it; research still waiting or in progress is listed in Activity. Approving a proposal checks the current files and saves a before-image for Undo.
 
 The quit dialog lists external claims separately from local work. Closing the app leaves those claims to expire. Reopening with the same library preserves an unexpired claim. Restoring a database or switching libraries invalidates existing claims and Task handles.
 

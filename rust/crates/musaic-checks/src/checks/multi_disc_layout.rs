@@ -23,6 +23,7 @@ use musaic_fsops::py_repr;
 
 use crate::base::{
     Check, CheckCtx, CheckError, CheckMeta, CheckScope, Cost, Emit, Finding, FixKind, Severity,
+    member_albums,
 };
 use crate::pyjson::{PyJson, dict};
 
@@ -173,6 +174,9 @@ impl Check for MultiDiscLayout {
         &META
     }
 
+    fn group_members(&self, detail: Option<&str>) -> Option<Vec<String>> {
+        Some(member_albums(detail)).filter(|m| m.len() > 1)
+    }
     /// A set spans albums and its finding is stored on one of them, so
     /// every run reads the whole library and resolves across it.
     fn sees_whole_library(&self) -> bool {

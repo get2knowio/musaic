@@ -544,6 +544,7 @@ impl AppBuilder {
 
         let clock_for_agent = clock.clone();
         let state = App(Arc::new(AppInner {
+            review_revision: std::sync::Mutex::new(0),
             config,
             db_path,
             secrets,
@@ -655,6 +656,9 @@ fn retry_once(inner: &AppInner) -> Option<ScrubOutcome> {
 /// The application's parts. Fields are public so a host (musaic-api's
 /// handlers) reads them directly.
 pub struct AppInner {
+    /// The number of the last Review snapshot, locked while the next one's
+    /// database snapshot is taken (`ops::review`).
+    pub(crate) review_revision: std::sync::Mutex<u64>,
     /// The machine the Claude Desktop report and bundle read.
     pub host_env: crate::agent::claude_desktop::HostEnv,
     /// A Claude Desktop bundle is being prepared.

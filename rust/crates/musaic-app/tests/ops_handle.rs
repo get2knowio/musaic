@@ -24,6 +24,7 @@ fn ops_reaches_every_group() {
         ops.checks(),
         ops.fixes(),
         ops.jobs(),
+        ops.review(),
     );
 }
 

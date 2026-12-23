@@ -20,6 +20,8 @@ export interface Geometry {
   columns: number;
   /** False until layout has been measured; the first batch is drawn meanwhile. */
   known: boolean;
+  /** One entry opened to its own height (the Review list, one column). */
+  expanded?: { index: number; height: number };
 }
 
 export interface DrawnRange {
@@ -56,11 +58,31 @@ export function marginRows(visible: number, view: ViewKind): number {
   return Math.min(visible, Math.max(view === "rows" ? 3 : 1, Math.ceil(visible / 2)));
 }
 
-export const rowTop = (index: number, g: Geometry) => g.padTop + Math.floor(index / g.columns) * rowPitch(g);
+/** What the opened row adds to the list's height. */
+const extra = (g: Geometry) => (g.expanded ? g.expanded.height - g.entryHeight : 0);
+const expandedRow = (g: Geometry) => (g.expanded ? Math.floor(g.expanded.index / Math.max(1, g.columns)) : -1);
+
+/** The height of the row holding `index`. */
+export const rowHeight = (index: number, g: Geometry) =>
+  g.expanded && Math.floor(index / g.columns) === expandedRow(g) ? g.expanded.height : g.entryHeight;
+
+export function rowTop(index: number, g: Geometry): number {
+  const row = Math.floor(index / g.columns);
+  return g.padTop + row * rowPitch(g) + (g.expanded && row > expandedRow(g) ? extra(g) : 0);
+}
+
+/** The row at `y` below the top of the first. */
+function rowAt(y: number, g: Geometry): number {
+  const pitch = rowPitch(g);
+  const open = expandedRow(g);
+  if (open < 0 || y < open * pitch) return Math.floor(y / pitch);
+  if (y < open * pitch + g.expanded!.height + g.gap) return open;
+  return Math.floor((y - extra(g)) / pitch);
+}
 
 export function totalHeight(entries: number, g: Geometry): number {
   const rows = rowCount(entries, g.columns);
-  return g.padTop + (rows ? rows * rowPitch(g) - g.gap : 0) + g.padBottom;
+  return g.padTop + (rows ? rows * rowPitch(g) - g.gap + extra(g) : 0) + g.padBottom;
 }
 
 export function clampScroll(offset: number, entries: number, g: Geometry): number {
@@ -88,7 +110,7 @@ export function drawnRange({
     const visible = visibleRows(g);
     const margin = marginRows(visible, view);
     const top = clampScroll(scrollTop, entries, g);
-    const first = Math.max(0, Math.min(rows - 1, Math.floor((top - g.padTop) / rowPitch(g))));
+    const first = Math.max(0, Math.min(rows - 1, rowAt(top - g.padTop, g)));
     firstRow = Math.max(0, first - margin);
     lastRow = Math.min(rows - 1, first + visible - 1 + margin);
   }
@@ -97,8 +119,10 @@ export function drawnRange({
     lastRow,
     firstIndex: firstRow * columns,
     lastIndex: Math.min(entries, (lastRow + 1) * columns) - 1,
-    padBefore: g.known ? firstRow * rowPitch(g) : 0,
-    padAfter: g.known ? (rows - 1 - lastRow) * rowPitch(g) : 0,
+    padBefore: g.known ? rowTop(firstRow * columns, { ...g, columns }) - g.padTop : 0,
+    padAfter: g.known
+      ? (rows - 1 - lastRow) * rowPitch(g) + (expandedRow(g) > lastRow ? extra(g) : 0)
+      : 0,
   };
 }
 
@@ -114,7 +138,7 @@ export function revealOffset(
   align: "nearest" | "start" = "nearest",
 ): number {
   const top = rowTop(index, g);
-  const bottom = top + g.entryHeight;
+  const bottom = top + rowHeight(index, g);
   if (align === "nearest" && top >= scrollTop && bottom <= scrollTop + g.windowHeight) return scrollTop;
   const above = align === "start" || top < scrollTop;
   const wanted = above

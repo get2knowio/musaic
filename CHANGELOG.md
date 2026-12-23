@@ -15,6 +15,8 @@ Security.
 
 ### Added
 
+- **Skip for now** in Review puts a row aside until you leave Review; **Show skipped** brings
+  it back.
 - **Connect Claude Desktop** and **Save the Musaic skill for Claude** in Settings, Assistants.
   The first shows what Musaic found (including whether the extension is already installed), then
   writes an MCP bundle and opens it so Claude Desktop shows its own install dialog; the second
@@ -24,6 +26,15 @@ Security.
 
 ### Changed
 
+- **Review is one row per album**, with what is open on it in words and one next action;
+  open a row for every finding and research result. A finding about several albums has a row
+  of its own. The number in the sidebar, the sentence after a scan and Review's heading are
+  now the same: albums that need you, with requests from assistants counted beside them.
+- Research that is waiting or in progress, and who holds it, is in **Activity**, no longer in
+  Review.
+- An empty Review says which it is: nothing matches the filter, work still running, a list
+  that may be incomplete, or all clear.
+- An album opened from Review shows what there is to decide before its tracks.
 - A large collection in Library, in rows and in tiles, is no longer drawn album by album all
   at once: only the albums around the ones in view are, so it opens and searches without
   waiting for the rest. Your place is kept when the inspector opens, the window or the

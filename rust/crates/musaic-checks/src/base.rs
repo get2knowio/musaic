@@ -313,6 +313,25 @@ impl<'a> CheckCtx<'a> {
     }
 }
 
+/// The distinct `members[].album_id` of a finding's stored detail, in order.
+pub(crate) fn member_albums(detail: Option<&str>) -> Vec<String> {
+    let doc: serde_json::Value = detail
+        .and_then(|d| serde_json::from_str(d).ok())
+        .unwrap_or_default();
+    let mut out: Vec<String> = Vec::new();
+    for id in doc["members"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m["album_id"].as_str())
+    {
+        if !out.iter().any(|o| o == id) {
+            out.push(id.to_string());
+        }
+    }
+    out
+}
+
 /// Sink a check yields findings into. An error ends the run as failed.
 pub type Emit<'e> = dyn FnMut(Finding) -> Result<(), CheckError> + 'e;
 
@@ -356,6 +375,13 @@ pub trait Check: Send + Sync {
     /// inputs digest. Never a secret value.
     fn input_extras(&self, _ctx: &CheckCtx<'_>) -> Result<String, CheckError> {
         Ok(String::new())
+    }
+    /// The albums a stored finding concerns when it is about more than the one
+    /// it is filed under, each once, for labels only (a fix re-derives them);
+    /// `None` when it is that album's own. Review lists the former as a row of
+    /// its own.
+    fn group_members(&self, _detail: Option<&str>) -> Option<Vec<String>> {
+        None
     }
     /// A check that looks at albums one at a time calls
     /// [`CheckCtx::checkpoint`] before each, so a cancelled run stops

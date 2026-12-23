@@ -34,7 +34,7 @@
  * button state didn't change as expected and the user needs the explanation.
  */
 import { useMemo, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { CheckCircle2, Clock, FileEdit, Files, Layers, Loader2, Users, Zap } from "lucide-react";
 import { toast } from "sonner";
 
@@ -45,6 +45,7 @@ import { useFixFinding } from "@/hooks/useChecks";
 import { batchedActiveJobs } from "@/lib/batchedResearch";
 import { fixActionCopy } from "@/lib/findingActions";
 import { consequenceFor } from "@/lib/fixConsequences";
+import { albumFromReviewUrl } from "@/lib/reviewLinks";
 import type { CheckFixKind, Finding, Job, JobType } from "@/lib/types";
 
 import ArtistSortResolveDialog from "./ArtistSortResolveDialog";
@@ -91,8 +92,30 @@ interface Props {
   viewAlbumId?: string | null;
 }
 
+/** The fix of a finding on a Missing album: its folder is not on disk, so no
+ *  fix can touch its files. */
+export function UnavailableFix({ checkId }: { checkId: string }) {
+  const { label } = fixActionCopy(checkId);
+  return (
+    <button
+      type="button"
+      disabled
+      className="h-7 px-2 rounded border border-line text-xs text-fg-3 inline-flex items-center gap-1 cursor-not-allowed"
+      title={`This album's folder is missing. "${label}" is available again once the album is back in the library.`}
+    >
+      <Zap className="w-3 h-3" />
+      {label}
+    </button>
+  );
+}
+
 export default function FindingFixButton({ finding, fixKind, siblings, viewAlbumId }: Props) {
   const navigate = useNavigate();
+  // From Review the album opens at its decision; in the album's own panel the
+  // link stays plain.
+  const inReview = useLocation().pathname.startsWith("/review");
+  const albumPath = (id: string) =>
+    inReview ? albumFromReviewUrl(id, { finding: finding.id }) : `/library/${encodeURIComponent(id)}`;
   const fixMutation = useFixFinding();
   // The active job on this album, regardless of type. We narrow it below
   // by job_type before treating it as "this finding's job" — see the
@@ -283,7 +306,7 @@ export default function FindingFixButton({ finding, fixKind, siblings, viewAlbum
             e.stopPropagation();
             // Defer past Sonner's click handler / Radix focus trap (same
             // pattern useJobsStream uses for its toast actions).
-            const path = `/library/${encodeURIComponent(finding.album_id!)}`;
+            const path = albumPath(finding.album_id!);
             setTimeout(() => navigate(path), 0);
           }}
           className="h-7 px-2 rounded bg-ok text-white text-xs font-medium hover:opacity-90 transition inline-flex items-center gap-1"
@@ -334,7 +357,7 @@ export default function FindingFixButton({ finding, fixKind, siblings, viewAlbum
     return (
       <span className="text-xs text-fg-3 max-w-[18rem]">
         No one-click fix: what it would change isn't described.{" "}
-        <Link to={`/library/${encodeURIComponent(finding.album_id)}`} className="text-accent hover:underline">
+        <Link to={albumPath(finding.album_id)} className="text-accent hover:underline">
           Open the album
         </Link>
       </span>

@@ -4,7 +4,8 @@ import { Link, NavLink, useLocation, useSearchParams } from "react-router-dom";
 
 import { useDelegatedWork } from "@/hooks/useDelegatedWork";
 import { useJobs } from "@/hooks/useJobs";
-import { reviewBadge, useReview } from "@/hooks/useReview";
+import { useReviewSnapshot } from "@/hooks/useReviewSnapshot";
+import { reviewBadge } from "@/lib/reviewBadge";
 import { useAlbumsSnapshot } from "@/hooks/useAlbumsSnapshot";
 import { useRememberedLibraryUrl } from "@/hooks/useRememberedLibraryUrl";
 import {
@@ -52,7 +53,8 @@ export default function Sidebar() {
   // delegated work list (kept fresh by the `work` event family).
   const { data: work } = useDelegatedWork();
   // The jobs waiting for the user: the filter's albums and its tooltip's
-  // job count both come from this list, as does the jobs part of Review's.
+  // job count both come from this list. These are the collection's own
+  // numbers; Review's entry counts its snapshot.
   const toReview = useMemo(() => jobsToReview(jobs, Array.isArray(work) ? work : []), [jobs, work]);
   const needsAttention = useMemo(() => new Set(toReview.map((e) => e.albumId)), [toReview]);
 
@@ -70,13 +72,12 @@ export default function Sidebar() {
     return out;
   }, [albums, needsAttention]);
 
-  const review = useReview();
-  // One neutral number: the distinct open items Review lists by default
-  // (open findings of every severity, proposed changes, failed jobs), the
-  // same count its header shows. Hidden at a verified zero; a source that
-  // failed makes it a lower bound ("2+", or "?" with nothing known), never
-  // a confident zero. Jobs in progress are activity, not decisions: the
-  // titlebar's Activity control shows them, not this item.
+  const review = useReviewSnapshot();
+  // One neutral number: the albums Review lists (album rows and group rows),
+  // the same count its heading shows. Hidden at a verified zero; a part that
+  // could not be read makes it a lower bound ("2+", or "?" with nothing
+  // known), never a confident zero. Jobs in progress are activity, not
+  // decisions: the titlebar's Activity control shows them, not this item.
   const badge = reviewBadge(review);
   const reviewItem: NavItem = {
     to: "/review",

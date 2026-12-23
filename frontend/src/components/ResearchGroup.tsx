@@ -32,7 +32,7 @@ const kinds: Record<string, string> = {
   "cover.research": "Find cover art",
 };
 
-function Child({ item, alone }: { item: ResearchItem; alone: boolean }) {
+function Child({ item, alone, missing }: { item: ResearchItem; alone: boolean; missing: boolean }) {
   const [preview, setPreview] = useState<ResearchPreview | null>(null);
   const [message, setMessage] = useState("");
   const [confirmUndo, setConfirmUndo] = useState(false);
@@ -190,7 +190,7 @@ function Child({ item, alone }: { item: ResearchItem; alone: boolean }) {
       <div className="flex flex-wrap gap-2">
         {item.state === "awaiting_review" && (
           <>
-            {result?.outcome === "proposal" &&
+            {!missing && result?.outcome === "proposal" &&
               (preview ? (
                 <button
                   className={button}
@@ -227,7 +227,8 @@ function Child({ item, alone }: { item: ResearchItem; alone: boolean }) {
             Cancel research
           </button>
         )}
-        {item.changeId &&
+        {!missing &&
+          item.changeId &&
           (confirmUndo ? (
             <>
               <p>Restore the previous values for this change?</p>
@@ -247,7 +248,7 @@ function Child({ item, alone }: { item: ResearchItem; alone: boolean }) {
               Undo change
             </button>
           ))}
-        {(item.state === "failed" || item.state === "cancelled") && (
+        {!missing && (item.state === "failed" || item.state === "cancelled") && (
           <button
             className={button}
             disabled={busy}
@@ -263,10 +264,29 @@ function Child({ item, alone }: { item: ResearchItem; alone: boolean }) {
   );
 }
 
-export function ResearchGroup({ job, highlight = false }: { job: Job; highlight?: boolean }) {
+export function ResearchGroup({
+  job,
+  groupId = job?.id ?? "",
+  albumId = job?.album_id ?? "",
+  title = job?.album_title,
+  highlight = false,
+  missing = false,
+  embedded = false,
+}: {
+  /** The job card of the group. A batched request has none. */
+  job?: Job;
+  groupId?: string;
+  albumId?: string;
+  title?: string | null;
+  highlight?: boolean;
+  /** The album's folder is missing: nothing that touches its files is offered. */
+  missing?: boolean;
+  /** Inside a row that already names the album. */
+  embedded?: boolean;
+}) {
   const q = useQuery({
-    queryKey: ["research", job.id],
-    queryFn: () => researchItems(job.id),
+    queryKey: ["research", groupId],
+    queryFn: () => researchItems(groupId),
     staleTime: Infinity,
   });
   // Cancel on the card cancels every waiting, held or running request of it
@@ -277,28 +297,33 @@ export function ResearchGroup({ job, highlight = false }: { job: Job; highlight?
   // The card's error is one of its requests' notes, which that request shows
   // itself and in plain words; it is said here only when none does.
   const error =
-    job.status === "failed" && !q.isPending && !q.data?.some((item) => item.note === job.error) ? job.error : null;
+    job?.status === "failed" && !q.isPending && !q.data?.some((item) => item.note === job.error) ? job.error : null;
   return (
     <div
-      data-job-id={job.id}
+      data-job-id={groupId}
       tabIndex={-1}
       className={
-        "m-3 rounded border border-line p-3 text-sm break-words focus:outline focus:outline-2 focus:outline-accent " +
+        (embedded ? "" : "m-3 rounded border border-line p-3 ") +
+        "text-sm break-words focus:outline focus:outline-2 focus:outline-accent " +
         (highlight ? "bg-accent-soft" : "")
       }
     >
-      <Link
-        className="font-semibold underline"
-        to={`/library/${encodeURIComponent(job.album_id)}`}
-      >
-        {job.album_title || "Album research"}
-      </Link>
+      {!embedded && (
+        <Link className="font-semibold underline" to={`/library/${encodeURIComponent(albumId)}`}>
+          {title || "Album research"}
+        </Link>
+      )}
+      {missing && (
+        <p className="text-fg-3">
+          This album's folder is missing, so nothing can be previewed, applied or sent again until it is back.
+        </p>
+      )}
       {error && <p className="text-err break-words">{error}</p>}
-      {job.hint && <p className="text-fg-3 italic break-words">{job.hint}</p>}
+      {job?.hint && <p className="text-fg-3 italic break-words">{job.hint}</p>}
       {q.isPending && <p>Loading research…</p>}
       {q.error && <p role="alert">{q.error.message}</p>}
       {q.data?.map((item) => (
-        <Child key={item.id + ":" + item.digest} item={item} alone={q.data.length === 1} />
+        <Child key={item.id + ":" + item.digest} item={item} alone={q.data.length === 1} missing={missing} />
       ))}
       {cancellable && (
         <>
@@ -309,7 +334,7 @@ export function ResearchGroup({ job, highlight = false }: { job: Job; highlight?
             type="button"
             className={button + " mt-2"}
             disabled={cancel.isPending}
-            onClick={() => cancel.mutate(job.id)}
+            onClick={() => cancel.mutate(groupId)}
             title="Cancel this research request"
           >
             {cancel.isPending ? "Cancelling…" : "Cancel request"}

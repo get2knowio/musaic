@@ -156,6 +156,17 @@ pub fn last_runs(conn: &Connection) -> Result<Vec<RunRow>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// The latest run that ended (highest id) per check id: a run in progress says
+/// nothing yet, so the one before it stands.
+pub fn last_finished_runs(conn: &Connection) -> Result<Vec<RunRow>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {RUN_COLS} FROM check_runs WHERE id IN \
+         (SELECT MAX(id) FROM check_runs WHERE status <> 'running' GROUP BY check_id)"
+    ))?;
+    let rows = stmt.query_map([], run_from)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// The last `limit` runs of one check, newest first.
 pub fn runs_for_check(conn: &Connection, check_id: &str, limit: i64) -> Result<Vec<RunRow>> {
     let mut stmt = conn.prepare(&format!(

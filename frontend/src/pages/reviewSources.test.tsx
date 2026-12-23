@@ -1,8 +1,8 @@
 /**
- * Unavailable is not empty (#323): each source the review page reads
- * (findings, jobs) is loading, answered, unavailable or last-known, and
- * the all-clear shows only when every one of them answered. A failed
- * source keeps the other usable, says so, and offers Retry; the Sidebar
+ * Unavailable is not empty (#323): the review list and the lists its
+ * controls read are loading, answered, unavailable or last-known, and the
+ * all-clear shows only when the whole list was read and nothing runs. A
+ * failed source keeps the rest usable, says so, and offers Retry; the Sidebar
  * badge carries the same uncertainty. The Library page tells a failed
  * settings load (retry) from an unconfigured library (setup) and an
  * unreachable folder (recovery).
@@ -19,9 +19,10 @@ vi.mock("sonner", () => ({
 import ReviewPage from "@/pages/Review";
 import LibraryPage from "@/pages/Library";
 import Sidebar from "@/components/Sidebar";
-import { makeAlbum, makeJob } from "@/test/fixtures";
+import { makeAlbum } from "@/test/fixtures";
+import { snapshotOf } from "@/test/reviewSnapshot";
 import type { AgentApproval } from "@/lib/api";
-import type { AppConfig, CheckSummary, Finding, Job } from "@/lib/types";
+import type { AppConfig, CheckSummary, Finding } from "@/lib/types";
 
 const summaries: CheckSummary[] = [
   {
@@ -53,7 +54,6 @@ const gap: Finding = {
   ignored_at: null,
   ignored_reason: null,
 };
-const failedJob: Job = makeJob({ id: "f1", status: "failed", album_id: "a1", album_title: "Album f1", error: "boom" });
 
 const pending: AgentApproval = {
   id: "ap1",
@@ -99,12 +99,13 @@ afterEach(() => {
   sessionStorage.clear();
 });
 
-function client(seed: { findings?: Finding[]; jobs?: Job[]; approvals?: AgentApproval[] | null } = {}) {
+function client(seed: { findings?: Finding[]; approvals?: AgentApproval[] | null } = {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   qc.setQueryData(["checks"], summaries);
   qc.setQueryData(["albums-snapshot"], [makeAlbum({ id: "a1", title: "Here" })]);
   if (seed.findings) qc.setQueryData(["findings"], seed.findings);
-  if (seed.jobs) qc.setQueryData(["jobs"], seed.jobs);
+  qc.setQueryData(["jobs"], []);
+  qc.setQueryData(["check-sweep-status"], { status: "idle" });
   // The assistant requests are answered (none) unless a test says otherwise.
   if (seed.approvals !== null) qc.setQueryData(["agent", "approvals", "pending"], seed.approvals ?? []);
   return qc;
@@ -124,97 +125,108 @@ function renderReview(qc: QueryClient) {
 }
 
 const navLink = () => screen.getByRole("link", { name: /Review/ });
-const ALL_CLEAR = { name: "Nothing to review" };
-
 describe("review sources", () => {
-  it("initial failure of every source: no all-clear, a Retry for each, the badge says it does not know", async () => {
-    answers["/api/checks/findings"] = FAIL;
-    answers["/api/ai/jobs"] = FAIL;
-    renderReview(client());
-    expect(await screen.findByRole("heading", { name: "Review data isn't available" })).toBeTruthy();
-    expect(screen.queryByRole("heading", ALL_CLEAR)).toBeNull();
-    expect(screen.getByRole("button", { name: "Retry findings" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Retry jobs" })).toBeTruthy();
-    expect(navLink().textContent).toContain("?");
+  const checksOk = () => ({ checks: summaries });
+  const empty = () => snapshotOf({});
+  const ALL = { name: "All clear." };
+  const INCOMPLETE = { name: "This list may be incomplete." };
+
+  it("a failed first read: no all-clear, a Retry, and the badge says it does not know", async () => {
+    answers["/api/review"] = FAIL;
+    answers["/api/checks"] = checksOk();
+    renderReview(client({ findings: [] }));
+    expect(await screen.findByRole("heading", INCOMPLETE)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry the review list" })).toBeTruthy();
+    expect(screen.getByText("Couldn't load the review list. What is shown may be incomplete.")).toBeTruthy();
+    expect(screen.queryByRole("heading", ALL)).toBeNull();
+    await waitFor(() => expect(navLink().textContent).toContain("?"));
   });
 
-  it("partial failure: the jobs that loaded stay usable, the findings are labelled missing, the count is a lower bound", async () => {
-    answers["/api/checks/findings"] = FAIL;
-    renderReview(client({ jobs: [failedJob] }));
-    expect(await screen.findByText("Couldn't load findings. What is shown may be incomplete.")).toBeTruthy();
-    expect(screen.getByText("Album f1")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Retry jobs" })).toBeNull();
-    expect(screen.queryByRole("heading", ALL_CLEAR)).toBeNull();
-    expect(navLink().textContent).toContain("1+");
-  });
-
-  it("refresh failure keeps the cached findings and labels them last known", async () => {
-    const qc = client({ findings: [gap], jobs: [] });
+  it("a failed refresh keeps the last list and labels it last known", async () => {
+    const qc = client({ findings: [gap] });
+    qc.setQueryData(["review"], snapshotOf({ findings: [gap] }));
     renderReview(qc);
-    expect(screen.getByText("gap 1")).toBeTruthy();
-    answers["/api/checks/findings"] = FAIL;
+    expect(document.querySelectorAll("[data-review-row]")).toHaveLength(1);
+    answers["/api/review"] = FAIL;
     await act(async () => {
-      await qc.refetchQueries({ queryKey: ["findings"], exact: true });
+      await qc.refetchQueries({ queryKey: ["review"], exact: true });
     });
-    expect(await screen.findByText(/Showing findings as last loaded/)).toBeTruthy();
-    expect(screen.getByText("gap 1")).toBeTruthy();
-    expect(navLink().querySelector("[data-badge]")!.getAttribute("title")).toMatch(/last known/);
+    expect(await screen.findByText(/Showing the review list as last loaded/)).toBeTruthy();
+    expect(document.querySelectorAll("[data-review-row]")).toHaveLength(1);
+    await waitFor(() =>
+      expect(navLink().querySelector("[data-badge]")!.getAttribute("title")).toMatch(/last known/),
+    );
   });
 
   it("a successful retry clears the notice and only then shows the all-clear", async () => {
-    answers["/api/checks/findings"] = FAIL;
-    renderReview(client({ jobs: [] }));
-    const retry = await screen.findByRole("button", { name: "Retry findings" });
-    expect(screen.queryByRole("heading", ALL_CLEAR)).toBeNull();
-    answers["/api/checks/findings"] = { findings: [] };
+    answers["/api/review"] = FAIL;
+    renderReview(client({ findings: [] }));
+    const retry = await screen.findByRole("button", { name: "Retry the review list" });
+    expect(screen.queryByRole("heading", ALL)).toBeNull();
+    answers["/api/review"] = empty();
     fireEvent.click(retry);
-    expect(await screen.findByRole("heading", ALL_CLEAR)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Retry findings" })).toBeNull();
+    expect(await screen.findByRole("heading", ALL)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry the review list" })).toBeNull();
     expect(navLink().textContent).toBe("Review");
   });
 
-  it("assistant requests that fail to load are not an empty inbox", async () => {
-    answers["/api/checks/findings"] = { findings: [] };
-    answers["/api/ai/jobs"] = { jobs: [] };
-    answers["/api/agent/approvals"] = FAIL;
-    renderReview(client({ approvals: null }));
-    expect(await screen.findByText("Couldn't load assistant requests. What is shown may be incomplete.")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Retry assistant requests" })).toBeTruthy();
-    expect(screen.queryByRole("heading", ALL_CLEAR)).toBeNull();
+  it("a part the snapshot could not read is named, and nothing is all clear", async () => {
+    const qc = client({ findings: [] });
+    qc.setQueryData(["review"], snapshotOf({ incomplete: ["approvals"] }));
+    renderReview(qc);
+    expect(screen.getByText("The assistant requests could not be read, so this list may be incomplete.")).toBeTruthy();
+    expect(screen.getByRole("heading", INCOMPLETE)).toBeTruthy();
+    expect(screen.queryByRole("heading", ALL)).toBeNull();
     expect(navLink().textContent).toContain("?");
-    answers["/api/agent/approvals"] = [];
-    fireEvent.click(screen.getByRole("button", { name: "Retry assistant requests" }));
-    expect(await screen.findByRole("heading", ALL_CLEAR)).toBeTruthy();
   });
 
-  it("a pending assistant request counts in the badge and is listed with Approve and Deny", async () => {
-    answers["/api/checks/findings"] = { findings: [] };
-    answers["/api/ai/jobs"] = { jobs: [] };
-    renderReview(client({ approvals: [pending] }));
+  it("a check that did not finish is named, and nothing is all clear", () => {
+    const qc = client({ findings: [] });
+    qc.setQueryData(["review"], snapshotOf({ checksFailed: ["track-gaps"] }));
+    renderReview(qc);
+    expect(screen.getByText(/Not finished on this library: Track gaps\./)).toBeTruthy();
+    expect(screen.getByRole("heading", INCOMPLETE)).toBeTruthy();
+    expect(screen.queryByRole("heading", ALL)).toBeNull();
+  });
+
+  it("assistant requests that fail to load leave the row, with its Retry", async () => {
+    answers["/api/agent/approvals"] = FAIL;
+    const qc = client({ findings: [], approvals: null });
+    qc.setQueryData(["review"], snapshotOf({ approvals: [pending] }));
+    renderReview(qc);
+    expect(await screen.findByText("Couldn't load assistant requests. What is shown may be incomplete.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry assistant requests" })).toBeTruthy();
+    expect(screen.queryByRole("heading", ALL)).toBeNull();
+  });
+
+  it("a pending assistant request is listed with Approve and Deny, and counted in the badge", async () => {
+    const qc = client({ findings: [], approvals: [pending] });
+    qc.setQueryData(["review"], snapshotOf({ approvals: [pending] }));
+    renderReview(qc);
     expect(await screen.findByText("Helper wants to change tags for Here")).toBeTruthy();
     expect(screen.getByRole("button", { name: /^Approve/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /^Deny/ })).toBeTruthy();
-    expect(navLink().querySelector("[data-badge]")!.getAttribute("title")).toBe("1 item to review");
-    expect(screen.queryByRole("heading", ALL_CLEAR)).toBeNull();
+    expect(navLink().querySelector("[data-badge]")!.getAttribute("title")).toBe("1 request");
+    expect(screen.queryByRole("heading", ALL)).toBeNull();
   });
 
-  it("genuinely empty answers show the all-clear and no badge", async () => {
-    answers["/api/checks/findings"] = { findings: [] };
-    answers["/api/ai/jobs"] = { jobs: [] };
-    renderReview(client());
-    expect(await screen.findByRole("heading", ALL_CLEAR)).toBeTruthy();
+  it("genuinely empty answers show the all-clear and no badge", () => {
+    const qc = client({ findings: [] });
+    qc.setQueryData(["review"], empty());
+    renderReview(qc);
+    expect(screen.getByRole("heading", ALL)).toBeTruthy();
     expect(screen.queryByRole("status")).toBeNull();
     expect(navLink().textContent).toBe("Review");
   });
 
   it("while nothing has answered it says loading, not all-clear", () => {
     answers["/api/checks/findings"] = PENDING;
-    answers["/api/ai/jobs"] = PENDING;
+    answers["/api/review"] = PENDING;
     answers["/api/agent/approvals"] = PENDING;
     renderReview(client({ approvals: null }));
     expect(screen.getAllByText("Loading…").length).toBeGreaterThan(0);
     expect(navLink().textContent).toBe("Review");
-    expect(screen.queryByRole("heading", ALL_CLEAR)).toBeNull();
+    expect(screen.queryByRole("heading", ALL)).toBeNull();
   });
 });
 

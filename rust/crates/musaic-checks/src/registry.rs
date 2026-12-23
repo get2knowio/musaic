@@ -54,3 +54,31 @@ impl Registry {
         self.checks.iter()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every check is classified on purpose: a finding about several albums is
+    /// a row of its own in Review, so a new check must say which it emits.
+    #[test]
+    fn every_check_says_whether_its_findings_concern_several_albums() {
+        let across = r#"{"members":[{"album_id":"a"},{"album_id":"b"},{"album_id":"a"}]}"#;
+        let one = r#"{"members":[{"album_id":"a"},{"album_id":"a"}]}"#;
+        let ab = || Some(vec!["a".to_string(), "b".to_string()]);
+        for check in Registry::default().iter() {
+            let id = check.meta().id;
+            let (several, single) = match id {
+                // A cluster is about an artist, whoever its members are.
+                "inconsistent-artist-sort" => (ab(), Some(vec!["a".to_string()])),
+                // A set in one folder is about that album.
+                "multi-disc-layout" => (ab(), None),
+                "unidentified-album" | "tags-out-of-sync" | "track-gaps" | "no-cover-art"
+                | "duplicate-tracks" | "filename-mismatch" => (None, None),
+                other => panic!("{other} is not classified"),
+            };
+            assert_eq!(check.group_members(Some(across)), several, "{id}");
+            assert_eq!(check.group_members(Some(one)), single, "{id}");
+        }
+    }
+}

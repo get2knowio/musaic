@@ -11,8 +11,7 @@ import type { ReactNode } from "react";
 
 import TileGrid from "@/components/TileGrid";
 import { useActiveJobAlbumMap, useActiveJobForAlbum } from "@/hooks/useJobs";
-import { buildReviewItems } from "@/hooks/useReview";
-import { buildNeedsAttentionSet, isHistoryOnlyJob } from "@/lib/filters";
+import { buildNeedsAttentionSet, isHistoryOnlyJob, jobsToReview } from "@/lib/filters";
 import type { DelegatedWorkItem, DelegatedWorkState } from "@/lib/api";
 import { makeAlbum, makeJob } from "@/test/fixtures";
 import type { Job } from "@/lib/types";
@@ -136,7 +135,7 @@ describe("an old job's history-only record", () => {
 
   it("is neither to review nor in the needs-attention set, and is listed as history", () => {
     const jobs = [lyrics("completed"), lyrics("failed")];
-    expect(buildReviewItems([], jobs)).toEqual([]);
+    expect(jobsToReview(jobs)).toEqual([]);
     expect(buildNeedsAttentionSet(jobs).size).toBe(0);
     expect(isHistoryOnlyJob(lyrics("queued"))).toBe(true);
     expect(isHistoryOnlyJob(makeJob({ job_type: "metadata+cover" }))).toBe(false);

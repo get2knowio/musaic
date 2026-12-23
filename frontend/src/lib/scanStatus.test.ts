@@ -15,14 +15,19 @@ function input(over: Partial<ScanStatusInput> = {}): ScanStatusInput {
     albumCount: 2,
     scannedAt: "2026-01-01T00:00:00Z",
     sweep: "idle",
-    review: { count: 0, lowerBound: false, allClear: true },
+    review: { albums: 0, requests: 0, atLeast: false, allClear: true },
     firstScan: false,
     dismissed: null,
     folder: "/music",
     ...over,
   };
 }
-const review = (count: number) => ({ count, lowerBound: false, allClear: count === 0 });
+const review = (albums: number, requests = 0, atLeast = false) => ({
+  albums,
+  requests,
+  atLeast,
+  allClear: albums + requests === 0 && !atLeast,
+});
 
 describe("shownStatus", () => {
   it("scanning: progress apart from the headline, Cancel, not dismissible", () => {
@@ -59,7 +64,7 @@ describe("shownStatus", () => {
       dismissible: true,
     });
     expect(shownStatus(input({ review: review(1) }))).toMatchObject({
-      detail: "Checks found 1 item to review.",
+      detail: "1 album needs a look.",
       action: "review",
     });
     expect(shownStatus(input({ firstScan: true })).headline).toBe(
@@ -80,6 +85,16 @@ describe("shownStatus", () => {
     expect(shownStatus(never).kind).toBe("none");
     // The list not loaded yet: nothing is known.
     expect(shownStatus(input({ albumCount: null })).kind).toBe("none");
+  });
+
+  it("counts albums, not findings, and says when the count is a lower bound", () => {
+    const detail = (r: ScanStatusInput["review"]) => shownStatus(input({ review: r })).detail;
+    expect(detail(review(5))).toBe("5 albums need a look.");
+    expect(detail(review(5, 0, true))).toBe("At least 5 albums need a look.");
+    expect(detail(review(5, 2))).toBe("5 albums need a look. 2 requests wait for you.");
+    expect(detail(review(0, 1))).toBe("1 request waits for you.");
+    expect(detail(review(0, 0, true))).toBeNull();
+    expect(shownStatus(input({ review: review(0, 1) })).action).toBe("review");
   });
 
   it("partial: skipped items, never complete, wins over checking", () => {
