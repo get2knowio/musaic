@@ -120,8 +120,8 @@ export function getStoredResolution(id: string): Promise<AlbumResolution | null>
  * Missing instead. Intended use is the "Remove from library" button
  * on Missing albums.
  *
- * 409, with the reason in `detail`, while a scan runs, when the album is
- * present, or while its research is unresolved; nothing is removed.
+ * 409, with the reason in `detail`, while a scan runs or while its
+ * research is unresolved; nothing is removed.
  *
  * 404 when the album_id isn't in the cache (already removed,
  * never cached, or wrong id) — callers should treat this as

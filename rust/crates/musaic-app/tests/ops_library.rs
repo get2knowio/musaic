@@ -227,18 +227,6 @@ fn removal_refused(app: &App, id: &str) -> String {
 }
 
 #[test]
-fn remove_album_refuses_a_present_album() {
-    let (app, _s) = scanned();
-    let id = app.ops().library().list_albums(false).unwrap().albums[0]
-        .id()
-        .to_string();
-    let message = removal_refused(&app, &id);
-    assert!(message.contains("Only a missing album"), "{message}");
-    mark_missing(&app, &id);
-    app.ops().library().remove_album(&id).unwrap();
-}
-
-#[test]
 fn remove_album_refuses_while_a_scan_runs() {
     let park = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let p2 = Arc::clone(&park);

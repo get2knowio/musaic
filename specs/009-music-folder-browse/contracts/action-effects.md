@@ -38,7 +38,7 @@ The lost-records list is pinned by a database test of what deleting an album row
 
 **The wording about My Tags follows a test** (`musaic-app/tests/ops_library.rs`, `a_removed_album_that_returns_is_new_but_keeps_its_my_tags`). Removing the album deletes its My Tags rows, but My Tags are also kept in the small file in the album's folder, and a scan imports that file for a row it inserts. A folder that returns gets its My Tags back, so the first draft ("without its previous … My Tags") was wrong and is corrected above.
 
-**The operation refuses too.** `library.remove_album` answers a conflict that says why, and removes nothing, while a scan runs, when the album is present, and while the album has unresolved research, so every client is covered. The window's own check gives the reason before anything is sent; a refusal that comes back from the operation is shown in the dialog.
+**The operation refuses too.** `library.remove_album` answers a conflict that says why, and removes nothing, while a scan runs and while the album has unresolved research, so every client is covered. The window's own check gives the reason before anything is sent; a refusal that comes back from the operation is shown in the dialog.
 
 ## "Check again" on a Missing album
 

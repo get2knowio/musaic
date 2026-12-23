@@ -223,7 +223,7 @@ fn track_rows(album_dir: &str, with_album: bool) -> Vec<Json> {
 /// `DELETE /api/albums/{id}` (one of the two paths that drop an album row;
 /// the other is a user-confirmed merge, `musaic_db::merge::merge_album_rows`):
 /// `NotFound` unless the album is cached for `library_dir`; then a `Conflict`,
-/// with nothing changed, while a scan runs, when the album is not Missing, and
+/// with nothing changed, while a scan runs and
 /// while a research request for it is unresolved. The connection is closed
 /// before `AlbumDeleted` is published. The caller holds a work guard, which a
 /// running scan does not refuse.
@@ -243,24 +243,18 @@ pub fn delete_album(
     let hold = scans.hold_layout();
     // One write transaction, so what is checked is what is deleted.
     let tx = musaic_db::immediate(&conn)?;
-    let Some(row) = cached_album(&tx, library_dir, album_id)? else {
+    if cached_album(&tx, library_dir, album_id)?.is_none() {
         return Err(album_not_found(
             album_id,
             format!("Album {} not in cache", musaic_fsops::py_repr(album_id)),
         ));
-    };
+    }
     if hold.is_none() {
         return Err(conflict(if scans.is_running() {
             "A library scan is running. Wait for it to finish, then remove the album."
         } else {
             "Another change to the library's folders is in progress. Try again when it finishes."
         }));
-    }
-    let missing = matches!(row.json.get("missing_since"), Some(Json::Str(s)) if !s.is_empty());
-    if !missing {
-        return Err(conflict(
-            "The last scan found this album's folder. Only a missing album can be removed.",
-        ));
     }
     if !musaic_db::delegated_work::unresolved_for_albums(&tx, &[album_id])?.is_empty() {
         return Err(conflict(

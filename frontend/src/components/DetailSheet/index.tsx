@@ -455,7 +455,7 @@ function SheetBody({
   // "Remove from library" (`DELETE /api/albums/{id}`): the only path that
   // drops the album's row, with its fingerprints, My Tags and MusicBrainz
   // blocklist. Confirmed in RemoveAlbumDialog; on success the panel closes.
-  // The operation refuses while a scan runs, for a present album and while
+  // The operation refuses while a scan runs and while
   // research is unresolved. This window asks first, to say so early; a
   // refusal that comes back all the same is shown in the dialog.
   const qc = useQueryClient();

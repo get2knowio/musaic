@@ -288,34 +288,6 @@ async fn apply_refuses_a_missing_album() {
     );
 }
 
-// Only a Missing album can be removed from the library: a present one is a 409
-// that says why, and stays.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn removing_a_present_album_is_a_conflict() {
-    let sb = Sandbox::new();
-    let st = sb.state_no_lifespan();
-    let app = configured(&sb, st.clone()).await;
-    let albums = call(&app, "GET", "/api/albums", None).await.json();
-    let id = albums["albums"][0]["id"].as_str().unwrap().to_string();
-    let path = format!("/api/albums/{id}");
-    let r = call(&app, "DELETE", &path, None).await;
-    assert_eq!(r.status, 409, "{}", r.text());
-    assert_eq!(
-        r.json(),
-        json!({"detail": "The last scan found this album's folder. Only a missing album can be removed."})
-    );
-    assert_eq!(call(&app, "GET", &path, None).await.status, 200);
-    let conn = rusqlite::Connection::open(st.db_path()).unwrap();
-    conn.execute(
-        "UPDATE albums SET missing_since = '2026-01-01T00:00:00Z' WHERE id = ?1",
-        [&id],
-    )
-    .unwrap();
-    let r = call(&app, "DELETE", &path, None).await;
-    assert_eq!(r.status, 200, "{}", r.text());
-    assert_eq!(r.json(), json!({"ok": true, "deleted_album_id": id}));
-}
-
 // Issue #213: `snapshot_min_interval_hours` must be a finite number >= 0. A
 // non-finite value is refused (400, nothing stored); one already stored
 // reads as the default 24 (never as JSON null, never as 0).
