@@ -24,7 +24,7 @@ rust/testdata/           public test data (goldens, databases, synthetic-library
 rust/rust-toolchain.toml the pinned toolchain
 frontend/                React + Vite + TypeScript + Tailwind v4 + TanStack Query
 scripts/                 packaging and release helpers (package_macos.sh, desktop_notices.py)
-scripts/bench/           the Library measurement on a generated 10,000-album collection (README there)
+scripts/bench/           the Library and store measurements on a generated 10,000-album collection (READMEs there)
 docs/                    design notes (desktop.md: the shell, packaging, quitting, data locations)
 ```
 
@@ -54,6 +54,7 @@ docs/                    design notes (desktop.md: the shell, packaging, quittin
 | `musaic-cli` | The bundled `musaic-cli`: the stdio MCP server, `call`, `doctor`, `setup`/`uninstall` (and `--skill`), `catalog --check`. It must not link `musaic-db`, `rusqlite`, `musaic-app` or `musaic-api` (`tests/no_db_owner.rs`) |
 | `musaic-desktop` | The Tauri 2 shell: single-instance lock, loopback server, navigation lock, native dialogs, reveal in file manager, the Claude Desktop hand-off (`POST /__musaic/connect/claude-desktop`: opens one generated file), window state, quit handling |
 | `musaic-testdata` | Dev-only: locates public test data and the optional private test data |
+| `musaic-store-bench` | Dev-only: measures the catalog store on a generated catalog (`scripts/bench/store/README.md`); nothing the app ships depends on it |
 
 ## Commands
 
@@ -112,6 +113,11 @@ make live MusicBrainz / AcoustID / Cover Art Archive requests. `musaic-api --hel
 every server flag.
 
 Never point a development run at `~/.musaic` or at a real music library; use a copy.
+
+### Measuring the store
+
+`musaic-store-bench` times the catalog store on the 10,000-album collection, run by hand:
+see `scripts/bench/store/README.md`. Nothing in CI runs it or generates that collection.
 
 ### Agent tool catalog
 

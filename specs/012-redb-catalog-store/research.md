@@ -80,8 +80,9 @@ SQLite database, migrated in place with a snapshot first."
 
 redb 5.0.1 (2026-12-02), MIT OR Apache-2.0, minimum Rust 1.90 (the workspace pins 1.99.1),
 not in `Cargo.lock` today. To verify from its source and documentation during the work,
-not from memory: one process and one open handle per file (which would end the
-connection-per-operation pattern); one writer with concurrent snapshot readers; durability
+not from memory: one open handle per file by default (the `ExclusiveWriter` mode, which
+would end the connection-per-operation pattern; `SingleWriter` and `MultiWriter` modes allow
+several processes); one writer with concurrent snapshot readers; durability
 settings; whether it uses `unsafe` itself and its dependency count; file-format stability
 across major versions; behaviour on a full disk and after a kill.
 
@@ -95,8 +96,9 @@ existing bench times the page, where the store is a small part. *Rejected*: timi
 research requests in every state with a generator through `musaic-db`'s API, never by raw
 inserts. *Why*: the shape is then what the app writes.
 
-**D3. The prototype is a separate dev-only crate**, `musaic-db-proto`, excluded from the
-default build and never depended on by the app: typed tables for albums, track rows,
+**D3. The prototype is a separate dev-only crate**, `musaic-db-proto`, an ordinary workspace
+member (`publish = false`; CI's `--workspace` gates it) that nothing the app links depends on,
+and which depends on neither `musaic-db` nor `rusqlite`: typed tables for albums, track rows,
 findings, research requests with audit, outbox and events, and hand-kept indexes for the
 measured reads. It answers the same calls as the measured `musaic-db` functions and its
 results are compared with SQLite's for equality before any timing counts. *Why*: FR-009;
@@ -110,7 +112,9 @@ document records the commit that holds it.
 **D5. Measures.** Median and spread of at least 15 runs after 3 warm-ups, cold and warm
 file cache stated; file size after the workload and after compaction; peak resident memory
 of the measuring process; release build time from clean and incremental, and binary size,
-for the app with SQLite and for the prototype harness with each store.
+for the app with SQLite (the app cannot be built on redb in part 1; that figure is an estimate),
+for each store's crate alone and for one minimal binary each. Peak memory is read per child
+process (`VmHWM`, Linux only); cold runs drop the file's cached pages (Linux only).
 
 **D6. The inventory is generated, then annotated.** A script lists every SQL statement in
 the workspace's non-test sources with file and line; each gets a class (point read, range

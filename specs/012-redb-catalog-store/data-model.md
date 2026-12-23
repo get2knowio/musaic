@@ -13,8 +13,8 @@ No table of the app changes in part 1.
 
 ## Sample (one line of `samples.jsonl`)
 
-`workload`, `store` (`sqlite` \| `redb`), `run`, `cache` (`cold` \| `warm`), `millis`,
-`rss_peak_kib`, `file_bytes`, `commit`, `machine`.
+`workload`, `store` (`sqlite` \| `redb`), `run`, `cache` (`cold` \| `warm`), `cache_setting`,
+`connection` (`per_op` \| `open`), `millis`, `rss_peak_kib` (`null` off Linux), `file_bytes`, `commit`, `machine`.
 
 ## Summary row
 
@@ -23,7 +23,7 @@ No table of the app changes in part 1.
 
 ## Build row
 
-`target` (`app` \| `harness`), `store`, `clean_build_s`, `incremental_build_s`,
+`target` (`app` \| `app-estimated` \| `store-crate` \| `minimal-binary`), `store`, `clean_build_s`, `incremental_build_s`,
 `binary_bytes`, `dependency_count`.
 
 ## Inventory row

@@ -32,11 +32,13 @@ code; the app is the catalog's only owner; one store ships; generated data only.
 
 1. **Inventory.** `scripts/bench/store/inventory.py` lists every SQL statement in non-test
    sources; `specs/…/inventory.md` classifies each; a check compares counts (SC-003).
-2. **Measurement on SQLite.** Dev-only crate `musaic-store-bench` with `prepare`, `run`,
+2. **Measurement on SQLite.** Dev-only crate `musaic-store-bench` (an ordinary workspace member
+   with `publish = false`: a crate cannot be left out of the default build and still be gated) with `prepare`, `run`,
    `build`, `summary`; the fixture generator; README under `scripts/bench/store/`; SQLite
    samples and summary in `evidence/`.
 3. **Prototype and its measurement.** Dev-only crate `musaic-db-proto` on redb for the
-   measured workloads with hand-kept indexes; equality checks; redb samples; the
+   measured workloads with hand-kept indexes
+   (depends on `redb`, `musaic-core`, `serde`, `serde_json`, `thiserror`; never on `musaic-db`); equality checks; redb samples; the
    candidate's facts verified from its source; kill and full-disk trials on the prototype.
 4. **Decision.** `decision.md` per its contract; the prototype crate removed from the pull
    request unless the recommendation is to move (research D4); CHANGELOG untouched (nothing

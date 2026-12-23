@@ -11,7 +11,8 @@ network; refuses a config directory outside the system temp directory or a `work
 3. `build`: time clean and incremental release builds and record binary sizes.
 4. `summary`: write `summary.md` with the summary and build rows.
 
-Guarantees: both stores are measured by the same process on the same catalog content; a
+Guarantees: both stores are measured by the same harness binary, one child process per workload and store, on
+the same catalog content; a
 workload whose results differ is reported as failed, not timed; raw samples are kept in
 `specs/012-redb-catalog-store/evidence/`; nothing writes outside the scratch directory and
 the evidence folder.

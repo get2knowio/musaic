@@ -1,0 +1,15 @@
+{"binary_bytes":null,"clean_build_s":56.652577839,"commit":"06e8267+uncommitted-eb9e521245716e62","dependency_count":41,"incremental_build_s":5.440739049,"store":"sqlite","target":"store-crate"}
+{"binary_bytes":null,"clean_build_s":54.659282462,"commit":"06e8267+uncommitted-eb9e521245716e62","dependency_count":41,"incremental_build_s":5.691595332,"store":"sqlite","target":"store-crate"}
+{"binary_bytes":null,"clean_build_s":54.539544981,"commit":"06e8267+uncommitted-eb9e521245716e62","dependency_count":41,"incremental_build_s":5.467755485,"store":"sqlite","target":"store-crate"}
+{"binary_bytes":null,"clean_build_s":15.701569839,"commit":"06e8267+uncommitted-eb9e521245716e62","dependency_count":26,"incremental_build_s":4.836749412,"store":"redb","target":"store-crate"}
+{"binary_bytes":null,"clean_build_s":15.971043805,"commit":"06e8267+uncommitted-eb9e521245716e62","dependency_count":26,"incremental_build_s":5.123657351,"store":"redb","target":"store-crate"}
+{"binary_bytes":null,"clean_build_s":15.563469844,"commit":"06e8267+uncommitted-eb9e521245716e62","dependency_count":26,"incremental_build_s":4.838914729,"store":"redb","target":"store-crate"}
+{"binary_bytes":2598824,"clean_build_s":51.107107556,"commit":"06e8267+uncommitted-eb9e521245716e62","dependency_count":42,"incremental_build_s":5.82691138,"store":"sqlite","target":"minimal-binary"}
+{"binary_bytes":2598824,"clean_build_s":53.676035832,"commit":"06e8267+uncommitted-eb9e521245716e62","dependency_count":42,"incremental_build_s":5.941477338,"store":"sqlite","target":"minimal-binary"}
+{"binary_bytes":2598824,"clean_build_s":55.594508718,"commit":"06e8267+uncommitted-eb9e521245716e62","dependency_count":42,"incremental_build_s":5.726571965,"store":"sqlite","target":"minimal-binary"}
+{"binary_bytes":1428368,"clean_build_s":15.656579165,"commit":"06e8267+uncommitted-eb9e521245716e62","dependency_count":26,"incremental_build_s":5.163345439,"store":"redb","target":"minimal-binary"}
+{"binary_bytes":1428368,"clean_build_s":16.50188879,"commit":"06e8267+uncommitted-eb9e521245716e62","dependency_count":26,"incremental_build_s":4.946543898,"store":"redb","target":"minimal-binary"}
+{"binary_bytes":1428368,"clean_build_s":16.253315485,"commit":"06e8267+uncommitted-eb9e521245716e62","dependency_count":26,"incremental_build_s":4.899306781,"store":"redb","target":"minimal-binary"}
+{"binary_bytes":32835240,"clean_build_s":250.368002604,"commit":"06e8267+uncommitted-eb9e521245716e62","dependency_count":406,"incremental_build_s":67.034880156,"store":"sqlite","target":"app"}
+{"binary_bytes":32835240,"clean_build_s":270.995889851,"commit":"06e8267+uncommitted-eb9e521245716e62","dependency_count":406,"incremental_build_s":71.478525004,"store":"sqlite","target":"app"}
+{"binary_bytes":32835240,"clean_build_s":279.502815879,"commit":"06e8267+uncommitted-eb9e521245716e62","dependency_count":406,"incremental_build_s":71.683266179,"store":"sqlite","target":"app"}

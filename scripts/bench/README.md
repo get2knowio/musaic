@@ -9,6 +9,9 @@ to is in
 Run by hand or by an agent. Nothing here runs in CI, and **no threshold is ever
 applied to a duration**.
 
+The catalog store has its own measurement on the same collection:
+[`store/README.md`](store/README.md).
+
 | File | What it is |
 | --- | --- |
 | `gen_bench_library.py` | The collection: 10,000 generated albums, the same every time (`bench-library.digest.json`) |
