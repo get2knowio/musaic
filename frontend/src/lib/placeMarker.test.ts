@@ -24,12 +24,21 @@ describe("the place marker", () => {
     expect(choose({ focusedId: "a505", openId: "a503" })?.id).toBe("a505");
     expect(choose({ focusedId: "a9", openId: "a503" })?.id).toBe("a503");
     // Row 499 shows its lowest 34 px.
-    expect(choose({ focusedId: "a499" })).toEqual({ id: "a499", offset: -34 });
+    expect(choose({ focusedId: "a499" })).toMatchObject({ id: "a499", offset: -34 });
   });
 
   it("else the first album fully in view", () => {
-    expect(choose({ openId: "a9" })).toEqual({ id: "a500", offset: 10 });
+    expect(choose({ openId: "a9" })).toMatchObject({ id: "a500", offset: 10 });
     expect(chooseMarker({ geometry: { ...g, known: false }, scrollTop, ids, indexOf: index(ids) })).toBeNull();
+  });
+
+  it("is none at the very start, or past the albums among placeholders, but for a focused one", () => {
+    const at = (scrollTop: number, focusedId?: string) =>
+      chooseMarker({ geometry: g, scrollTop, ids, indexOf: index(ids), focusedId });
+    expect(at(0)).toBeNull();
+    expect(at(0, "a3")?.id).toBe("a3");
+    expect(at(rowTop(1000, g))).toBeNull();
+    expect(at(rowTop(1000, g) - 1)?.id).toBe("a999");
   });
 
   it.each<[string, Partial<Geometry>]>([
@@ -53,6 +62,20 @@ describe("the place marker", () => {
     expect(rowTop(500, g) - applyMarker(marker, index(ids), ids.length, g)!).toBe(600);
   });
 
+  it("keeps an album cut off at the bottom as it is, until a change would show less of it", () => {
+    const marker = { id: ids[500], offset: 676, below: -20 };
+    const put = (change: Partial<Geometry>, m: Parameters<typeof applyMarker>[0] = marker) => {
+      const next = { ...g, ...change };
+      return rowTop(500, next) - applyMarker(m, index(ids), ids.length, next)!;
+    };
+    expect(put({})).toBe(676);
+    expect(put({ windowHeight: 720 })).toBe(676);
+    expect(put({ windowHeight: 680 })).toBe(680 - 44);
+    // Cut off at the top, and then too short to reach into the window.
+    expect(put({ entryHeight: 30 }, { id: ids[500], offset: -40, below: 696 })).toBe(0);
+    expect(put({ entryHeight: 60 }, { id: ids[500], offset: -40, below: 696 })).toBe(-40);
+  });
+
   it("follows albums inserted and removed above it", () => {
     const marker = choose({})!;
     const more = ["new", ...ids];
@@ -74,6 +97,8 @@ describe("the remembered position", () => {
     const p = { id: "a1", offset: -4, top: 120 };
     expect(parsePosition(formatPosition(p))).toEqual(p);
     expect(parsePosition(formatPosition({ top: 7 }))).toEqual({ top: 7 });
+    expect(parsePosition(formatPosition({ ...p, results: "q" }))).toEqual({ ...p, results: "q" });
+    expect(parsePosition(formatPosition({ ...p, below: -3 }))).toEqual({ ...p, below: -3 });
     expect(parsePosition("300")).toEqual({ top: 300 });
     expect(parsePosition("0")).toEqual({ top: 0 });
   });

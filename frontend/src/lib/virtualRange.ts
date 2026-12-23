@@ -47,6 +47,11 @@ export const rowCount = (entries: number, columns: number) => Math.ceil(entries 
 /** One more than fit, for a row cut at both edges. */
 export const visibleRows = (g: Geometry) => Math.ceil(g.windowHeight / rowPitch(g)) + 1;
 
+/** How far Page Up and Page Down go: only the rows that fit beside a revealed
+ *  entry's margin, so that no row between two pages goes by unseen. */
+export const pageRows = (g: Geometry) =>
+  Math.max(1, Math.floor((g.windowHeight - REVEAL_MARGIN + g.gap) / rowPitch(g)));
+
 export function marginRows(visible: number, view: ViewKind): number {
   return Math.min(visible, Math.max(view === "rows" ? 3 : 1, Math.ceil(visible / 2)));
 }

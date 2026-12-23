@@ -86,7 +86,9 @@ uncovered, a hidden window draws no frames.
 
 A full run takes hours, mostly for a version that draws every album.
 `--time-budget SECONDS` stops before a launch pair would pass the budget (exit
-status 3); the same command goes on where it stopped.
+status 3); the same command goes on where it stopped, and repeats a launch that
+failed or was invalid. It refuses an `--out` whose samples are of another build or
+another collection: give each measurement its own.
 
 Without a display:
 

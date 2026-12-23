@@ -70,7 +70,9 @@ One per view, in `sessionStorage` under the existing keys `mm.library.scroll.lis
 | --- | --- |
 | `id` | The place marker's album. |
 | `offset` | Its offset in the window. |
+| `below` | From its row to the bottom of the window, negative when cut off there: tells whether a shorter window shows less of it. |
 | `top` | The scroll offset at the time, used when `id` is not in the results. |
+| `results` | The search, collection and sort it was left in. In other results the view starts at the start. |
 
 Rules: written after scrolling settles (one write per frame at most) and never while covered or while the list is empty. A stored bare number is read as `top`. Restored once per mount of the view, when the results and the geometry are known (spec 009's rule). While the geometry is not known, only `top` is written and it is restored unclamped.
 

@@ -160,10 +160,57 @@ describe.each<ViewKind>(["rows", "tiles"])("keeping one's place (%s)", (kind) =>
     expect(writes).not.toHaveBeenCalled();
     await page.snapshot(MANY.slice(5));
     const g = geometry();
-    // Held: the first album of the row in view (9,501; in tiles 9,500, which
-    // shares a row with it since one album was added above).
-    expect(rowTop(view === "rows" ? 9495 : 9494, g) - region().scrollTop).toBe(100);
+    // Held all along: album 9,501, the first in view when the scan began.
+    expect(rowTop(9495, g) - region().scrollTop).toBe(100);
     expect(link(albumId(9501))).not.toBeNull();
+  });
+
+  /** A scan that sends `total` albums, one event each. */
+  async function scan(total: number) {
+    await act(async () => {
+      noteScanStarting();
+      requestScanFollow();
+    });
+    const follow = () => MockEventSource.instances.find((e) => e.url === "/api/scan/follow")!;
+    await waitFor(() => expect(follow()).toBeTruthy());
+    await act(async () => follow().emit("start", { total }));
+    return async (n: number, artist: string) => {
+      const album = makeAlbum({ id: `new-${n}`, artist, album_artist: artist, title: `New ${String(n).padStart(3, "0")}` });
+      await act(async () => follow().emit("album", { ...album, _status: "fresh" }));
+      layout.frame();
+    };
+  }
+
+  it("when a scan adds many albums above, one at a time", async () => {
+    await open();
+    scrollToAlbum(9501);
+    const add = await scan(10_020);
+    for (let n = 1; n <= 20; n++) {
+      await add(n, "Aaron");
+      expect(rowTop(9500 + n, geometry()) - region().scrollTop).toBe(100);
+    }
+    expect(link(albumId(9501))).not.toBeNull();
+  });
+
+  it("stays at the start, and among a scan's placeholders, while albums arrive above", async () => {
+    await open(url(), makeAlbums(8));
+    const add = await scan(10_000);
+    layout.frame();
+    for (let n = 1; n <= 12; n++) await add(n, "Aaron");
+    expect(region().scrollTop).toBe(0);
+    layout.scrollTo(30_000);
+    for (let n = 13; n <= 24; n++) await add(n, "Aaron");
+    expect(region().scrollTop).toBe(30_000);
+  });
+
+  it("does not undo a scroll whose event is still to come when an album arrives", async () => {
+    await open();
+    scrollToAlbum(3001, 0);
+    const add = await scan(10_001);
+    region().scrollTop = rowTop(6000, geometry());
+    await add(1, "Aaron");
+    expect(rowTop(6001, geometry()) - region().scrollTop).toBe(0);
+    expect(link(albumId(6001))).not.toBeNull();
   });
 
   it("when the held album leaves, or the results become short", async () => {
@@ -233,6 +280,83 @@ describe.each<ViewKind>(["rows", "tiles"])("keeping one's place (%s)", (kind) =>
     layout.frame();
     expect(offsetOf(2941)).toBe(100);
     expect(link(albumId(2941))).not.toBeNull();
+  });
+
+  it("moves nothing when albums arrive above a focused album cut off at the bottom", async () => {
+    const page = await open();
+    // Its last 20 px are below the window.
+    scrollToAlbum(9501, 700 - geometry().entryHeight + 20);
+    act(() => link(albumId(9501))!.focus());
+    const offset = offsetOf(9501);
+    await page.snapshot(MANY.map((a) => ({ ...a })));
+    expect(offsetOf(9501)).toBe(offset);
+    await page.snapshot(MANY.slice(5));
+    expect(offsetOf(9496)).toBe(offset);
+    // A shorter window does bring it in whole.
+    layout.resize({ height: 500 });
+    expect(offsetOf(9496)).toBe(500 - geometry().entryHeight);
+  });
+
+  it("returns to the album in view when the window got shorter meanwhile", async () => {
+    const page = await open();
+    scrollToAlbum(9501, 700 - geometry().entryHeight);
+    act(() => link(albumId(9501))!.focus());
+    layout.scrollTo(region().scrollTop + 10);
+    page.navigate("/review");
+    layout.resize({ height: 400 });
+    page.navigate(url());
+    await loaded();
+    layout.frame();
+    expect(offsetOf(9501)).toBe(400 - geometry().entryHeight);
+  });
+
+  it("holds an album cut off at the top when its entry gets shorter", async () => {
+    await open();
+    layout.resize({ rowHeight: 60, tileHeight: 330 });
+    scrollToAlbum(9501, -50 - (geometry().entryHeight - 60));
+    act(() => link(albumId(9501))!.focus());
+    layout.resize({ rowHeight: 44, tileHeight: 280 });
+    expect(offsetOf(9501) + geometry().entryHeight).toBeGreaterThan(0);
+  });
+
+  it("starts at the start in results changed in the other view, or from another page", async () => {
+    const page = await open();
+    const other: ViewKind = view === "rows" ? "tiles" : "rows";
+    scrollToAlbum(9500);
+    page.navigate(url(other));
+    page.navigate(url(other, "&q=artist+00"));
+    page.navigate(url(view, "&q=artist+00"));
+    layout.frame();
+    expect(region().scrollTop).toBe(0);
+    expect(link(albumId(1))).not.toBeNull();
+    page.navigate(url(view));
+    scrollToAlbum(9500);
+    page.navigate("/review");
+    page.navigate(url(view, "&q=artist+00"));
+    await loaded();
+    layout.frame();
+    expect(region().scrollTop).toBe(0);
+    // Back in the results it was left in, the position holds.
+    page.navigate("/review");
+    page.navigate(url(view));
+    await loaded();
+    layout.frame();
+    expect(offsetOf(9500)).toBe(100);
+  });
+
+  it.each(["Back", "F6"])("remembers the album %s returned to", async (how) => {
+    const page = await open();
+    scrollToAlbum(9500);
+    const entry = link(albumId(9500))!;
+    act(() => entry.focus());
+    fireEvent.click(entry, { detail: 0 });
+    await waitFor(() => expect(panel()!.contains(document.activeElement)).toBe(true));
+    layout.scrollTo(0);
+    if (how === "Back") page.navigate(-1 as never);
+    else press("F6");
+    layout.frame();
+    expect(document.activeElement).toBe(link(albumId(9500)));
+    expect(stored()).toMatchObject({ id: albumId(9500), top: region().scrollTop });
   });
 
   it.each(["End", "PageDown", "Tab"])("remembers where %s took one, too", async (name) => {

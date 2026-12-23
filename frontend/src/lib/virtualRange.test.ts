@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   drawnRange,
   marginRows,
+  pageRows,
   revealOffset,
   rowCount,
   rowPitch,
@@ -46,6 +47,12 @@ describe("drawn range", () => {
     const middle = drawn(view, 10_000, g, 100 * rowPitch(g) + g.padTop);
     expect(middle.count).toBe(most);
     expect(drawn(view, 1_000, g, 100 * rowPitch(g) + g.padTop).count).toBe(most);
+  });
+
+  it("pages by the rows that fit beside the margin, never by none", () => {
+    const rows = (view: ViewKind, height: number) => pageRows(geometry(view, height, 1));
+    expect([rows("rows", 700), rows("rows", 448), rows("rows", 447), rows("rows", 20)]).toEqual([15, 10, 9, 1]);
+    expect([rows("tiles", 700), rows("tiles", 584), rows("tiles", 583), rows("tiles", 100)]).toEqual([2, 2, 1, 1]);
   });
 
   it.each([0, 1, 7, 1000, 10_000])("%i entries: rows, indexes and paddings add up", (entries) => {

@@ -22,18 +22,24 @@ import {
 
 import { registerAlbumList, type AlbumListHandle } from "@/components/DetailSheet/panelFocus";
 import { readGeometry, sameGeometry, UNMEASURED, windowSize } from "@/lib/listGeometry";
-import { applyMarker, chooseMarker, formatPosition, parsePosition, type Position } from "@/lib/placeMarker";
+import {
+  applyMarker,
+  chooseMarker,
+  formatPosition,
+  parsePosition,
+  type Marker,
+  type Position,
+} from "@/lib/placeMarker";
 import type { Album } from "@/lib/types";
 import {
   clampScroll,
   drawnRange,
   FIRST_ROWS,
+  pageRows,
   revealOffset,
   rowPitch,
-  rowTop,
   totalHeight,
   UNRESOLVED_COLUMNS,
-  visibleRows,
   type Geometry,
   type ViewKind,
 } from "@/lib/virtualRange";
@@ -47,6 +53,9 @@ export interface PlaceProps {
   /** Whether the page shows an album opened from elsewhere. Asked at each
    *  write: the visit is noted only after this has rendered. */
   isDetour: () => boolean;
+  /** Names the search, collection and sort shown. A position left in other
+   *  results says nothing about these. */
+  results: string;
   /** Counts the collector's own changes of search, collection and sort. */
   epoch: number;
   /** Tell the page which `epoch` this list shows; true when it differs from
@@ -83,6 +92,7 @@ const NOWHERE: PlaceProps = {
   storageKey: "",
   complete: true,
   isDetour: () => true,
+  results: "",
   epoch: 0,
   noteEpoch: () => false,
 };
@@ -113,8 +123,15 @@ export default function VirtualAlbums(props: Props) {
   const focusedRef = useRef<string | null>(null);
   const snapshot = useRef<Snapshot>({ geometry: UNMEASURED, ids, indexOf, scrollTop: 0 });
   const pendingReveal = useRef<{ id: string; focus: boolean } | null>(null);
+  /** An album revealed before layout was measured (the list was covered until
+   *  now): where it is was not known, so it is revealed again once it is. */
+  const unmeasuredReveal = useRef<string | null>(null);
   /** The offset the code set last, to tell its scroll from the collector's. */
   const codeScroll = useRef<number | null>(null);
+  /** The marker in use, until the collector moves, focuses or opens something.
+   *  Choosing another at each change would lose the place in tiles, where one
+   *  album more moves the marker a slot along its row, not down. */
+  const held = useRef<{ marker: Marker; focusedId: string | null; openId: string | null } | null>(null);
   /** This list has shown its view's position. */
   const placed = useRef(false);
   /** The remembered position still to be restored; undefined until read. */
@@ -127,6 +144,7 @@ export default function VirtualAlbums(props: Props) {
 
   const setScroll = useCallback((el: HTMLElement, top: number) => {
     el.scrollTop = top;
+    held.current = null;
     codeScroll.current = el.scrollTop;
     snapshot.current.scrollTop = el.scrollTop;
     setScrollTop(el.scrollTop);
@@ -145,14 +163,23 @@ export default function VirtualAlbums(props: Props) {
       focusedId: focusedRef.current,
       openId,
     });
-    sessionStorage.setItem(place.storageKey, formatPosition({ ...marker, top: el.scrollTop }));
+    sessionStorage.setItem(
+      place.storageKey,
+      formatPosition({ ...marker, top: el.scrollTop, results: place.results }),
+    );
   }, []);
 
-  const finishReveal = useCallback((link: HTMLElement, focus: boolean) => {
-    if (focus) link.focus({ preventScroll: true });
-    // Without a measured layout the browser brings the entry into view.
-    if (!latest.current.geometry.known) link.scrollIntoView?.({ block: "nearest" });
-  }, []);
+  const finishReveal = useCallback(
+    (link: HTMLElement, focus: boolean) => {
+      if (focus) link.focus({ preventScroll: true });
+      // Without a measured layout the browser brings the entry into view.
+      if (!latest.current.geometry.known) link.scrollIntoView?.({ block: "nearest" });
+      // A key, F6 or a closed panel took the collector here: their own move,
+      // though the code scrolled for it.
+      if (focus) remember();
+    },
+    [remember],
+  );
 
   const reveal = useCallback<AlbumListHandle["reveal"]>(
     (id, { focus = false, align = "nearest" } = {}) => {
@@ -160,11 +187,15 @@ export default function VirtualAlbums(props: Props) {
       const index = indexOf.get(id);
       const el = scrollerRef.current;
       if (index === undefined || !el) return "absent";
+      // Its place now is this album, also when the list was covered until now
+      // and has not shown a position yet.
       pending.current = null;
+      placed.current = true;
       if (geometry.known) {
         const top = revealOffset(index, entries, geometry, el.scrollTop, align);
         if (Math.abs(top - el.scrollTop) >= 0.5) setScroll(el, top);
       }
+      unmeasuredReveal.current = geometry.known ? null : id;
       const link = listRef.current?.querySelector<HTMLElement>(linkSelector(id));
       if (link) finishReveal(link, focus);
       else pendingReveal.current = { id, focus };
@@ -259,9 +290,15 @@ export default function VirtualAlbums(props: Props) {
     }
 
     const before = snapshot.current;
-    if (pending.current === undefined) pending.current = parsePosition(sessionStorage.getItem(place.storageKey));
+    let otherResults = false;
+    if (pending.current === undefined) {
+      const saved = parsePosition(sessionStorage.getItem(place.storageKey));
+      // Changed in the other view, or from another page.
+      otherResults = saved?.results !== undefined && saved.results !== place.results;
+      pending.current = saved;
+    }
     const own = place.noteEpoch(place.epoch);
-    if (own) {
+    if (own || otherResults) {
       // Search, collection or sort changed: the start, or the open album.
       pending.current = null;
       setScroll(el, 0);
@@ -275,12 +312,12 @@ export default function VirtualAlbums(props: Props) {
     if (pending.current && ids.length > 0) {
       const saved = pending.current;
       if (geometry.known) {
-        const index = saved.id === undefined ? undefined : indexOf.get(saved.id);
+        const { id, offset = 0, below } = saved;
+        const top = id === undefined ? null : applyMarker({ id, offset, below }, indexOf, entries, geometry);
         const enough = totalHeight(entries, geometry) - geometry.windowHeight >= saved.top;
-        if (index !== undefined || enough || place.complete) {
+        if (top !== null || enough || place.complete) {
           pending.current = null;
-          const top = index === undefined ? saved.top : rowTop(index, geometry) - saved.offset!;
-          setScroll(el, clampScroll(top, entries, geometry));
+          setScroll(el, top ?? clampScroll(saved.top, entries, geometry));
         }
       } else if (el.scrollHeight - el.clientHeight >= saved.top) {
         el.scrollTop = saved.top;
@@ -293,20 +330,42 @@ export default function VirtualAlbums(props: Props) {
       before.geometry.known &&
       (before.ids !== ids || !sameGeometry(before.geometry, geometry))
     ) {
-      const marker = chooseMarker({
-        geometry: before.geometry,
-        scrollTop: before.scrollTop,
-        ids: before.ids,
-        indexOf: before.indexOf,
-        focusedId: focusedRef.current,
-        openId,
-      });
-      const top =
-        (marker && applyMarker(marker, indexOf, entries, geometry)) ??
-        clampScroll(before.scrollTop, entries, geometry);
+      // A scroll whose event is still to come is the collector's, and must not
+      // be undone. Not where the layout changed or the list became too short:
+      // there the offset may be the browser's clamp.
+      const scrolled =
+        sameGeometry(before.geometry, geometry) &&
+        Math.abs(el.scrollTop - before.scrollTop) >= 1 &&
+        before.scrollTop <= totalHeight(entries, geometry) - geometry.windowHeight + 1;
+      const from = scrolled ? el.scrollTop : before.scrollTop;
+      const focusedId = focusedRef.current;
+      const kept = scrolled ? null : held.current;
+      const marker =
+        kept && kept.focusedId === focusedId && kept.openId === openId
+          ? kept.marker
+          : chooseMarker({
+              geometry: before.geometry,
+              scrollTop: from,
+              ids: before.ids,
+              indexOf: before.indexOf,
+              focusedId,
+              openId,
+            });
+      const put = marker && applyMarker(marker, indexOf, entries, geometry);
+      const top = put ?? clampScroll(from, entries, geometry);
       if (Math.abs(top - el.scrollTop) >= 0.5) setScroll(el, top);
+      held.current = marker && put !== null ? { marker, focusedId, openId } : null;
+      if (scrolled) {
+        setScrollTop(el.scrollTop);
+        remember();
+      }
     }
     if (own) remember();
+    const again = unmeasuredReveal.current;
+    if (again !== null && geometry.known) {
+      setRevealed(null);
+      if (reveal(again, { focus: focusedRef.current === again }) === "absent") unmeasuredReveal.current = null;
+    }
     snapshot.current = { geometry, ids, indexOf, scrollTop: el.scrollTop };
   });
 
@@ -363,6 +422,7 @@ export default function VirtualAlbums(props: Props) {
       // A scroll of a list that can be scrolled is the collector's.
       if (pending.current && el.scrollHeight <= el.clientHeight) return;
       pending.current = null;
+      held.current = null;
       remember();
     };
     el.addEventListener("scroll", onScroll, { passive: true });
@@ -407,7 +467,7 @@ export default function VirtualAlbums(props: Props) {
     } else {
       if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
       const columns = geometry.known ? geometry.columns : (fixedColumns ?? UNRESOLVED_COLUMNS);
-      const page = (geometry.known ? visibleRows(geometry) : FIRST_ROWS[view]) * columns;
+      const page = (geometry.known ? pageRows(geometry) : FIRST_ROWS[view]) * columns;
       if (e.key === "Home") to = 0;
       else if (e.key === "End") to = last;
       else if (e.key === "PageDown") to = Math.min(last, from + page);
@@ -416,8 +476,6 @@ export default function VirtualAlbums(props: Props) {
     }
     e.preventDefault();
     reveal(ids[to], { focus: true });
-    // The collector's own move, though the code scrolls for it.
-    remember();
   };
 
   // The focused entry (or the one asked for) outside the drawn rows.

@@ -293,6 +293,7 @@ export default function LibraryPage() {
     storageKey: `mm.library.scroll.${view}`,
     complete: loaded && !scan.canCancel,
     isDetour,
+    results: resultsKey,
     epoch: results.epoch,
     noteEpoch,
   };

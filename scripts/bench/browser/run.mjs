@@ -56,8 +56,10 @@ fs.mkdirSync(run, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const builds = { baseline: path.resolve(args.baseline), candidate: path.resolve(args.candidate) };
 
-function probedDist(build, view) {
-  const into = path.join(work, "dist", `${path.basename(build)}-${view}`);
+/** By version: two builds may lie in directories of the same name. */
+function probedDist(version, view) {
+  const build = builds[version];
+  const into = path.join(work, "dist", `${version}-${view}`);
   fs.rmSync(into, { recursive: true, force: true });
   fs.cpSync(path.join(build, "dist"), into, { recursive: true });
   fs.copyFileSync(path.join(HERE, "..", "probe.js"), path.join(into, "probe.js"));
@@ -111,7 +113,12 @@ async function api(port, method, route, body) {
 async function makeTemplate(build, dist) {
   const template = path.join(work, "template");
   const ready = path.join(work, "template.json");
-  if (fs.existsSync(ready)) return JSON.parse(fs.readFileSync(ready, "utf8"));
+  // Made from this collection, and not from a small trial one at the same path.
+  const folders = fs.readdirSync(library, { withFileTypes: true }).filter((e) => e.isDirectory()).length;
+  if (fs.existsSync(ready)) {
+    const made = JSON.parse(fs.readFileSync(ready, "utf8"));
+    if (made.library === library && made.albums === folders) return made;
+  }
   fs.rmSync(template, { recursive: true, force: true });
   fs.mkdirSync(template, { recursive: true });
   const port = await freePort();
@@ -133,7 +140,7 @@ async function makeTemplate(build, dist) {
     for (const a of ordered) {
       if (a.has_embedded_cover || a.cover_file) await api(port, "GET", `/api/albums/${a.id}/cover?v=${a.dir_mtime}`);
     }
-    const record = { albums: albums.length, expected: { first: ordered[0].id, last: ordered.at(-1).id } };
+    const record = { library, albums: albums.length, expected: { first: ordered[0].id, last: ordered.at(-1).id } };
     fs.writeFileSync(ready, JSON.stringify(record));
     return record;
   } finally {
@@ -171,24 +178,29 @@ async function launch(build, view, covers, config, dist, port, profile) {
   const server = await serve(build, config, dist, port);
   const samples = [];
   let done = false;
+  let failure = null;
   let peak = 0;
   const context = await chromium.launchPersistentContext(profile, { viewport: { width: 1280, height: 860 } });
   try {
     const page = context.pages()[0] ?? (await context.newPage());
     await page.exposeFunction("__benchSink", (sample) => {
       if (sample.measure === "done") done = true;
+      else if (sample.measure === "probe_error") failure = `probe error: ${sample.value}`;
       else samples.push(sample);
     });
     await page.goto(`http://127.0.0.1:${port}/`);
     const cdp = await context.newCDPSession(page);
     await cdp.send("Performance.enable");
     let heap = 0;
-    for (const end = Date.now() + 900_000; !done && Date.now() < end; ) {
+    for (const end = Date.now() + 900_000; !done && !failure && Date.now() < end; ) {
       peak = Math.max(peak, browserMemory(server.pid) ?? 0);
       const { metrics } = await cdp.send("Performance.getMetrics").catch(() => ({ metrics: [] }));
       heap = Math.max(heap, metrics.find((m) => m.name === "JSHeapUsedSize")?.value ?? 0);
       await sleep(100);
     }
+    // Kept with the samples: they do not count, now or in the summary.
+    if (!done) failure ??= "timed out";
+    if (failure) samples.push({ measure: "failure", value: failure, unit: "text" });
     samples.push({ measure: "js_heap_mb", value: Math.round(heap / 104857.6) / 10, unit: "MiB" });
     samples.push(
       peak
@@ -205,17 +217,30 @@ async function launch(build, view, covers, config, dist, port, profile) {
 const began = Date.now();
 const views = args.views.split(",");
 const dists = {};
-for (const v of Object.keys(builds)) for (const view of views) dists[`${v} ${view}`] = probedDist(builds[v], view);
+for (const v of Object.keys(builds)) for (const view of views) dists[`${v} ${view}`] = probedDist(v, view);
 const record = await makeTemplate(builds.baseline, dists[`baseline ${views[0]}`]);
 const samplesFile = path.join(run, "samples.jsonl");
-const done = new Set(
-  fs.existsSync(samplesFile)
-    ? fs.readFileSync(samplesFile, "utf8").trim().split("\n").map((l) => {
-        const s = JSON.parse(l);
-        return `${s.version} ${s.view} ${s.covers} ${s.rep}`;
-      })
-    : [],
-);
+/** Launches recorded by an earlier session: key → attempt → measure → sample. */
+const recorded = new Map();
+if (fs.existsSync(samplesFile)) {
+  for (const line of fs.readFileSync(samplesFile, "utf8").split("\n").filter(Boolean)) {
+    const s = JSON.parse(line);
+    const key = `${s.version} ${s.view} ${s.covers} ${s.rep}`;
+    if (!recorded.has(key)) recorded.set(key, new Map());
+    const attempts = recorded.get(key);
+    if (!attempts.has(s.attempt)) attempts.set(s.attempt, new Map());
+    attempts.get(s.attempt).set(s.measure, s);
+  }
+}
+const reached = JSON.stringify([record.expected.last, record.expected.first]);
+/** As `launch_problems` in summarize.py. */
+const isValid = (launch) =>
+  !launch.has("failure") &&
+  launch.get("first_albums_ms")?.value != null &&
+  JSON.stringify(launch.get("scroll_reached")?.values) === reached;
+const isDone = (key) => [...(recorded.get(key)?.values() ?? [])].some(isValid);
+/** A number used twice would merge the samples of two launches. */
+const nextAttempt = (key) => Math.max(0, ...(recorded.get(key)?.keys() ?? [])) + 1;
 const envFile = path.join(run, "environment.json");
 if (!fs.existsSync(envFile)) {
   const probe = await chromium.launch();
@@ -246,13 +271,16 @@ if (!fs.existsSync(envFile)) {
       2,
     ) + "\n",
   );
+} else if (JSON.stringify(JSON.parse(fs.readFileSync(envFile, "utf8")).expected_ids) !== JSON.stringify(record.expected)) {
+  console.error(`${run} holds samples of another collection: use another --out or delete it`);
+  process.exit(1);
 }
 
 let pairMs = 0;
 for (let rep = 1; rep <= Number(args.launches); rep++) {
   for (const view of views) {
     for (const version of rep % 2 ? ["baseline", "candidate"] : ["candidate", "baseline"]) {
-      if (done.has(`${version} ${view} prepared ${rep}`)) continue;
+      if (isDone(`${version} ${view} prepared ${rep}`)) continue;
       if (args["time-budget"] && Date.now() - began + pairMs > Number(args["time-budget"]) * 1000) {
         console.log("time budget reached; run the same command again to go on");
         process.exit(3);
@@ -267,9 +295,11 @@ for (let rep = 1; rep <= Number(args.launches); rep++) {
         fs.cpSync(path.join(work, "template"), config, { recursive: true });
         if (covers === "unprepared") fs.rmSync(path.join(config, "thumbs"), { recursive: true, force: true });
         const { samples } = await launch(builds[version], view, covers, config, dists[`${version} ${view}`], port, profile);
-        const tag = { version, surface: "browser", view, covers, rep, attempt: 1, port };
+        const attempt = nextAttempt(`${version} ${view} ${covers} ${rep}`);
+        const tag = { version, surface: "browser", view, covers, rep, attempt, port };
         fs.appendFileSync(samplesFile, samples.map((s) => JSON.stringify({ ...tag, ...s }) + "\n").join(""));
-        console.log(`${version} ${view} ${covers} rep ${rep} done`);
+        const valid = isValid(new Map(samples.map((s) => [s.measure, s])));
+        console.log(`${version} ${view} ${covers} rep ${rep} ${valid ? "done" : "INVALID"}`);
       }
       fs.rmSync(profile, { recursive: true, force: true });
       pairMs = Date.now() - pairBegan;

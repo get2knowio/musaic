@@ -9,7 +9,7 @@
 | Tab | Focus the next album of the results, revealed first. On the last album: the browser's default (focus leaves the list forward). |
 | Shift+Tab | Focus the previous album, revealed first. On the first album: the browser's default (focus leaves backward). |
 | Home / End | Focus the first / the last album of the results. |
-| Page Down / Page Up | Focus the album `visibleRows × columns` further / back, stopping at the ends. |
+| Page Down / Page Up | Focus the album `pageRows × columns` further / back, stopping at the ends. `pageRows` is the number of rows that fit in the window beside the revealed entry's 8 px margin, at least 1. It is not `visibleRows`, which counts the rows cut at both edges: with that, the rows between two pages would never be shown. |
 | Enter | Open the album (the link's own activation); focus moves to the panel's heading, as today. |
 | Any other key | Not handled. No arrow keys. |
 
@@ -69,7 +69,7 @@ Tab on the last album and Shift+Tab on the first are never prevented, so the bro
 - From the last drawn link, Tab: the active element is the next album by index, and it is inside the window. Repeated across the range edge 100 times in each direction, the active element's index advances by exactly one each time.
 - Focus album 3, scroll (by `scrollTop`) to the end, Tab: the active element is album 4.
 - Tab on album 10,000 and Shift+Tab on album 1 are not prevented.
-- Page Down from album 1 lands `visibleRows × columns` further; near the end it stops at the last album.
+- Page Down from album 1 lands `pageRows × columns` further; near the end it stops at the last album. Pressed repeatedly, it leaves no row out of view between one window and the next, and neither does Page Up.
 - Album 9,500: End, then Shift+Tab to it or a deep link `/library/<id>`; Enter opens it and the panel's heading has focus; scroll the list to the start; Escape: the active element is album 9,500's link and it is in view.
 - F6 with the open album's entry not drawn: the entry is drawn and focused. F6 again: the panel's heading.
 - Close with the album filtered out: the active element is the list region.

@@ -62,6 +62,8 @@ def launch_problems(launch: dict[str, dict], expected: dict[str, str], covers: s
         problems.append("the scroll did not reach the last album and come back to the first")
     if launch.get("first_albums_ms", {}).get("value") is None:
         problems.append("no first_albums_ms sample")
+    if "failure" in launch:
+        problems.append(str(launch["failure"].get("value")))
     return problems
 
 
@@ -117,7 +119,8 @@ def summarize(samples: list[dict], expected: dict[str, str]) -> Summary:
                     measured.setdefault("cover_requests_finished", []).append(finished)
         for measure, values in measured.items():
             row = {"surface": surface, "view": view, "covers": covers, "version": version,
-                   "measure": measure, "unit": UNITS[measure], "n": len(values), "median": None,
+                   "measure": measure, "unit": UNITS[measure], "launches": len(records), "n": len(values),
+                   "median": None,
                    "min": None, "max": None, "iqr": None, "p95": None}
             if values:
                 row.update(median=percentile(values, 0.5), min=min(values), max=max(values),
@@ -150,6 +153,8 @@ def markdown(summary: Summary, environments: dict[str, dict], notes: str = "") -
         "frame and search times are pooled over all of them. No threshold is applied to any duration.",
         "In a selftest run the shell also writes one report line for the first request of each path,",
         "cover requests included; every version measured pays for that.",
+        f"A version marked with its launches has fewer than the required {MIN_LAUNCHES}: with one launch its",
+        "\"median\" is a single observation (or the median within that one launch), with no known spread.",
     ]
     surfaces = sorted({r["surface"] for r in summary.rows}, key=lambda s: s != "native")
     for surface in surfaces:
@@ -173,7 +178,10 @@ def markdown(summary: Summary, environments: dict[str, dict], notes: str = "") -
             out += ["", f"### {measure} ({UNITS[measure]})", "",
                     "| " + " | ".join(head) + " |", "|" + " --- |" * len(head)]
             for r in table:
-                cells = [r["view"], r["covers"], r["version"], str(r["n"])]
+                # Where the figure is read: too few launches to have a median or a spread.
+                few = "" if r["launches"] >= MIN_LAUNCHES else (
+                    " (one launch only)" if r["launches"] == 1 else f" ({r['launches']} launches only)")
+                cells = [r["view"], r["covers"], r["version"] + few, str(r["n"])]
                 cells += [number(r[k]) for k in ("median", "min", "max", "iqr")]
                 if pooled:
                     cells.append(number(r["p95"]))

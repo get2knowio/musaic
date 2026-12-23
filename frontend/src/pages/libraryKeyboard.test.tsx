@@ -66,9 +66,9 @@ const inView = (n: number) => {
 const heading = () => document.querySelector<HTMLElement>("[data-panel-heading]")!;
 
 describe.each<[ViewKind, number]>([
-  // One window of albums: visible rows × columns.
-  ["rows", 17],
-  ["tiles", 20],
+  // One window of albums: the rows that fit × columns.
+  ["rows", 15],
+  ["tiles", 10],
 ])("by keyboard (%s)", (kind, page) => {
   beforeEach(() => {
     view = kind;
@@ -104,6 +104,25 @@ describe.each<[ViewKind, number]>([
     for (const name of ["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"]) expect(key(name)).toBe(true);
     act(() => region().focus());
     for (const name of ["End", "Home", "PageDown", "Tab"]) expect(key(name)).toBe(true);
+  });
+
+  it("shows every album on the way when paging down, and up again", async () => {
+    await open();
+    focusEntry(1);
+    const g = geometry();
+    const rows = () => ({
+      first: Math.ceil((region().scrollTop - g.padTop) / (g.entryHeight + g.gap)),
+      last: Math.floor((region().scrollTop + 700 - g.padTop - g.entryHeight) / (g.entryHeight + g.gap)),
+    });
+    for (const name of ["PageDown", "PageUp"]) {
+      for (let i = 0; i < 8; i++) {
+        const before = rows();
+        key(name);
+        if (name === "PageDown") expect(rows().first).toBeLessThanOrEqual(before.last + 1);
+        else expect(rows().last).toBeGreaterThanOrEqual(before.first - 1);
+      }
+    }
+    expect(active()).toBe(albumId(1));
   });
 
   it("leaves the list from a deep album by /, End then Tab, or Home then Shift+Tab", async () => {
@@ -226,6 +245,26 @@ describe.each<[ViewKind, number]>([
     layout.resize({ width: 500 });
     expect(document.activeElement).toBe(heading());
     expect(where()).toContain(albumId(3));
+  });
+
+  it.each([true, false])("returns to a directly linked album in view when the panel covered the list from the start (albums there at once: %s)", async (seeded) => {
+    layout.resize({ width: 500 });
+    const page = renderLibrary(url().replace("/library", `/library/${albumId(9500)}`), MANY, { seeded });
+    if (!seeded) await page.snapshot(MANY);
+    await loaded();
+    layout.frame();
+    await waitFor(() => expect(panel()).not.toBeNull());
+    expect(document.querySelector("[data-library-list]")).toHaveAttribute("inert");
+    act(() => heading().focus());
+    key("Escape");
+    expect(panel()).toBeNull();
+    expect(active()).toBe(albumId(9500));
+    inView(9500);
+    // Only it and the window around it: nothing is left behind.
+    layout.scrollTo(0);
+    act(() => region().focus());
+    layout.frame();
+    expect(link(albumId(9500))).toBeNull();
   });
 
   it("is entered at a drawn album from either side", async () => {

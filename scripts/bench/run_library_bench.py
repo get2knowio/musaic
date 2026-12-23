@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime
+import hashlib
 import json
 import os
 import platform
@@ -56,9 +57,13 @@ class Log:
     def __init__(self, path: Path, hide: list[tuple[str, str]]):
         self.path, self.hide = path, hide
 
-    def __call__(self, line: str) -> None:
+    def clean(self, line: str) -> str:
         for secret, label in self.hide:
             line = line.replace(secret, label)
+        return line
+
+    def __call__(self, line: str) -> None:
+        line = self.clean(line)
         stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%H:%M:%SZ")
         with self.path.open("a", encoding="utf-8") as f:
             f.write(f"{stamp} {line}\n")
@@ -332,9 +337,11 @@ def make_template(app: Path, dist: Path, work: Path, library: Path, log: Log) ->
     """Scan the collection once; every launch runs on a copy of the result."""
     template = work / "template"
     ready = work / "template.json"
+    digest = gen.digest(library)
     if ready.is_file() and template.is_dir():
         record = json.loads(ready.read_text())
-        if record["library"] == str(library):
+        # The digest too: a small trial collection is often made at the same path.
+        if record["library"] == str(library) and record.get("digest") == digest:
             return record
     shutil.rmtree(template, ignore_errors=True)
     template.mkdir(parents=True)
@@ -400,7 +407,7 @@ def make_template(app: Path, dist: Path, work: Path, library: Path, log: Log) ->
                 api(port, "GET", f"/api/albums/{album['id']}/cover?v={album['dir_mtime']}")
     finally:
         stop(process)
-    record = {"library": str(library), "expected": expected, "albums": len(albums)}
+    record = {"library": str(library), "digest": digest, "expected": expected, "albums": len(albums)}
     ready.write_text(json.dumps(record))
     log(f"template ready: {len(albums)} albums")
     return record
@@ -415,7 +422,14 @@ def command_output(*args: str) -> str:
         return ""
 
 
-def environment(args: argparse.Namespace, library: Path, record: dict, memory: Memory) -> dict:
+def build_digest(build: Path) -> str:
+    """Tells one build from another: the app's binary and its built UI."""
+    h = hashlib.sha256(binary(build).read_bytes())
+    h.update(gen.digest(build / "dist").encode())
+    return h.hexdigest()
+
+
+def environment(args: argparse.Namespace, record: dict, builds: dict[str, str], memory: Memory) -> dict:
     family = {"Linux": "Linux", "Darwin": "macOS", "Windows": "Windows"}.get(platform.system(), platform.system())
     cpu, memory_gb, model, os_name, webview = platform.processor(), None, "unknown", platform.platform(terse=True), "?"
     if family == "Linux":
@@ -438,13 +452,14 @@ def environment(args: argparse.Namespace, library: Path, record: dict, memory: M
             "defaults", "read", "/System/Library/Frameworks/WebKit.framework/Resources/Info", "CFBundleVersion")
     else:
         webview = "WebView2 (version: see README.md)"
-    digest = gen.digest(library)
+    digest = record["digest"]
     committed = json.loads(gen.DIGEST_FILE.read_text()) if gen.DIGEST_FILE.is_file() else {}
     return {
         "date": datetime.date.today().isoformat(), "surface": args.surface, "os_family": family, "os": os_name,
         "webview": webview, "machine": model, "cpu": cpu, "memory_gb": memory_gb, "display": args.display,
         "rendering": args.rendering, "window": "1280x860",
         "commits": {"baseline": args.baseline_commit, "candidate": args.candidate_commit},
+        "builds": builds,
         "fixture_albums": record["albums"], "fixture_digest": digest,
         "fixture_matches_committed_digest": digest == committed.get("library_digest"),
         "tool_versions": committed.get("tool_versions", {}), "python": platform.python_version(),
@@ -454,6 +469,18 @@ def environment(args: argparse.Namespace, library: Path, record: dict, memory: M
 
 
 # ---------- the runs ----------
+
+def refuse_other_setup(env_file: Path, record: dict, builds: dict[str, str]) -> None:
+    """Samples of another collection or another build are never added to."""
+    before = json.loads(env_file.read_text())
+    if before.get("expected_ids") != record["expected"]:
+        raise SystemExit(f"{env_file.parent} holds samples of another collection: use another --out or delete it")
+    if "builds" not in before:
+        raise SystemExit(f"{env_file.parent} does not say which builds it holds samples of: use another --out")
+    for version, digest in before["builds"].items():
+        if builds.get(version, digest) != digest:
+            raise SystemExit(f"{env_file.parent} holds samples of another {version} build: use another --out or delete it")
+
 
 def done_launches(samples_file: Path) -> dict[tuple, dict]:
     done: dict[tuple, dict] = {}
@@ -510,8 +537,11 @@ def main(argv: list[str] | None = None) -> int:
     record = make_template(apps[first], builds[first] / "dist", work, library, log)
     memory = Memory()
     env_file = run / "environment.json"
-    if not env_file.is_file():
-        env_file.write_text(json.dumps(environment(args, library, record, memory), indent=2, sort_keys=True) + "\n")
+    digests = {v: build_digest(builds[v]) for v in versions}
+    if env_file.is_file():
+        refuse_other_setup(env_file, record, digests)
+    else:
+        env_file.write_text(json.dumps(environment(args, record, digests, memory), indent=2, sort_keys=True) + "\n")
     samples_file = run / "samples.jsonl"
     done = done_launches(samples_file)
 
@@ -526,6 +556,8 @@ def main(argv: list[str] | None = None) -> int:
         log(f"launch {version} {view} {covers} rep {rep} attempt {attempt} port {port}")
         samples, failure = launch(apps[version], config, dists[(version, view)], work / "report.jsonl", port,
                                   memory, args.launch_timeout)
+        if failure:  # kept with the samples: they do not count, now or in the summary
+            samples.append({"measure": "failure", "value": log.clean(failure), "unit": "text"})
         tag = {"version": version, "surface": args.surface, "view": view, "covers": covers, "rep": rep,
                "attempt": attempt, "port": port}
         with samples_file.open("a", encoding="utf-8") as f:
@@ -534,8 +566,6 @@ def main(argv: list[str] | None = None) -> int:
         shutil.rmtree(config, ignore_errors=True)
         by_measure = {s["measure"]: s for s in samples}
         problems = summarize.launch_problems(by_measure, record["expected"], covers)
-        if failure:
-            problems.append(failure)
         log(f"  {time.monotonic() - start_at:.0f} s, "
             + ("valid" if not problems else "INVALID: " + "; ".join(problems)))
         return problems
@@ -544,25 +574,31 @@ def main(argv: list[str] | None = None) -> int:
     for rep in range(1, args.launches + 1):
         for view in views:
             for version in versions if rep % 2 else list(reversed(versions)):
-                if (version, view, "prepared", rep) in done:
+                before = {c: done.get((version, view, c, rep), {}) for c in ("unprepared", "prepared")}
+                valid = {c: [a for a, launched in attempts.items()
+                             if not summarize.launch_problems(launched, record["expected"], c)]
+                         for c, attempts in before.items()}
+                if valid["prepared"]:
                     continue
+                # Attempts go on from those recorded: a number used twice would
+                # merge the samples of two launches.
+                following = {c: max(attempts, default=0) + 1 for c, attempts in before.items()}
                 if args.time_budget and time.monotonic() - began + pair_seconds > args.time_budget:
                     log("time budget reached; run the same command again to go on")
                     return 3
                 pair_began = time.monotonic()
                 port = None
-                for attempt, launched in done.get((version, view, "unprepared", rep), {}).items():
-                    if not summarize.launch_problems(launched, record["expected"], "unprepared"):
-                        port = next(iter(launched.values()))["port"]
+                if valid["unprepared"]:
+                    port = next(iter(before["unprepared"][valid["unprepared"][-1]].values()))["port"]
                 if port is None:
-                    for attempt in range(1, ATTEMPTS + 1):
+                    for attempt in range(following["unprepared"], following["unprepared"] + ATTEMPTS):
                         port = new_port(work / "ports-used.txt")
                         if not one(version, view, "unprepared", rep, attempt, port):
                             break
                     else:
                         log(f"giving up on {version} {view} rep {rep}")
                         return 1
-                if one(version, view, "prepared", rep, 1, port):
+                if one(version, view, "prepared", rep, following["prepared"], port):
                     return 1
                 pair_seconds = time.monotonic() - pair_began
     log("all configurations measured")

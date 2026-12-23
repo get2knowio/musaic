@@ -192,3 +192,25 @@ state in tiles (26 to 30 minutes each), so T018 and T067 stay open.
 
 Boundary tests unchanged and green; `docs/operations.md`, `rust/testdata/golden/`
 and `frontend/package.json` untouched.
+
+## Review of the implementation
+
+Fixes made after the sections above were written; each has a test that failed
+first. The measurement was not repeated (see `bench/notes.md`).
+
+| Command | Result |
+| --- | --- |
+| frontend lint | 0 errors, 38 warnings |
+| typecheck, typecheck:test, build | clean |
+| `npm test` | 1158 passed |
+| `cargo fmt --all --check`, clippy `-D warnings` | clean |
+| `cargo test -p musaic-desktop` | passed |
+| `cargo test --workspace` (as root) | 1967 passed, 18 failed, 7 ignored: the 17 that need a file root cannot write, and `remove_album_refuses_while_a_scan_runs`, which could cancel its scan before the scan was held; the test now waits for that and passes |
+| desktop boot test | unreliable on this machine: failed five runs of five at "child … survived" during the review, then passed three of three in the final run. The test looks for the webview's helper process at once, and it was seen to end about 20 ms after the app; the check is older than this change. With a half-second wait before that line it passed twice in a row; the wait was not kept. |
+| `scripts/bench` unit tests | 13 passed |
+
+Seen in Chromium with 10,000 stand-in albums, at 1280 × 860 and 720 × 480, rows
+and tiles: one entry height per view with and without artwork, year and the
+"Folder missing" marking; a directly linked album under a covering panel is in
+view and focused after Escape (720 × 480); an album low in the window stays in
+view when the window gets shorter, and on return from Review to a shorter window.
