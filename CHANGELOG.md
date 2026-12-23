@@ -24,6 +24,13 @@ Security.
 
 ### Changed
 
+- A large collection in Library, in rows and in tiles, is no longer drawn album by album all
+  at once: only the albums around the ones in view are, so it opens and searches without
+  waiting for the rest. Your place is kept when the inspector opens, the window or the
+  columns change, or you switch views. On a focused album, Home and End go to the first and
+  last one and Page Up and Page Down move by a window of albums; Tab and Shift+Tab still go
+  album by album, and screen readers are told each album's position among the results. In
+  tiles every caption now keeps room for its third line.
 - **Opening an album changes nothing and contacts nobody.** The MusicBrainz lookup is now
   the **Look up this album** button, which says what it does; "no match" and "MusicBrainz
   could not be reached" are told apart. The tracks come first in the album panel.

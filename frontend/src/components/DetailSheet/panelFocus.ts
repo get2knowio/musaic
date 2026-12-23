@@ -1,6 +1,6 @@
 /**
- * Focus hand-offs between an album list (tiles or rows carrying
- * `data-album-id`) and the album panel docked beside it.
+ * Focus hand-offs between an album list (tiles or rows) and the album panel
+ * docked beside it.
  *
  *  - Opening an album from the keyboard moves focus to the panel heading;
  *    a mouse click leaves focus where it is. The list asks with
@@ -34,12 +34,40 @@ export function subscribePanelFocus(cb: (albumId: string) => void): () => void {
   };
 }
 
-export function albumTileSelector(albumId: string): string {
-  return `[data-album-id="${albumId.replace(/["\\]/g, "\\$&")}"]`;
+// ---------- the album list ----------
+
+export interface RevealOptions {
+  /** Focus the album's link once it is drawn. */
+  focus?: boolean;
+  /** `nearest` (the default) leaves an entry that is fully in view alone. */
+  align?: "nearest" | "start";
 }
 
-export function findAlbumTile(albumId: string, root: ParentNode = document): HTMLElement | null {
-  return root.querySelector<HTMLElement>(albumTileSelector(albumId));
+/** What the mounted list (`components/VirtualAlbums.tsx`) answers. The list
+ *  draws only part of the results, so an album is looked up there, never in
+ *  the page. */
+export interface AlbumListHandle {
+  reveal(albumId: string, options?: RevealOptions): "shown" | "absent";
+  firstInView(): string | null;
+}
+
+let albumList: AlbumListHandle | null = null;
+
+export function registerAlbumList(handle: AlbumListHandle): () => void {
+  albumList = handle;
+  return () => {
+    if (albumList === handle) albumList = null;
+  };
+}
+
+/** Draw the album's entry and bring it into view; `absent` when it is not in
+ *  the results. */
+export function revealAlbum(albumId: string, options?: RevealOptions): "shown" | "absent" {
+  return albumList?.reveal(albumId, options) ?? "absent";
+}
+
+export function firstAlbumInView(): string | null {
+  return albumList?.firstInView() ?? null;
 }
 
 /** Focus `<main>`, making it programmatically focusable if needed. */
@@ -57,9 +85,7 @@ export function focusAlbumListOrMain(): void {
   else focusMain();
 }
 
-export function focusAlbumTileOrMain(albumId: string): void {
-  const tile = findAlbumTile(albumId);
-  const list = tile ?? document.querySelector<HTMLElement>("[data-library-list]");
-  if (list) list.focus({ preventScroll: !tile });
-  else focusMain();
+/** Focus the album's entry, revealed first; else the list, else `<main>`. */
+export function focusAlbumEntry(albumId: string): void {
+  if (revealAlbum(albumId, { focus: true }) === "absent") focusAlbumListOrMain();
 }

@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use http_body_util::BodyExt;
-use musaic_desktop::gate::{self, DialogKind, Gate, Hooks};
+use musaic_desktop::gate::{self, DialogKind, Gate, Hooks, SelftestError};
 use tokio::sync::oneshot;
 use tower::ServiceExt;
 
@@ -39,6 +39,10 @@ struct Counting {
     reveal_fails: std::sync::atomic::AtomicBool,
     /// Menu states the page posted: (id, enabled, checked) per item.
     menu: std::sync::Mutex<Vec<Vec<MenuItem>>>,
+    /// The run was started with `--selftest-report`.
+    selftest_run: std::sync::atomic::AtomicBool,
+    /// Commands and bodies the selftest hook received.
+    selftests: std::sync::Mutex<Vec<(String, Vec<u8>)>>,
 }
 
 /// (id, enabled, checked)
@@ -69,6 +73,26 @@ impl Hooks for Counting {
             Ok(())
         });
         rx
+    }
+    fn is_selftest_run(&self) -> bool {
+        self.selftest_run.load(Ordering::SeqCst)
+    }
+    fn selftest(
+        &self,
+        cmd: &str,
+        _query: Option<&str>,
+        body: &[u8],
+        _app: &musaic_api::AppState,
+    ) -> Option<Result<serde_json::Value, SelftestError>> {
+        self.selftests
+            .lock()
+            .unwrap()
+            .push((cmd.to_string(), body.to_vec()));
+        Some(match body {
+            b"not an object" => Err(SelftestError::Malformed("not an object".into())),
+            b"{\"write\":\"fails\"}" => Err(SelftestError::WriteFailed),
+            _ => Ok(serde_json::json!({})),
+        })
     }
     fn menu_state(&self, items: Vec<musaic_desktop::menu::ItemState>) {
         self.menu.lock().unwrap().push(
@@ -684,4 +708,98 @@ async fn selftest_controls_are_absent_in_normal_runs() {
             "{m} {o:?} cookie={c}"
         );
     }
+}
+
+fn bench_req(
+    body: Vec<u8>,
+    method: Method,
+    origin: Option<&str>,
+    with_cookie: bool,
+) -> Request<Body> {
+    let mut b = req(method, &format!("{}bench-sample", gate::SELFTEST_PREFIX))
+        .header(header::CONTENT_TYPE, "application/json");
+    if let Some(o) = origin {
+        b = b.header(header::ORIGIN, o);
+    }
+    if with_cookie {
+        b = b.header(header::COOKIE, cookie());
+    }
+    b.body(Body::from(body)).unwrap()
+}
+
+/// A JSON object of exactly `len` bytes.
+fn object_of(len: usize) -> Vec<u8> {
+    let frame = r#"{"pad":""}"#.len();
+    format!(r#"{{"pad":"{}"}}"#, "x".repeat(len - frame)).into_bytes()
+}
+
+const CAP: usize = 1024 * 1024;
+
+// The benchmark's sample control: a selftest control like the others, so it
+// does not exist in a normal run, whatever the body.
+#[tokio::test]
+async fn bench_sample_is_absent_in_normal_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let hooks = Arc::new(Counting::default());
+    let app = app(dir.path(), hooks.clone());
+    let origin = format!("http://127.0.0.1:{PORT}");
+    for body in [Vec::new(), br#"{"a":1}"#.to_vec(), object_of(CAP + 1)] {
+        let (s, h, _) = send(&app, bench_req(body, Method::POST, Some(&origin), true)).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        assert_eq!(h[header::CONTENT_SECURITY_POLICY], gate::APP_CSP);
+    }
+    assert!(hooks.selftests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn bench_sample_refuses_strangers_in_every_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let hooks = Arc::new(Counting::default());
+    let app = app(dir.path(), hooks.clone());
+    let origin = format!("http://127.0.0.1:{PORT}");
+    for selftest in [false, true] {
+        hooks.selftest_run.store(selftest, Ordering::SeqCst);
+        for (m, o, c) in [
+            (Method::POST, Some(origin.as_str()), false),
+            (Method::POST, Some("http://127.0.0.1:1"), true),
+            (Method::POST, None, true),
+            (Method::GET, Some(origin.as_str()), true),
+        ] {
+            let r = bench_req(br#"{"a":1}"#.to_vec(), m.clone(), o, c);
+            let (s, h, _) = send(&app, r).await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "{m} {o:?} cookie={c}");
+            assert_eq!(h[header::CONTENT_SECURITY_POLICY], gate::APP_CSP);
+        }
+    }
+    assert!(hooks.selftests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn bench_sample_in_a_selftest_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let hooks = Arc::new(Counting::default());
+    hooks.selftest_run.store(true, Ordering::SeqCst);
+    let app = app(dir.path(), hooks.clone());
+    let origin = format!("http://127.0.0.1:{PORT}");
+    let post = |body: Vec<u8>| bench_req(body, Method::POST, Some(&origin), true);
+    let body = br#"{"measure":"peak_links",  "value": 35}"#.to_vec();
+    for (body, want) in [
+        (body.clone(), StatusCode::OK),
+        (object_of(CAP), StatusCode::OK),
+        (b"not an object".to_vec(), StatusCode::BAD_REQUEST),
+        (
+            br#"{"write":"fails"}"#.to_vec(),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+        (object_of(CAP + 1), StatusCode::PAYLOAD_TOO_LARGE),
+    ] {
+        let (s, h, b) = send(&app, post(body)).await;
+        assert_eq!(s, want, "{b}");
+        assert_eq!(h[header::CONTENT_SECURITY_POLICY], gate::APP_CSP);
+    }
+    let seen = hooks.selftests.lock().unwrap();
+    // The over-cap body never reached the hook; the others, byte for byte.
+    assert_eq!(seen.len(), 4);
+    assert_eq!(seen[0], ("bench-sample".to_string(), body));
+    assert_eq!(seen[1].1.len(), CAP);
 }

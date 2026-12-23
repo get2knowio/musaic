@@ -13,7 +13,7 @@ import { MemoryRouter } from "react-router-dom";
 import AlbumList from "@/components/AlbumList";
 import { FULL_LIST_LAYOUT, listLayout } from "@/lib/albumListLayout";
 import TileGrid from "@/components/TileGrid";
-import { makeAlbum } from "@/test/fixtures";
+import { makeAlbum, makeJob } from "@/test/fixtures";
 
 const observers = new Set<{ cb: ResizeObserverCallback; els: Element[] }>();
 class FakeResizeObserver {
@@ -135,5 +135,44 @@ describe("a missing folder", () => {
     const tile = document.querySelector<HTMLElement>('[data-album-id="gone"]')!;
     expect(within(tile).getByText("Folder missing")).toBeTruthy();
     expect(screen.getAllByText(/not seen on disk since/).length).toBe(1);
+  });
+});
+
+describe("one height for every row", () => {
+  const rows = [
+    makeAlbum({ id: "plain", title: "Plain" }),
+    makeAlbum({ id: "bare", title: "Bare", artist: "", album_artist: "", year: "", track_count: 0, has_embedded_cover: false, cover_file: null }),
+    ALBUMS[1],
+  ];
+
+  it.each([1000, 320])("first, last and marked rows alike, at %i px", (width) => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/library?view=list"]}>
+          <AlbumList albums={rows} activeJobs={new Map([["bare", makeJob({ album_id: "bare" })]])} />
+          <AlbumList albums={[]} skeletonCount={1} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    setWidth(width);
+    const items = [...document.querySelectorAll<HTMLElement>('[role="list"] > *')];
+    expect(items.length).toBeGreaterThan(rows.length);
+    // The line an entry is: its classes, but for the separator drawn by index.
+    const line = (item: HTMLElement) => {
+      const row = [item, ...item.querySelectorAll<HTMLElement>("*")].find((e) => e.classList.contains("grid"))!;
+      return {
+        classes: row.className.split(" ").filter((c) => !c.startsWith("border")).filter((c) => /^(py-|h-|min-h-|leading-)/.test(c)).sort(),
+        // Every line holds room for a badge, shown or not.
+        strut: row.querySelector("[data-row-strut]") !== null,
+      };
+    };
+    const first = line(items[0]);
+    expect(first.strut).toBe(true);
+    for (const item of items) expect(line(item)).toEqual(first);
+    const gone = document.querySelector('[data-album-id="gone"]')!;
+    expect(gone.querySelector("[data-missing-folder]")).not.toBeNull();
+    expect(document.querySelector('[data-album-id="bare"]')).toHaveTextContent("Queued");
+    expect(document.querySelector('[data-album-id="bare"]')).toHaveTextContent("no art");
   });
 });

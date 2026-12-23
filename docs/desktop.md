@@ -132,6 +132,8 @@ app menu, so there only the close button, the last window and signals apply.
   Manager, Secret Service on Linux). `--dev-memory-secrets` keeps them in memory
   for development and tests and is refused unless the config dir is under the
   system temp dir or a directory named `work`.
+- **Selftest controls** exist only in a `--selftest-report` run, which needs the
+  development secrets above; see "Options".
 
 ## First run, the startup scan and a folder that is away
 
@@ -267,7 +269,10 @@ keys work with Ctrl (Ctrl-, Settings, Ctrl-F Find in Library, Ctrl-1 / Ctrl-2
 Library / Review), handled by the page (`useGlobalShortcuts`). In a plain
 browser those keys stay the browser's. Everywhere: `/` focuses the Library
 search, `,` opens Settings, `?` shows Keyboard Shortcuts, F6 moves focus
-between the album list and the inspector, Esc closes the inspector.
+between the album list and the inspector, Esc closes the inspector. On a
+focused album Tab and Shift+Tab go to the next and previous one, Home and End
+to the first and last, Page Up and Page Down by a window of albums; `/`, End
+then Tab, or Home then Shift+Tab leave the list.
 
 Not yet in the menu bar (#334 lists them): Musaic Help, Album → Review
 Corrections… and Add Cover… / Change Cover….
@@ -309,8 +314,16 @@ The quit dialog lists external claims separately from local work. Closing the ap
 0), `--network live|offline|replay` with `--replay-dir`, `--frontend-dir DIR` /
 `MUSAIC_FRONTEND_DIR` (else the bundle's `frontend/` resource, else in debug
 builds the repository's `frontend/dist`), `--dev-memory-secrets`, `--hidden`,
-and `--selftest-report FILE` (used by the boot test; needs dev secrets). The
-bind host is always `127.0.0.1`.
+and `--selftest-report FILE` (used by the boot test and the Library benchmark;
+needs dev secrets). The bind host is always `127.0.0.1`.
+
+A run with `--selftest-report` has selftest controls under
+`POST /__musaic/selftest/{cmd}` (launch cookie, the app's own Host and Origin);
+in every other run they answer 404. One of them, `bench-sample`, takes a body of
+at most 1 MiB holding one JSON object and appends it to the report as a
+`bench-sample` event: 413 for a larger body, 400 for anything but an object, 500
+when the report cannot be written. It reads nothing, starts nothing and touches
+no library file. Outside a selftest run it answers 404 before the body is read.
 
 ## Running and testing
 
@@ -326,6 +339,14 @@ cargo run -p musaic-desktop -- --config-dir "$(mktemp -d)/config" --dev-memory-s
 ```
 
 Never point a development run at `~/.musaic` or at a real music library.
+
+### Measuring the Library
+
+How long the Library takes to show a 10,000-album collection, how it scrolls and
+searches, and how much memory the app uses are measured by hand with the tools
+in [`scripts/bench/`](../scripts/bench/README.md): a generated collection, a
+probe that is the same for every version measured, and a runner that drives two
+release builds. Nothing there runs in CI, and no test depends on a duration.
 
 ## Packaging
 

@@ -407,6 +407,23 @@ fn boots_serves_focuses_and_tears_down() {
         "{out}"
     );
 
+    // The benchmark's sample control (scripts/bench) reaches the report of
+    // the real shell.
+    let sample = r#"{"measure":"boot-test","value":1}"#;
+    let r = http(
+        addr,
+        "POST",
+        "/__musaic/selftest/bench-sample",
+        Some(&token),
+        Some(sample),
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(
+        events(&run.report)
+            .iter()
+            .any(|e| e["event"] == "bench-sample" && e["measure"] == "boot-test")
+    );
+
     // Configure the library and run a scan to completion, so teardown has
     // a started fingerprint pool to stop.
     let lib = serde_json::json!({"library_dir": run.library}).to_string();
