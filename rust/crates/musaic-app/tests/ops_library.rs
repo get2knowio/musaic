@@ -252,7 +252,7 @@ fn remove_album_refuses_while_a_scan_runs() {
         }))
     });
     common::configure(&app, &s);
-    assert!(app.ops().scan().subscribe(false).unwrap().count() > 2);
+    assert!(common::scan(&app, false).count() > 2);
     let id = app.ops().library().list_albums(false).unwrap().albums[0]
         .id()
         .to_string();
@@ -274,7 +274,7 @@ fn remove_album_refuses_while_a_scan_runs() {
     assert!(app.scan().wait_until_stopped(Duration::from_secs(30)));
     app.ops().library().remove_album(&id).unwrap();
     // The removal let go of the folders: a scan runs to its end again.
-    assert!(app.ops().scan().subscribe(false).unwrap().count() > 2);
+    assert!(common::scan(&app, false).count() > 2);
 }
 
 #[test]
