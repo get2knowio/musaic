@@ -32,5 +32,5 @@
 ## Notes
 
 - The spec names the two window sizes and the keys' effects because they are behaviour the collector sees.
-- Five clarifications were decided without the collector present and are open to being overruled.
+- Six clarifications were decided without the collector present and are open to being overruled.
 - The pick of this prompt was not confirmed by the owner before the spec was written.

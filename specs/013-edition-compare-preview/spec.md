@@ -39,9 +39,14 @@ Chosen without the collector present; each is the recommended or most defensible
   that writes. A later feature adds "Apply these changes".
 - Q: May comparing editions contact the catalog service? → A: Only when the collector asks,
   by an explicit "Look up editions". Opening the comparison shows what is already held.
-  A lookup may keep what it observed (the editions it saw, their tracks and artwork
-  addresses) so the comparison opens instantly next time, but it never records that the
-  collector's album is one of them.
+  A lookup keeps what it observed (the editions it saw, their tracks and artwork) for as
+  long as the app runs, so the comparison reopens without asking again, but it never
+  records that the collector's album is one of them. After a restart nothing is held and
+  the comparison offers the lookup again.
+- Q: The collector picks an edition here, but nothing records that pick, and later
+  automatic matching may prefer another edition. Is that in scope? → A: No. Recording the
+  collector's edition so that nothing overrides it belongs with the later apply feature;
+  this feature states the gap and leaves the stored match exactly as it finds it.
 - Q: What does a selection in the preview outlive? → A: Nothing beyond the open
   comparison. The chosen edition and the ticked changes are not saved; closing and
   reopening starts from the stored state. Saving a selection belongs with the later apply.
@@ -347,9 +352,8 @@ preview is marked stale with "Refresh"; refreshing derives it again from the cur
 
 ## Assumptions
 
-- "Held editions" are whatever the app keeps today about candidate releases, plus what an
-  explicit lookup adds. If today's lookups keep only the accepted match, keeping the other
-  editions seen is part of this feature.
+- The app keeps no candidate editions today, only the accepted match. "Held editions" are
+  what an explicit lookup in this feature observed, kept in memory while the app runs.
 - The assistant's help is offered only through what already exists (a research request the
   collector starts); this feature adds no new way of delegating.
 - Artwork from a file or address is held only for the open preview and discarded on
