@@ -140,6 +140,9 @@ node scripts/bench/browser/run.mjs --baseline work/bench/builds/baseline \
 Uses Playwright's Chromium (`npm install` in `browser/` if it is not installed).
 The results are kept in their own directory, labelled `browser`, and are never
 the desktop app's.
+A pair whose prepared launch failed is run again whole, but an unprepared launch
+already recorded is not recorded twice. That bookkeeping is in `browser/launches.mjs`:
+`node --test scripts/bench/browser/launches.test.mjs`.
 
 ## 5. Summarise
 

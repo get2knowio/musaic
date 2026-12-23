@@ -244,10 +244,10 @@ export default function VirtualAlbums(props: Props) {
     if (latest.current.geometry.known) setRevealed(null);
   });
 
-  const observer = useRef<{ resize: ResizeObserver; seen: WeakSet<Element> } | null>(null);
+  const observer = useRef<{ resize: ResizeObserver; seen: WeakSet<Element>; entry: Element | null } | null>(null);
   useLayoutEffect(() => {
     if (typeof ResizeObserver === "undefined") return;
-    observer.current = { resize: new ResizeObserver(() => setResizes((n) => n + 1)), seen: new WeakSet() };
+    observer.current = { resize: new ResizeObserver(() => setResizes((n) => n + 1)), seen: new WeakSet(), entry: null };
     return () => {
       observer.current?.resize.disconnect();
       observer.current = null;
@@ -257,6 +257,17 @@ export default function VirtualAlbums(props: Props) {
     if (!observer.current || observer.current.seen.has(target)) return;
     observer.current.seen.add(target);
     observer.current.resize.observe(target);
+  };
+  /** The one entry measured for its height: the entry it replaces is let go. */
+  const watchEntry = (target: Element) => {
+    const o = observer.current;
+    if (!o || o.entry === target) return;
+    if (o.entry) {
+      o.resize.unobserve(o.entry);
+      o.seen.delete(o.entry);
+    }
+    o.entry = target;
+    watch(target);
   };
 
   // After every commit: measure, then keep the place. Each update inside is
@@ -270,7 +281,7 @@ export default function VirtualAlbums(props: Props) {
     watch(el);
     watch(list);
     const entry = list.querySelector(":scope > :not([data-pinned])");
-    if (entry) watch(entry);
+    if (entry) watchEntry(entry);
 
     // The album the focus was on left the results.
     const lost = focusedRef.current;

@@ -3,6 +3,6 @@
   "private": true,
   "description": "Optional browser diagnostics of the Library benchmark. Not part of the app or of CI.",
   "type": "module",
-  "scripts": { "bench": "node run.mjs" },
+  "scripts": { "bench": "node run.mjs", "test": "node --test launches.test.mjs" },
   "dependencies": { "playwright": "^1.50.0" }
 }

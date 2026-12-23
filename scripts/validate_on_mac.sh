@@ -21,7 +21,8 @@
 # on a scratch config directory and a copy of the synthetic library (never
 # ~/.musaic, never a real library, keys in memory, no network).
 # MUSAIC_CHECK_LIBRARY names another generated folder to copy instead (for
-# checks that need a large collection).
+# checks that need a large collection); it must be inside this checkout or the
+# temp directory.
 #
 # Every run writes a report under rust/target/mac-validation/ (gitignored) and
 # exits 1 if any check failed. Works with the bash that macOS ships (3.2).
@@ -120,6 +121,19 @@ start_app() {
     echo "   No music folder at $src (run the ci-macos checks first, or see CLAUDE.md)." >&2
     return 1
   fi
+  # Only a generated folder: one inside this checkout or the temp directory.
+  # A real music library is never copied or opened by a development run.
+  local real root tmp
+  real="$(cd "$src" && pwd -P)"
+  root="$(cd "$ROOT" && pwd -P)"
+  tmp="$(cd "${TMPDIR:-/tmp}" && pwd -P)"
+  case "$real/" in
+    "$root"/*|"$tmp"/*) ;;
+    *)
+      echo "   MUSAIC_CHECK_LIBRARY must be a generated folder inside $root or $tmp; refusing $real." >&2
+      return 1
+      ;;
+  esac
   APP_TMP="$(mktemp -d)"
   cp -R "$src" "$APP_TMP/library"
   echo "   Building and starting the app (first build takes a while)…"

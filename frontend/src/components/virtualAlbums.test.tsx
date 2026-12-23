@@ -65,6 +65,17 @@ describe.each<ViewKind>(["rows", "tiles"])("the list's window (%s)", (view) => {
     }
   });
 
+  it("stops watching the size of entries it no longer draws", async () => {
+    await open();
+    const list = document.querySelector("[data-virtual-list]")!;
+    const entries = () => layout.observed().filter((el) => el.parentElement === list || !el.isConnected);
+    for (const n of [500, 4000, 9000, 20]) {
+      layout.scrollTo(top(view, n));
+      expect(entries().length).toBe(1);
+      expect(entries()[0].isConnected).toBe(true);
+    }
+  });
+
   it("does not redraw while the drawn rows stay the same", async () => {
     await open();
     layout.scrollTo(top(view, 500));
