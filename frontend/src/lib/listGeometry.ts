@@ -1,7 +1,7 @@
 /**
- * The only place the Library list reads layout from the page. Everything else
- * works with the numbers (`lib/virtualRange.ts`); tests fake these reads
- * (`test/layout.ts`).
+ * The only place the Library list and the Review list read layout from the
+ * page. Everything else works with the numbers (`lib/virtualRange.ts`); tests
+ * fake these reads (`test/layout.ts`).
  */
 import type { Geometry } from "./virtualRange";
 
@@ -19,6 +19,17 @@ export const UNMEASURED: Geometry = {
 /** The size of the scrolling element: cheap, for spotting a resize in flight. */
 export function windowSize(scroller: HTMLElement): { width: number; height: number } {
   return { width: scroller.clientWidth, height: scroller.clientHeight };
+}
+
+/** Scroll, and say where the browser put it. */
+export function scrollWindow(scroller: HTMLElement, top: number): number {
+  scroller.scrollTop = top;
+  return scroller.scrollTop;
+}
+
+/** The height of one element: the opened row of the Review list. */
+export function readHeight(el: Element): number {
+  return el.getBoundingClientRect().height;
 }
 
 export function readGeometry(

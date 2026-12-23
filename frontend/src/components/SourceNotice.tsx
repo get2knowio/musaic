@@ -1,6 +1,6 @@
 import { AlertTriangle, RotateCcw } from "lucide-react";
 
-import type { SourceStatus } from "@/hooks/useReview";
+import type { SourceStatus } from "@/lib/sourceState";
 
 /**
  * One line per data source that failed: what is missing or out of date,

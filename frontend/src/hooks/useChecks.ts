@@ -24,6 +24,7 @@ import {
   unignoreFinding,
 } from "@/lib/api";
 import { errorDetailText } from "@/lib/errors";
+import { FINDINGS_LIST_LIMIT } from "@/lib/sourceState";
 import type {
   CheckDetail,
   CheckSummary,
@@ -86,6 +87,35 @@ export function useFindingsForAlbum(albumId: string | null | undefined): Finding
     () => (albumId ? findings.filter((f) => f.album_id === albumId) : []),
     [albumId, findings],
   );
+}
+
+/**
+ * An album's findings for its panel. The list of all findings leaves ignored
+ * ones out and stops at a limit, so what it cannot answer is read for this
+ * album alone, ignored findings included: `named` (a link's finding) when it
+ * is not listed, and everything when the list was cut off. The ignored ones
+ * are given only when `named` is one of them.
+ */
+export function useAlbumFindings(
+  albumId: string,
+  named: number | null,
+): { findings: Finding[]; isLoading: boolean } {
+  const everywhere = useFindings();
+  const listed = useFindingsForAlbum(albumId);
+  const cut = (everywhere.data?.length ?? 0) >= FINDINGS_LIST_LIMIT;
+  const elsewhere = everywhere.isFetched && (cut || (named !== null && !listed.some((f) => f.id === named)));
+  const own = useQuery({
+    queryKey: [...FINDINGS_QUERY_KEY, "album", albumId, "ignored"],
+    queryFn: async () => (await listFindings({ albumId, includeIgnored: true })).findings,
+    enabled: elsewhere,
+    staleTime: Infinity,  // SSE keeps it fresh (the streams invalidate ["findings"])
+  });
+  const findings = useMemo(() => {
+    if (!elsewhere || !own.data) return listed;
+    const ignoredNamed = own.data.some((f) => f.id === named && !!f.ignored_at);
+    return ignoredNamed ? own.data : own.data.filter((f) => !f.ignored_at);
+  }, [elsewhere, own.data, listed, named]);
+  return { findings, isLoading: everywhere.isLoading || (elsewhere && own.isLoading) };
 }
 
 /** Open findings for a single check. Used by the Health detail page. */

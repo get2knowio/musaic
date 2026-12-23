@@ -14,7 +14,7 @@ import {
   type ReviewLists,
   type ViewScope,
 } from "@/lib/reviewScope";
-import { FINDINGS_LIST_LIMIT } from "@/hooks/useReview";
+import { FINDINGS_LIST_LIMIT } from "@/lib/sourceState";
 
 const address = (over: Partial<ReviewAddress> = {}): ReviewAddress => ({
   show: null,
@@ -139,6 +139,14 @@ describe("stale links", () => {
     expect(scope({ job: "older" }, { requests: { state: "ok", data } }).kind).toBe("narrowed");
   });
 
+  it("goes by whether the list was cut off where that is known, not by how many it holds", () => {
+    const requests = Array.from({ length: JOBS_LIST_LIMIT + 1 }, (_, i) => `j${i}`);
+    expect(scope({ job: "gone" }, { requests: { state: "ok", data: requests, cut: false } }).stale).toEqual(["request"]);
+    expect(scope({ job: "older" }, { requests: { state: "ok", data: ["j1"], cut: true } }).stale).toEqual([]);
+    const findings = Array.from({ length: FINDINGS_LIST_LIMIT }, (_, i) => ({ id: i + 1, check_id: "covers", album_id: "present" }));
+    expect(scope({ finding: "20000" }, { findings: { state: "ok", data: findings, cut: false } }).stale).toEqual(["finding"]);
+  });
+
   it("does not take many batched requests for a capped request list", () => {
     const data = Array.from({ length: JOBS_LIST_LIMIT }, (_, i) => `w${i}`);
     expect(scope({ job: "expired" }, { work: { state: "ok", data } }).stale).toEqual(["request"]);
@@ -188,5 +196,30 @@ describe("the bulk offer", () => {
       const s = scope({ check: "covers" }, { findings: { state, data: [] } });
       expect(bulkOffer(s, input)).toEqual({ kind: "none" });
     }
+  });
+});
+
+/** The lists as Review builds them from the snapshot (spec 011). */
+describe("over the snapshot's rows", () => {
+  const group = [{ id: 9, check_id: "covers", album_id: "present" }];
+
+  it("an album with nothing open is in the library, so a link to it is not stale", () => {
+    expect(scope({ album: "gone-from-disk" }, { findings: { state: "ok", data: [] } }).stale).toEqual([]);
+  });
+
+  it("a finding about several albums is found under the member a link names", () => {
+    expect(scope({ album: "present", finding: "9" }, { findings: { state: "ok", data: group } }).kind).toBe(
+      "narrowed",
+    );
+  });
+
+  it.each(["group-1", "work-1"])("job=%s names a batched request by its group or its work id", (job) => {
+    const requests = { state: "ok" as const, data: ["work-1", "group-1"] };
+    expect(scope({ job }, { requests }).stale).toEqual([]);
+  });
+
+  it("nothing is stale while a part of the snapshot is incomplete", () => {
+    const s = scope({ finding: "999" }, { findings: { state: "unavailable", data: [] } });
+    expect([s.kind, s.stale]).toEqual(["unavailable", []]);
   });
 });

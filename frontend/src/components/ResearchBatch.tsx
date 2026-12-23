@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 
+import { WorkDetail } from "@/components/WorkStatus";
 import { useChecks } from "@/hooks/useChecks";
 import { useDelegatedWork, useRetryDelegatedWork } from "@/hooks/useDelegatedWork";
 import { useCancelResearchBatch, useResearchBatch } from "@/hooks/useResearchBatches";
@@ -32,16 +33,19 @@ function useCheckLabel(checkId: string): string {
  * One Fix all batch as a single entry: its origin, size and counts by state,
  * "from an unfinished run" when the run stopped part-way, a Cancel for the
  * items still waiting or held (awaiting-review and finished ones stay), and,
- * with `expandable`, a way into its items. Review and Activity both use it.
+ * with `expandable`, a way into its items. Activity uses it.
  */
 export function ResearchBatchEntry({
   batch,
   expandable = false,
+  onNavigate,
   children,
 }: {
   batch: BatchSummary;
   /** Offer "Show requests", which lists the batch's items. */
   expandable?: boolean;
+  /** An album of the batch is being opened (the Activity panel closes). */
+  onNavigate?: () => void;
   /** Extra controls (a link to Review from Activity). */
   children?: React.ReactNode;
 }) {
@@ -112,12 +116,12 @@ export function ResearchBatchEntry({
         )}
         {children}
       </div>
-      {expandable && open && <BatchItems id={itemsId} batchId={batch.batchId} />}
+      {expandable && open && <BatchItems id={itemsId} batchId={batch.batchId} onNavigate={onNavigate} />}
     </section>
   );
 }
 
-function BatchItems({ id, batchId }: { id: string; batchId: string }) {
+function BatchItems({ id, batchId, onNavigate }: { id: string; batchId: string; onNavigate?: () => void }) {
   const detail = useResearchBatch(batchId, true);
   const [all, setAll] = useState(false);
   // A failed or cancelled item keeps its retry (spec 005 FR-040); batched
@@ -155,7 +159,7 @@ function BatchItems({ id, batchId }: { id: string; batchId: string }) {
           const retryable = (i.state === "failed" || i.state === "cancelled") ? current.get(i.workId) : undefined;
           return (
             <li key={i.workId} data-work-id={i.workId} className="px-2 py-1.5 text-xs flex flex-wrap items-center gap-x-3 gap-y-0.5">
-              <Link to={`/library/${encodeURIComponent(i.albumId)}`} className={`font-medium ${LINK}`}>
+              <Link to={`/library/${encodeURIComponent(i.albumId)}`} onClick={onNavigate} className={`font-medium ${LINK}`}>
                 {i.albumLabel ?? i.albumId}
               </Link>
               <span className="text-fg-3">{KIND_LABEL[i.kind] ?? i.kind}</span>
@@ -171,6 +175,7 @@ function BatchItems({ id, batchId }: { id: string; batchId: string }) {
                   Send to assistant again
                 </button>
               )}
+              <WorkDetail item={current.get(i.workId) ?? i} />
             </li>
           );
         })}

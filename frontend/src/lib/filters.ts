@@ -56,7 +56,7 @@ export const FILTERS: FilterDef[] = [
   {
     // Albums with a job whose result is waiting (proposed changes, or a
     // failure). Named for the jobs so it is not read as the album count of
-    // Review, which counts findings too.
+    // Review, which also lists albums with findings.
     key: "needs-review",
     label: "Jobs to review",
     dotColor: "var(--warn)",
@@ -91,9 +91,9 @@ export interface JobToReview {
  * The jobs waiting for the user (a result to review, or a failure): every
  * such job card, then one entry per album whose batched requests wait, read
  * from the delegated work list (`work`). The single source of the "Jobs to
- * review" filter (its albums), the filter's "N jobs awaiting review"
- * tooltip (its length) and the jobs part of the Review count, so the three
- * cannot disagree.
+ * review" filter (its albums) and the filter's "N jobs awaiting review"
+ * tooltip (its length), so the two cannot disagree. Review's own numbers
+ * come from its snapshot (hooks/useReviewSnapshot).
  */
 export function jobsToReview(
   jobs: readonly Job[],

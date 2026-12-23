@@ -104,6 +104,9 @@ export default function LibraryPage() {
   const view: "tiles" | "list" = params.get("view") === "list" ? "list" : "tiles";
   // A link to one finding opens the album's panel at it.
   const findingId = Number(params.get("finding")) || null;
+  // Opened to decide something: from a Review row, or by a link naming it.
+  const requestId = params.get("job");
+  const decisionFirst = params.get("from") === "review" || findingId !== null || requestId !== null;
 
   // Albums needing attention (for the "Jobs to review" filter) — derived from
   // the live jobs cache.
@@ -301,7 +304,8 @@ export default function LibraryPage() {
     albums: filtered,
     skeletonCount: query || filterKey ? 0 : skeletonCount,
     activeJobs: activeJobsMap,
-    search: location.search,
+    // Another album is opened from the Library, not at this one's decision.
+    search: withoutFinding(location.search),
     state: location.state,
     openId: albumId ?? null,
     place,
@@ -385,6 +389,8 @@ export default function LibraryPage() {
             ref={panelRef}
             album={openAlbum}
             focusFindingId={findingId}
+            decisionFirst={decisionFirst}
+            focusRequestId={requestId}
             onClose={closePanel}
             onRemoved={closeRemoved}
             returnLabel={returnLabel}

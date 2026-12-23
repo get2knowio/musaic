@@ -34,7 +34,7 @@ docs/                    design notes (desktop.md: the shell, packaging, quittin
 |---|---|
 | `musaic-core` | Shared primitives: album ids (first 16 hex chars of the SHA-1 of the album's resolved path), config (`config.json`, config dir), the album-field accessors, Python-compatible string helpers the stored data depends on |
 | `musaic-log` | Small logging facade for the lower crates; `musaic-app` installs the sink that writes `server.log` |
-| `musaic-db` | Opens, creates and migrates the SQLite database (schema v24; a v16 file from the Python app is backed up, then migrated; a v17+ file is first copied to a snapshot at startup, `musaic-services/src/startup.rs`; v24 folds the old job table into the delegated-work store, keeping each old job as a `research_history` row); all SQL for albums, findings, check inputs, fingerprints, tags, backups and snapshots, delegated work and its batches (`delegated_work.rs`, `work_batches`), and for folding the rows of a multi-disc set into one (`merge.rs`) |
+| `musaic-db` | Opens, creates and migrates the SQLite database (schema v24; a v16 file from the Python app is backed up, then migrated; a v17+ file is first copied to a snapshot at startup, `musaic-services/src/startup.rs`; v24 folds the old job table into the delegated-work store, keeping each old job as a `research_history` row); all SQL for albums, findings, check inputs, fingerprints, tags, backups and snapshots, delegated work and its batches (`delegated_work.rs`, `work_batches`), the one consistent read behind Review (`review.rs`), and for folding the rows of a multi-disc set into one (`merge.rs`) |
 | `musaic-secrets` | API keys in the OS keyring (`keyring` crate), the one-time move of keys out of the settings table, the in-memory test store |
 | `musaic-scan` | Library scanner: finds album folders, parses `Artist - Album [FLAC]` names, reads FLAC metadata into album rows |
 | `musaic-tags` | FLAC mutation primitives: Vorbis comment writes, cover embed, `cover.jpg` sidecar, the per-file apply steps |
@@ -47,7 +47,7 @@ docs/                    design notes (desktop.md: the shell, packaging, quittin
 | `musaic-checks` | Health-check framework: `Check` trait, registry of the eight checks, findings runner, post-scan reruns, the inputs digest each completed run records (`inputs.rs`) |
 | `musaic-services` | Synchronous services: the album apply pipeline, library scan, fingerprinting and its pool, the background check sweep, analysis (BPM / ReplayGain), check fixes, library operations, the multi-disc conversion (`multi_disc_convert.rs`; a set kept in several folders: `multi_disc_gather.rs`) |
 | `musaic-ai` | Deterministic resolver synthesis and the old job's wire shape (`job_to_py`). There is no built-in model, worker or queue: what the resolver cannot settle becomes a research request in `musaic-db::delegated_work`, which an assistant the user added claims over MCP |
-| `musaic-app` | The application object without HTTP: builder, startup and shutdown, bus wiring, the research requests' host (`desktop_research.rs`: enqueue, review groups, the rename re-derivation), process log; the Claude Desktop connection (`agent/claude_desktop.rs`: readiness report, MCP bundle, private temporary file; `agent/skill_archive.rs`: the skill zip); and the **operations surface**, `musaic_app::ops` (one module per group: system, library, scan, settings, database, tags, analyze, apply, checks, fixes, jobs), where every user-visible action lives with its guard, validation order, events and follow-up notifications (`docs/operations.md`) |
+| `musaic-app` | The application object without HTTP: builder, startup and shutdown, bus wiring, the research requests' host (`desktop_research.rs`: enqueue, review groups, the rename re-derivation), process log; the Claude Desktop connection (`agent/claude_desktop.rs`: readiness report, MCP bundle, private temporary file; `agent/skill_archive.rs`: the skill zip); and the **operations surface**, `musaic_app::ops` (one module per group: system, library, scan, settings, database, tags, analyze, apply, checks, fixes, jobs, review), where every user-visible action lives with its guard, validation order, events and follow-up notifications (`docs/operations.md`) |
 | `musaic-api` | The HTTP face on axum, an adapter over `musaic_app::ops`: every `/api` route parses its request (`lax`), calls one operation and renders the result (`render/`) and the `OpError` status; also SSE framing, Host/Origin check, launch-cookie gate; and a standalone server binary (`musaic-api`) used for UI development |
 | `musaic-commands` | The agent tool contract, a leaf crate (no db, app, axum or tokio): Claude Desktop's configuration file location, whose `musaic` entry it holds and where its extension is unpacked (`claude_desktop.rs`, shared by the CLI and the app); the 23 typed tools and their schemas, permission kinds and `decide`, error codes, the pairing proofs, the descriptor, the Events catalog and wire types (`events.rs`), the embedded work-delegation skill bundle (`skill.rs`; files under `skills/musaic-work-delegation/`), and the generated catalogs (`docs/agent-tools.{json,md}`, `docs/agent-events.{json,md}`) |
 | `musaic-mcp` | The MCP adapter over the registry, on `rmcp` (pinned `=3.11.0`): stdio, both the 2026-07-28 and 2025-11-25 profiles; Skills, Resources, the prompt and Events (`events/*` as custom requests, `events/stream` as notifications) |
@@ -241,7 +241,7 @@ the SSE relay). Callers never call those directly.
 A merge of several album rows into one (rule 6) has no event of its own: it is
 `AlbumRenamed(old, survivor)` per merged row, under `in_bulk_run`.
 
-Delegated work, review decisions and durable agent operations commit an audit entry and a reference-only outbox event in the same transaction. The app publishes pending events after commit. The Review UI refreshes on the `work` event family.
+Delegated work, review decisions and durable agent operations commit an audit entry and a reference-only outbox event in the same transaction. The app publishes pending events after commit. The Review UI refreshes on the `work` and `approvals` event families (rule 5).
 A bulk **Fix all** with research on (`ops::fixes::quick_fix_all`, `research=1`) makes one request per unsettled album, each in its own transaction like a single request, all with one `batch_id` (a `work_batches` row; `batchId` on the work summaries and on the work events); it defers publishing to every 128th request and the end of the run (`publish_pending` drains every outbox page, one `AgentStateChanged(work)` per page) and still publishes `BulkBatchCompleted` once.
 A queued request keeps a hash of its album's context, so a rename would leave it unclaimable: the subscriber `rederive_after_rename` (`musaic-app/src/desktop_research.rs`, registered from `app.rs`, on `AlbumRenamed`) re-derives the queued requests of the new album id. The rename path never calls it.
 The same transaction writes a row of the retained event history (`delegation_events`, 7 days, `musaic-db/src/delegation_events.rs`) whenever a work item is new or its state changes; agents read it through `events/poll` and `events/stream` (`musaic-app/src/agent/events.rs`). The bus and the outbox only wake a parked poll: nothing derives history from them.
@@ -327,13 +327,23 @@ handlers in the UI do not call `invalidateQueries`. Caches kept fresh this way u
 `staleTime: Infinity`; any other stale time in `frontend/src/hooks/` needs a comment
 saying why.
 
+Review, the navigation's number and the sentence after a scan read one answer, `["review"]`
+(`GET /api/review`, operation `review.snapshot`): one row per album, group and permission
+request, counted there and nowhere else (`frontend/src/hooks/useReviewSnapshot.ts`). Only
+events refresh it (the key list is in `useLibraryEventsStream.ts`, through `refreshReview`):
+many different events refresh it, and one arriving during an older read must cause a newer
+one, so the running read finishes and one more follows. It is neither reused as the answer nor
+cancelled: a fingerprinting run sends events faster than a large snapshot is read. An older
+`revision` is ignored.
+
 The Library list itself draws only a window of its albums (rows and tiles,
 `frontend/src/components/VirtualAlbums.tsx`; the arithmetic is `lib/virtualRange.ts` and
 `lib/placeMarker.ts`). So an album is looked for in the results before the DOM: anything
 that focuses or shows one goes through `components/DetailSheet/panelFocus.ts`
 (`revealAlbum`, `focusAlbumEntry`), never a `querySelector` for its entry. Layout is read
 only in `lib/listGeometry.ts`, and all entries of a view have one height (a line that may
-be empty is still reserved).
+be empty is still reserved). Review draws a window too (`frontend/src/hooks/useRowWindow.ts`):
+closed rows have one height and the one opened row is measured.
 
 ### 6. Presence is data: scans observe, users decide
 
@@ -455,6 +465,9 @@ See `SECURITY.md`.
 6. An album it cannot look at (folder unreadable, MusicBrainz request failed) is reported
    with `ctx.could_not_evaluate(album_id)`, never as "nothing wrong": the runner then keeps
    that album's findings and does not record its inputs.
+7. A check whose finding can concern several albums says which in `group_members`
+   (`Check` in `base.rs`): Review then lists it as a row of its own, not under one album.
+
 
 ## Conventions
 

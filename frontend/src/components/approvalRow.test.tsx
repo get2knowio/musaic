@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import { ApprovalRow } from "@/components/ApprovalRow";
@@ -95,5 +95,23 @@ describe("agent copy", () => {
     );
     expect(timeLeftText("2026-01-01T00:00:00Z", Date.parse("2026-01-01T00:00:01Z"))).toBe("Expired");
     expect(timeLeftText("2026-01-01T00:00:30Z", Date.parse("2026-01-01T00:00:00Z"))).toBe("under a minute left");
+  });
+});
+
+describe("ApprovalRow at its expiry", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("withdraws Approve and Deny at that moment, says so and keeps focus", () => {
+    vi.useFakeTimers();
+    renderRow({ ...base, expiresAt: new Date(Date.now() + 40_000).toISOString() });
+    const approve = screen.getByRole("button", { name: /^Approve/ });
+    act(() => approve.focus());
+    act(() => void vi.advanceTimersByTime(39_000));
+    expect(screen.getByRole("button", { name: /^Approve/ })).toBeTruthy();
+    act(() => void vi.advanceTimersByTime(1_000));
+    expect(screen.queryByRole("button", { name: /^(Approve|Deny)/ })).toBeNull();
+    expect(screen.getByText(/This request has expired/)).toBeTruthy();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

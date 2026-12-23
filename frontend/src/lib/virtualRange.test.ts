@@ -6,6 +6,7 @@ import {
   pageRows,
   revealOffset,
   rowCount,
+  rowHeight,
   rowPitch,
   rowTop,
   totalHeight,
@@ -124,5 +125,54 @@ describe("drawn range", () => {
     expect(revealOffset(99, 100, g, 0)).toBe(totalHeight(100, g) - 700 - 8);
     expect(revealOffset(50, 100, g, 0, "start")).toBe(rowTop(50, g) - 8);
     expect(rowCount(10_000, 3)).toBe(3334);
+  });
+});
+
+describe("one opened row", () => {
+  const g: Geometry = {
+    windowHeight: 500,
+    windowWidth: 800,
+    entryHeight: 50,
+    gap: 0,
+    padTop: 20,
+    padBottom: 10,
+    columns: 1,
+    known: true,
+  };
+  const open = (index: number, height = 450): Geometry => ({ ...g, expanded: { index, height } });
+
+  it.each([0, 7, 500, 999])("at %i: every row's place and the total height follow", (index) => {
+    const o = open(index);
+    expect(totalHeight(1000, o)).toBe(totalHeight(1000, g) + 400);
+    expect(rowTop(index, o)).toBe(rowTop(index, g));
+    if (index < 999) expect(rowTop(index + 1, o)).toBe(rowTop(index, o) + 450);
+    if (index > 0) expect(rowTop(index - 1, o)).toBe(rowTop(index - 1, g));
+  });
+
+  it.each([
+    [0, 0],
+    [7, 0],
+    [7, 370],
+    [7, 600],
+    [500, 10_000],
+    [999, 49_000],
+  ])("at %i, scrolled to %i: the drawn rows cover the window with no gap", (index, scrollTop) => {
+    const o = open(index);
+    const r = drawnRange({ view: "rows", entries: 1000, geometry: o, scrollTop });
+    const top = Math.min(scrollTop, totalHeight(1000, o) - o.windowHeight);
+    expect(o.padTop + r.padBefore).toBe(rowTop(r.firstIndex, o));
+    expect(rowTop(r.firstIndex, o)).toBeLessThanOrEqual(Math.max(top, o.padTop));
+    const lastBottom = rowTop(r.lastIndex, o) + rowHeight(r.lastIndex, o);
+    expect(lastBottom).toBeGreaterThanOrEqual(Math.min(top + o.windowHeight, totalHeight(1000, o) - o.padBottom));
+    expect(lastBottom + r.padAfter + o.padBottom).toBe(totalHeight(1000, o));
+  });
+
+  it("is revealed by its own height", () => {
+    const o = open(7);
+    // Fully in view: left alone.
+    expect(revealOffset(7, 1000, o, rowTop(7, o) - 10)).toBe(rowTop(7, o) - 10);
+    // Below the window: its bottom is brought in.
+    expect(revealOffset(7, 1000, o, 0)).toBe(rowTop(7, o) + 450 + 8 - 500);
+    expect(revealOffset(20, 1000, o, 0)).toBe(rowTop(20, o) + 50 + 8 - 500);
   });
 });

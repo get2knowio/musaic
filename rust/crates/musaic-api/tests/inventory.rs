@@ -215,6 +215,9 @@ fn the_extra_route_list_is_exactly_this() {
             // Deliberate addition (spec 006, FR-036): Cancel on a research
             // request's card cancels the request behind it.
             "POST /api/ai/jobs/{job_id}/cancel",
+            // Deliberate addition (spec 011): Review as one row per album,
+            // read in one snapshot.
+            "GET /api/review",
             "GET /api/agent/pairings",
             "POST /api/agent/pairings",
             "DELETE /api/agent/pairings/{pairing_id}",

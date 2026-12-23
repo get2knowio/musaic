@@ -59,7 +59,7 @@ pub use state::{
 pub use work::WorkSnapshot;
 
 use routes::{
-    agent, analyze, apply, checks, fixes, jobs, library, preview, settings, system, tags,
+    agent, analyze, apply, checks, fixes, jobs, library, preview, review, settings, system, tags,
 };
 
 /// Python app routes registered as `501 Not Implemented` (method, path in the
@@ -139,7 +139,7 @@ pub const EXTRA_ROUTES: &[(&str, &str, &str)] = &[
     (
         "GET",
         "/api/research/work",
-        "the delegated work in its six listed states with holder, heartbeat, lease and whether anyone is listening; for Review; not a route of the Python app",
+        "the delegated work in its six listed states with holder, heartbeat, lease and whether anyone is listening; for Activity; not a route of the Python app",
     ),
     (
         "POST",
@@ -170,6 +170,11 @@ pub const EXTRA_ROUTES: &[(&str, &str, &str)] = &[
         "POST",
         RESEARCH_GROUP_CANCEL_ROUTE,
         "cancel the research behind one job card: its waiting or held requests, leaving those awaiting review (spec 006); not a route of the Python app",
+    ),
+    (
+        "GET",
+        REVIEW_ROUTE,
+        "what needs the user, one row per album, read in one snapshot for Review, the navigation and the scan sentence (spec 011); not a route of the Python app",
     ),
     (
         "GET",
@@ -341,6 +346,9 @@ pub const RESEARCH_BATCH_CANCEL_ROUTE: &str = "/api/research/batches/{batch_id}/
 
 /// `POST /api/ai/jobs/{job_id}/cancel` ([`EXTRA_ROUTES`]).
 pub const RESEARCH_GROUP_CANCEL_ROUTE: &str = "/api/ai/jobs/{job_id}/cancel";
+
+/// `GET /api/review` ([`EXTRA_ROUTES`]).
+pub const REVIEW_ROUTE: &str = "/api/review";
 
 /// `GET /api/checks/sweep` ([`EXTRA_ROUTES`]).
 pub const CHECK_SWEEP_ROUTE: &str = "/api/checks/sweep";
@@ -647,6 +655,7 @@ fn routes() -> (Router<AppState>, Vec<RouteRow>) {
             RESEARCH_GROUP_CANCEL_ROUTE,
             post(jobs::cancel_research_group),
         )
+        .route(REVIEW_ROUTE, get(review::review))
         // Not Python app routes: the cover preview proxy ([`EXTRA_ROUTES`]).
         .route(
             preview::COVER_PREVIEW_ROUTE,

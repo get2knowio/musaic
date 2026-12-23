@@ -343,3 +343,36 @@ describe("Check again", () => {
     },
   );
 });
+
+describe("opened from Review", () => {
+  it("keeps the research card, whose result can still be discarded", () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+    qc.setQueryData(["config"], { library_dir: "/music", exists: true } as AppConfig);
+    const job = makeJob({ id: "g1", album_id: "gone", status: "completed", result: { delegated: true } as Job["result"] });
+    qc.setQueryData(["jobs"], [job]);
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <AlbumPanel album={MISSING} onClose={vi.fn()} lastScanned={null} decisionFirst />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(panel().querySelector('[data-job-id="g1"]')).toBeTruthy();
+  });
+
+  it("lands on the Missing notice and reads nothing more", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+    qc.setQueryData(["config"], { library_dir: "/music", exists: true } as AppConfig);
+    qc.setQueryData(["jobs"], []);
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <AlbumPanel album={MISSING} onClose={vi.fn()} lastScanned={null} decisionFirst />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(document.activeElement).toBe(notice()));
+    expect(screen.queryByRole("heading", { name: "To decide" })).toBeNull();
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method && init.method !== "GET")).toEqual([]);
+  });
+});

@@ -51,8 +51,9 @@ import {
 import { resetScanSession } from "@/lib/scanSession";
 import { resetStreamHealth } from "@/lib/streamHealth";
 import { makeJob } from "@/test/fixtures";
+import { albumRow, requestItem, snapshot } from "@/test/reviewSnapshot";
 import { MockEventSource } from "@/test/setup";
-import type { BatchSummary } from "@/lib/api";
+import type { BatchDetail, BatchSummary, DelegatedWorkItem } from "@/lib/api";
 import type { AppConfig, CheckSweepStatus, FingerprintPoolStatus, Job } from "@/lib/types";
 
 const sweep = (over: Partial<CheckSweepStatus> = {}): CheckSweepStatus => ({
@@ -536,5 +537,215 @@ describe("the model", () => {
     };
     expect(bulkSummary(run).state).toBe("stale");
     expect(toolbarText([bulkSummary(run)]).text).toBe("Activity");
+  });
+});
+
+/** What Review's "Delegated work" listed (spec 011): waiting, held and
+ *  cancelled research, batched requests included, and old records. */
+describe("research requests moved from Review", () => {
+  const work = (over: Partial<DelegatedWorkItem>): DelegatedWorkItem => ({
+    workId: "w1",
+    groupId: "g1",
+    albumId: "a1",
+    albumLabel: "Example Artist - Sample Record",
+    kind: "metadata.identify",
+    state: "queued",
+    revision: 3,
+    holder: null,
+    lastHeartbeatAt: null,
+    leaseExpiresAt: null,
+    attempts: 0,
+    maxAttempts: 3,
+    lastError: null,
+    waitingForAgent: false,
+    ...over,
+  });
+  const card = (id: string, status: Job["status"], over: Partial<Job> = {}) =>
+    makeJob({ id, status, album_id: "a1", album_title: `Album ${id}`, result: { delegated: true }, ...over });
+  const B = "11111111-2222-4333-8444-555555555555";
+  const batched: BatchSummary = {
+    batchId: B,
+    checkId: "no-cover-art",
+    startedAt: new Date().toISOString(),
+    finishedAt: null,
+    unfinished: true,
+    size: 2,
+    counts: { queued: 1, running: 1 },
+  };
+
+  async function open(jobs: Job[], items: DelegatedWorkItem[], batches: BatchSummary[] = []) {
+    const qc = client({ jobs, batches });
+    qc.setQueryData(["research", "work"], items);
+    renderApp("/review", qc);
+    act(() => openActivityPanel({ section: "jobs" }));
+    const panel = await screen.findByRole("dialog", { name: "Activity" });
+    return { qc, panel };
+  }
+  const line = (id: string) => document.querySelector(`[data-activity-job="${id}"]`) as HTMLElement;
+
+  it("shows who holds a request, when it was last heard from and when the claim lapses, or that it waits", async () => {
+    stubFetch();
+    await open(
+      [card("g1", "running"), card("g2", "queued")],
+      [
+        work({ state: "running", holder: "Alice", lastHeartbeatAt: new Date().toISOString(), leaseExpiresAt: new Date(Date.now() + 240_000).toISOString() }),
+        work({ workId: "w2", groupId: "g2", waitingForAgent: true }),
+      ],
+    );
+    expect(line("g1").textContent).toContain("Held by Alice");
+    expect(line("g1").textContent).toContain("Last heard from just now");
+    expect(line("g1").textContent).toContain("Claim lapses");
+    expect(line("g2").textContent).toContain("Waiting for an assistant");
+  });
+
+  it("shows a cancelled request as cancelled, never failed, and sends it again with the existing decision", async () => {
+    const calls: { url: string; body: unknown }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === "POST") calls.push({ url: String(url), body: JSON.parse(String(init.body)) });
+        return json({ ok: true });
+      }),
+    );
+    const { qc } = await open([card("g1", "failed")], [work({ state: "cancelled", revision: 2 })]);
+    const spy = vi.spyOn(qc, "invalidateQueries");
+    expect(line("g1").textContent).toContain("Cancelled");
+    expect(line("g1").textContent).not.toContain("Failed");
+    expect(within(line("g1")).queryByRole("link", { name: "See in Review" })).toBeNull();
+    fireEvent.click(within(line("g1")).getByRole("button", { name: /^Send to assistant again/ }));
+    await waitFor(() => expect(calls).toEqual([{ url: "/api/research/w1/decision", body: { revision: 2, action: "retry" } }]));
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("lists a waiting or cancelled request that no listed card names", async () => {
+    stubFetch();
+    const { panel } = await open([], [work({ workId: "solo", state: "cancelled" }), work({ workId: "w9", groupId: "g9", waitingForAgent: true })]);
+    const other = within(panel).getByRole("list", { name: "Other research requests" });
+    expect(within(other).getAllByRole("listitem")).toHaveLength(2);
+    expect(other.textContent).toContain("Cancelled");
+    expect(other.textContent).toContain("Waiting for an assistant");
+  });
+
+  it("opens a batch to its items, with who holds each, and no link to Review while nothing there waits", async () => {
+    const items = [
+      work({ workId: "x1", batchId: B, albumLabel: "First - One", state: "queued", waitingForAgent: true }),
+      work({ workId: "x2", batchId: B, albumLabel: "Second - Two", state: "running", holder: "Bob" }),
+    ];
+    stubFetch((url) =>
+      url === `/api/research/batches/${B}` ? json({ ...batched, items } satisfies BatchDetail) : undefined,
+    );
+    const { panel } = await open([], items, [batched]);
+    const entry = within(panel).getByRole("region", { name: /2 research requests from Fix all/ });
+    expect(within(entry).getByText("from an unfinished run")).toBeTruthy();
+    expect(within(panel).queryByRole("link", { name: /in Review/ })).toBeNull();
+    fireEvent.click(within(entry).getByRole("button", { name: "Show requests (2)" }));
+    const list = await within(panel).findByRole("list", { name: "Requests in this batch" });
+    expect(list.textContent).toContain("Held by Bob");
+    expect(list.textContent).toContain("Waiting for an assistant");
+    // Batched requests are in their batch, not listed a second time.
+    expect(within(panel).queryByRole("list", { name: "Other research requests" })).toBeNull();
+    // An album opened from it closes the panel, as every link here does.
+    fireEvent.click(within(list).getByRole("link", { name: "Second - Two" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Activity" })).toBeNull());
+  });
+
+  it("links a failed or returned request to Review only while Review lists it", async () => {
+    stubFetch();
+    const { qc } = await open([card("g1", "failed"), card("g2", "failed"), card("g3", "completed")], []);
+    const toReview = (id: string) => within(line(id)).queryByRole("link", { name: /See in Review|Review the proposal/ });
+    act(() => {
+      qc.setQueryData(["review"], snapshot({ albums: [albumRow("a1", [requestItem("g1", "failed")])] }));
+    });
+    await waitFor(() => expect(toReview("g2")).toBeNull());
+    expect(toReview("g1")).toBeTruthy();
+    expect(toReview("g3")).toBeNull();
+    // Not known when the requests could not be read: the links stay.
+    act(() => {
+      qc.setQueryData(["review"], snapshot({ incomplete: ["requests"] }));
+    });
+    await waitFor(() => expect(toReview("g2")).toBeTruthy());
+  });
+
+  it("removes cancelled requests from the history, once confirmed", async () => {
+    const sent: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === "DELETE") sent.push(String(url));
+        return json({ deleted: 1, statuses: ["failed"] });
+      }),
+    );
+    const { qc, panel } = await open([card("g1", "failed")], [work({ state: "cancelled" })]);
+    act(() => {
+      qc.setQueryData(QUEUE_STATE_QUERY_KEY, { running: 0, queued: 0, clearable: 0, clearable_failed: 1 });
+    });
+    fireEvent.click(await within(panel).findByRole("button", { name: "Clear 1 failed or cancelled" }));
+    expect(sent).toEqual([]);
+    fireEvent.click(await screen.findByRole("button", { name: "Remove 1" }));
+    await waitFor(() => expect(sent).toEqual(["/api/ai/jobs?status=failed"]));
+  });
+
+  it("offers a batch's failed and cancelled items their retry, not those of an earlier library", async () => {
+    const failed = work({ workId: "x4", albumLabel: "Fourth - Four", state: "failed", revision: 9, batchId: B });
+    const cancelled = work({ workId: "x5", albumLabel: "Fifth - Five", state: "cancelled", batchId: B });
+    // Not in the work list: an item of an earlier library epoch.
+    const elsewhere = work({ workId: "x6", albumLabel: "Sixth - Six", state: "failed", batchId: B });
+    const done = { ...batched, size: 3, counts: { failed: 2, cancelled: 1 } };
+    const calls: { url: string; body: unknown }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === "POST") {
+          calls.push({ url: String(url), body: JSON.parse(String(init.body)) });
+          return json({ ok: true });
+        }
+        return json({ ...done, items: [failed, cancelled, elsewhere] } satisfies BatchDetail);
+      }),
+    );
+    const { panel } = await open([], [failed, cancelled], [done]);
+    fireEvent.click(within(panel).getByRole("button", { name: "Show requests (3)" }));
+    const list = await within(panel).findByRole("list", { name: "Requests in this batch" });
+    expect(within(list).getAllByRole("button", { name: /^Send to assistant again: / })).toHaveLength(2);
+    fireEvent.click(within(list).getByRole("button", { name: "Send to assistant again: Fourth - Four" }));
+    await waitFor(() => expect(calls).toEqual([{ url: "/api/research/x4/decision", body: { revision: 9, action: "retry" } }]));
+  });
+
+  it("shows a batch with nothing left to cancel and no unfinished run, and Keep leaves one alone", async () => {
+    stubFetch();
+    const finished = { ...batched, unfinished: false, finishedAt: new Date().toISOString(), counts: { applied: 1, failed: 1 } };
+    const running = { ...batched, batchId: "22222222-2222-4333-8444-555555555555", unfinished: false };
+    const { panel } = await open([], [], [finished, running]);
+    expect(within(panel).queryByText("from an unfinished run")).toBeNull();
+    expect(within(panel).getByText("1 applied · 1 failed")).toBeTruthy();
+    expect(within(panel).getAllByRole("button", { name: /^Cancel the \d+ waiting/ })).toHaveLength(1);
+    fireEvent.click(within(panel).getByRole("button", { name: /^Cancel the \d+ waiting/ }));
+    expect(within(panel).getByText(/Results waiting for you stay/)).toBeTruthy();
+    fireEvent.click(within(panel).getByRole("button", { name: "Keep" }));
+    expect(within(panel).getByRole("button", { name: /^Cancel the \d+ waiting/ })).toBeTruthy();
+  });
+
+  it("an old failed record keeps its transcript and its Remove", async () => {
+    stubFetch();
+    const old = makeJob({
+      id: "old",
+      status: "failed",
+      job_type: "lyrics" as Job["job_type"],
+      album_title: "Old record",
+      result: { failure_excerpt: "what was said" },
+    });
+    await open([old], []);
+    fireEvent.click(within(line("old")).getByRole("button", { name: "Show transcript" }));
+    expect(line("old").textContent).toContain("what was said");
+    fireEvent.click(within(line("old")).getByRole("button", { name: "Remove from history" }));
+    expect(await screen.findByRole("heading", { name: "Remove from the history?" })).toBeTruthy();
+  });
+
+  it("says when the list of requests could not be loaded", async () => {
+    stubFetch((url) => (url === "/api/research/work" ? json({ detail: "no" }, 500) : undefined));
+    const qc = client();
+    renderApp("/review", qc);
+    act(() => openActivityPanel({ section: "jobs" }));
+    const panel = await screen.findByRole("dialog", { name: "Activity" });
+    expect(await within(panel).findByText("Who holds these requests could not be loaded.")).toBeTruthy();
   });
 });

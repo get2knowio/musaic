@@ -3,12 +3,7 @@ import { Link } from "react-router-dom";
 import { AlertCircle, Info, XCircle } from "lucide-react";
 import { toast } from "sonner";
 
-import {
-  useChecks,
-  useFindingsForAlbum,
-  useIgnoredFindings,
-  useUnignoreFinding,
-} from "@/hooks/useChecks";
+import { useAlbumFindings, useChecks, useUnignoreFinding } from "@/hooks/useChecks";
 import { GENRE_HINT_POINTER, genreHintLead, suggestedGenre } from "@/lib/genreHint";
 import { findingUrl, reviewUrl } from "@/lib/reviewLinks";
 import type { Album, CheckFixKind, Finding } from "@/lib/types";
@@ -37,17 +32,9 @@ interface Props {
  */
 export default function FindingsSection({ album, genreRowShown = false, focusFindingId = null }: Props) {
   const albumId = album.id;
-  const listed = useFindingsForAlbum(albumId);
-  // The findings list leaves ignored ones out, so a link that names one (from
-  // Review's Ignored findings) needs their own list to show it.
-  const elsewhere = focusFindingId !== null && !listed.some((f) => f.id === focusFindingId);
-  const { data: ignoredEverywhere = [] } = useIgnoredFindings(elsewhere);
-  const ignoredHere = elsewhere ? ignoredEverywhere.filter((f) => f.album_id === albumId) : [];
   // Includes ignored — we render them in a collapsed sub-bucket inside the
   // section so the user can see them but they don't dominate the count.
-  const all = ignoredHere.some((f) => f.id === focusFindingId)
-    ? [...listed.filter((f) => !f.ignored_at), ...ignoredHere]
-    : listed;
+  const { findings: all } = useAlbumFindings(albumId, focusFindingId);
   const open = all.filter((f) => !f.ignored_at);
   const ignored = all.filter((f) => f.ignored_at);
 
