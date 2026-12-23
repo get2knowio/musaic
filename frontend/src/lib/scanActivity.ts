@@ -1,19 +1,19 @@
 /**
  * The library scan as the Activity panel sees it, whatever page is open.
  *
- * The scan's events arrive on `/api/scan/stream`. While the Library page is
+ * The UI watches a scan only on `GET /api/scan/follow`, which never starts
+ * one (scans are started by lib/scanSession.ts). While the Library page is
  * mounted its `useScanStream` reads that stream (it also builds the album
  * list from it) and passes each event here (`noteScanEvent`), as the
  * stream's *owner*. Without an owner, `useScanFollower` (mounted once in
- * App) follows the scan on `/api/scan/follow` to keep this record current:
- * a rescan started from Review or Settings, or a scan still running after
- * the user left Library. That endpoint never starts a scan (it joins the
- * running one, or replays the last one to its end); the follower still opens
- * it only for a scan known to be running (`requestScanFollow`, or
- * `GET /api/scan/status` at startup), not to look.
+ * App) follows it to keep this record current: a rescan started from Review
+ * or Settings, or a scan still running after the user left Library. The
+ * follower opens it only for a scan known to be running
+ * (`requestScanFollow`, or `GET /api/scan/status`), not to look.
  *
  * `lost` is the honest state for a stream that broke mid-scan: the scan may
- * still be running, or may have ended; nothing here pretends to know.
+ * still be running, or may have ended; nothing here pretends to know. Only
+ * the server's answer (`noteScanStatus`) and then `follow` leave it.
  */
 import { useSyncExternalStore } from "react";
 
@@ -38,10 +38,14 @@ export interface ScanActivity {
   total: number;
   fresh: number;
   markedMissing: number;
+  /** Items the saved scan left out: their names cannot be stored. */
+  skipped: number;
   /** The scan's own words for how it ended (or why it stopped). */
   message: string | null;
   startedAt: number | null;
   endedAt: number | null;
+  /** When a batch of check runs last reported its findings written. */
+  checksReportedAt: number | null;
   /** When the last event arrived; progress older than this is what it is. */
   updatedAt: number | null;
 }
@@ -52,9 +56,11 @@ export const IDLE_SCAN: ScanActivity = {
   total: 0,
   fresh: 0,
   markedMissing: 0,
+  skipped: 0,
   message: null,
   startedAt: null,
   endedAt: null,
+  checksReportedAt: null,
   updatedAt: null,
 };
 
@@ -77,6 +83,7 @@ export function reduceScan(prev: ScanActivity, ev: ScanEvent, now: number): Scan
         scanned: 0,
         fresh: 0,
         markedMissing: 0,
+        skipped: 0,
         message: null,
         startedAt: isScanActive(prev.phase) && prev.startedAt ? prev.startedAt : now,
         endedAt: null,
@@ -114,6 +121,7 @@ export function reduceScan(prev: ScanActivity, ev: ScanEvent, now: number): Scan
         total: Math.max(prev.total, ev.count),
         scanned: Math.max(prev.scanned, ev.count),
         markedMissing: ev.marked_missing_count,
+        skipped: ev.skipped_non_utf8_count ?? 0,
         message: changed,
         endedAt: now,
       };
@@ -159,6 +167,12 @@ export function noteScanEvent(ev: ScanEvent): void {
   emit();
 }
 
+/** `ChecksRerunFinished` arrived: findings read from now on are current. */
+export function noteChecksFinished(): void {
+  scan = { ...scan, checksReportedAt: Date.now() };
+  emit();
+}
+
 /**
  * The follower found no scan to follow (none has run since the server
  * started): a record that expected one goes back to idle.
@@ -166,6 +180,18 @@ export function noteScanEvent(ev: ScanEvent): void {
 export function noteScanNotRunning(): void {
   followWanted = false;
   if (!isScanActive(scan.phase)) return;
+  scan = IDLE_SCAN;
+  emit();
+}
+
+/**
+ * The folder changed: a scan of the old one says nothing now. Also one the
+ * record still has running: the server refuses the change while a scan runs,
+ * so that one has ended and its last events are only still on their way.
+ */
+export function forgetScan(): void {
+  if (scan.phase === "idle") return;
+  followWanted = false;
   scan = IDLE_SCAN;
   emit();
 }
@@ -178,6 +204,14 @@ export function noteScanStarting(): void {
 
 /** Replace the record from `GET /api/scan/status` (one read, not a poll). */
 export function noteScanStatus(status: { status: string; scanned?: number; total?: number; error?: string | null }): void {
+  const wasLost = scan.phase === "lost";
+  // The server has run no scan since it started: there is nothing lost.
+  if (status.status === "idle" && wasLost) {
+    followWanted = false;
+    scan = IDLE_SCAN;
+    emit();
+    return;
+  }
   const phase: ScanPhase | null =
     status.status === "running"
       ? "running"
@@ -189,18 +223,20 @@ export function noteScanStatus(status: { status: string; scanned?: number; total
   if (!phase) return;
   // A finished scan the panel never saw is not news; only a running one,
   // or the end of one it lost track of, is recorded.
-  if (!isScanActive(phase) && scan.phase !== "lost") return;
+  if (!isScanActive(phase) && !wasLost && !isScanActive(scan.phase)) return;
   scan = {
     ...scan,
     phase,
     scanned: status.scanned ?? scan.scanned,
     total: status.total ?? scan.total,
-    message: phase === "error" ? (status.error ?? scan.message) : isScanActive(phase) ? null : scan.message,
+    message: phase === "error" ? (status.error ?? null) : null,
     startedAt: scan.startedAt ?? Date.now(),
     endedAt: isScanActive(phase) ? null : Date.now(),
     updatedAt: Date.now(),
   };
-  if (isScanActive(phase)) followWanted = true;
+  // A running scan is followed; an end that was missed is replayed once, so
+  // its reason and counts come from its own terminal event.
+  if (isScanActive(phase) || wasLost) followWanted = true;
   emit();
 }
 

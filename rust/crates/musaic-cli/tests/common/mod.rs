@@ -87,12 +87,13 @@ impl World {
             ops.library()
                 .set_library_dir(lib.to_str().unwrap())
                 .unwrap();
-            assert!(ops.scan().subscribe(false).unwrap().count() > 2);
+            ops.scan().start(false).unwrap();
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
             while w.state.gate().snapshot() != (0, false) {
                 assert!(std::time::Instant::now() < deadline);
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
+            assert!(ops.library().list_albums(false).unwrap().count() > 2);
         }
         w.serve();
         w

@@ -482,7 +482,7 @@ fn the_fifth_waiting_poll_is_refused_and_parked_polls_delay_nothing() {
     assert_eq!(beside, alone, "the same run with four polls parked");
     assert_eq!(stored_year(&w, &album).as_deref(), Some("2032"));
     assert!(parked.iter().all(|h| !h.is_finished()), "still parked");
-    let n = w.app.ops().scan().subscribe(false).unwrap().count();
+    let n = common::scan(&w.app, false).count();
     assert!(n > 2, "a scan ran to its end while four polls were parked");
     assert!(parked.iter().all(|h| !h.is_finished()), "still parked");
     // Still four waiting: neither the apply nor the scan freed a slot.

@@ -243,6 +243,14 @@ const DELTAS: &[(&str, &str)] = &[
         "resolution notes: the cascade traces the failed search",
     ),
     (
+        "resolution_incomplete",
+        "deliberate change: a resolution whose MusicBrainz request failed says \"incomplete\": true, so the UI never reports an unreachable catalog as no match",
+    ),
+    (
+        "resolution_audio_incomplete",
+        "deliberate change: a resolution whose matching by audio was tried (the capture sets a dummy AcoustID key) and did not finish says \"audio_incomplete\": true, so the UI never reports it as no match by audio",
+    ),
+    (
         "v17",
         "this build's schema (v17, plus later additive steps)",
     ),
@@ -516,6 +524,10 @@ fn apply_deltas(
             json!("Tier 0b: MusicBrainz search failed (network error: could not resolve host musicbrainz.org)"),
         );
         use_delta(used, "resolution");
+        want["json"]["incomplete"] = json!(true);
+        use_delta(used, "resolution_incomplete");
+        want["json"]["audio_incomplete"] = json!(true);
+        use_delta(used, "resolution_audio_incomplete");
     }
     if name.contains("get-api-db-info") {
         assert_eq!(want["json"]["current_schema"], 16);
@@ -759,8 +771,10 @@ async fn api_offline_capture_replays() {
             continue;
         }
         if name.starts_with("009-") {
-            // The capture streamed the scan here (events/scan-stream.jsonl).
-            let got = call(&app, "GET", "/api/scan/stream", None).await;
+            // The capture streamed the scan here (events/scan-stream.jsonl) from
+            // a route that started it on connect, since retired: started and
+            // followed here, with the same events.
+            let got = common::scan(&app).await;
             let got_ev: Vec<Value> = sse_events(&got.text())
                 .into_iter()
                 .map(|(e, d)| json!({"event": e, "data": d}))

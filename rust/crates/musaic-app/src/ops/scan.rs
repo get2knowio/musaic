@@ -233,23 +233,10 @@ impl Scan<'_> {
         Ok(self.app.start_observed_scan(&lib, false, guard).1)
     }
 
-    /// Start a scan unless one runs, and follow the current one from its first
-    /// event. Takes the guard before it checks the library (a restore running
-    /// is reported first); a guard a running scan makes unnecessary is
-    /// released at once.
-    pub fn subscribe(&self, force: bool) -> Result<ScanSubscription, OpError> {
-        let guard = self.app.gate().begin_work()?;
-        let lib = self.library()?;
-        let (inner, unused) = self.app.scan_and_subscribe(&lib, force, guard);
-        drop(unused);
-        Ok(ScanSubscription { inner })
-    }
-
     /// Follow the current scan, or replay the last one, and never start one.
     ///
-    /// For a reader that only watches (the Activity panel): [`subscribe`]
-    /// starts a scan when none runs, so a watcher that arrives just after a
-    /// scan ended would start one nobody asked for. Here a running scan is
+    /// Watching and starting are separate ([`start`], [`rescan`]), so a watcher
+    /// that arrives just after a scan ended starts none. A running scan is
     /// joined from its first event; a scan that already ended is replayed
     /// from its buffer, ending with its terminal event, so a late watcher
     /// still learns how it ended; with no scan since startup the answer is
@@ -257,7 +244,8 @@ impl Scan<'_> {
     /// nothing and starts nothing, so it is never refused (not even while a
     /// restore holds the gate).
     ///
-    /// [`subscribe`]: Self::subscribe
+    /// [`start`]: Self::start
+    /// [`rescan`]: Self::rescan
     pub fn follow(&self) -> ScanFollow {
         let state = self.app.0.scan.state();
         if state.status == ScanStatus::Idle {

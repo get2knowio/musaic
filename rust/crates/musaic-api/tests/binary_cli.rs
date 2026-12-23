@@ -431,7 +431,9 @@ fn sigterm_during_a_pool_pass_checkpoints_the_database() {
     let body = serde_json::json!({ "library_dir": lib.to_string_lossy() }).to_string();
     let r = http(port, "POST", "/api/config", Some(&body));
     assert!(r.starts_with("HTTP/1.1 200"), "{r}");
-    let r = http(port, "GET", "/api/scan/stream", None);
+    let r = http(port, "POST", "/api/scan/start", None);
+    assert!(r.starts_with("HTTP/1.1 200"), "{r}");
+    let r = http(port, "GET", "/api/scan/follow", None);
     assert!(r.contains("event: done"), "{r}");
     // The pass pauses 0.5 s between albums, so with every synthetic album
     // to fingerprint it runs for several seconds.

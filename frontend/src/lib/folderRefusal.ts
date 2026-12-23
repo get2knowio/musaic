@@ -13,5 +13,10 @@ export function folderRefusalText(message: string): string {
   if (unreadable) {
     return `Not saved. Musaic can't open ${unreadable[1]}. Check that it is connected and that you may read it.`;
   }
+  // The folder is not changed while work runs; the server's words for that
+  // refusal are about restoring the database.
+  if (message.startsWith("Cannot restore the database while")) {
+    return "Not saved. A scan or other work on the library is running. Try again when it finishes.";
+  }
   return message ? `Not saved. ${message}` : "Not saved. Couldn't save the library folder.";
 }

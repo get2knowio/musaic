@@ -302,6 +302,9 @@ pub struct AcoustIdFingerprints<'a> {
     pub acoustid: Option<&'a dyn AcoustIdLookup>,
     pub bus: &'a Bus,
     pub now_iso: &'a str,
+    /// Set when the album was tried and matching did not finish: a failed
+    /// AcoustID request, or an album that could not be fingerprinted.
+    pub incomplete: &'a AtomicBool,
 }
 
 impl FingerprintSource for AcoustIdFingerprints<'_> {
@@ -323,20 +326,26 @@ impl FingerprintSource for AcoustIdFingerprints<'_> {
         // The Python app logs a FingerprintError here and skips the vote.
         let mut done = match fingerprint_album(&env, &album.id, &dir, false) {
             Ok(d) => d,
-            Err(e) => return FingerprintLookups::Unavailable(e.to_string()),
+            Err(e) => {
+                self.incomplete.store(true, Ordering::SeqCst);
+                return FingerprintLookups::Unavailable(e.to_string());
+            }
         };
-        FingerprintLookups::Tracks(
-            done.tracks
-                .iter()
-                .map(|t| TrackLookup {
-                    filename: t.filename.clone(),
-                    results: done
-                        .lookups
-                        .remove(&t.filename)
-                        .unwrap_or_else(|| acoustid.lookup(&t.fingerprint, t.duration_s as u64)),
-                })
-                .collect(),
-        )
+        let tracks: Vec<TrackLookup> = done
+            .tracks
+            .iter()
+            .map(|t| TrackLookup {
+                filename: t.filename.clone(),
+                results: done
+                    .lookups
+                    .remove(&t.filename)
+                    .unwrap_or_else(|| acoustid.lookup(&t.fingerprint, t.duration_s as u64)),
+            })
+            .collect();
+        if tracks.iter().any(|t| t.results.is_err()) {
+            self.incomplete.store(true, Ordering::SeqCst);
+        }
+        FingerprintLookups::Tracks(tracks)
     }
 }
 
@@ -359,6 +368,18 @@ impl<L: AcoustIdLookup> AcoustIdLookup for FlagCancelled<'_, L> {
         }
         r
     }
+}
+
+/// A resolution, and what the resolve could not find out.
+#[derive(Debug, Clone)]
+pub struct CheckedResolution {
+    pub resolution: Arc<AlbumResolution>,
+    /// A MusicBrainz request failed on the way.
+    pub incomplete: bool,
+    /// Matching by audio was tried and did not finish. Kept
+    /// apart from `incomplete`: a wrong AcoustID key must not stop the checks
+    /// from judging what MusicBrainz said.
+    pub audio_incomplete: bool,
 }
 
 /// The owned parts of one resolve, all `Send + Sync + 'static`, so a host
@@ -392,7 +413,7 @@ impl<T: Transport + Clone> ResolveParts<T> {
         force: bool,
     ) -> Result<Arc<AlbumResolution>, String> {
         self.resolve_checked(conn, library_dir, album_id, hint, force)
-            .map(|(r, _)| r)
+            .map(|r| r.resolution)
     }
 
     /// [`Self::resolve`], also saying whether a MusicBrainz request failed
@@ -413,7 +434,7 @@ impl<T: Transport + Clone> ResolveParts<T> {
         album_id: &str,
         hint: &str,
         force: bool,
-    ) -> Result<(Arc<AlbumResolution>, bool), String> {
+    ) -> Result<CheckedResolution, String> {
         let identity = |id: &str| {
             musaic_db::mb_anchor::get_album_mb_anchor(conn, id)
                 .ok()
@@ -438,7 +459,9 @@ impl<T: Transport + Clone> ResolveParts<T> {
             inner,
             incomplete: &mb.failed,
         });
+        let audio_incomplete = AtomicBool::new(false);
         let fingerprints = AcoustIdFingerprints {
+            incomplete: &audio_incomplete,
             conn,
             fingerprinter: self.fingerprinter.as_ref(),
             acoustid: flagged.as_ref().map(|c| c as &dyn AcoustIdLookup),
@@ -469,7 +492,11 @@ impl<T: Transport + Clone> ResolveParts<T> {
                 source: ev.source.clone(),
             });
         }
-        Ok((resolved.resolution, failed))
+        Ok(CheckedResolution {
+            resolution: resolved.resolution,
+            incomplete: failed,
+            audio_incomplete: audio_incomplete.into_inner(),
+        })
     }
 }
 

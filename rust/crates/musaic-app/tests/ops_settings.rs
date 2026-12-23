@@ -139,10 +139,6 @@ fn a_patch_during_a_restore_is_busy_and_changes_nothing() {
         let err = app.ops().settings().patch(p).unwrap_err();
         assert!(matches!(err, OpError::Busy { .. }), "{err:?}");
     }
-    assert!(matches!(
-        app.ops().settings().dismiss_acoustid_prompt(),
-        Err(OpError::Busy { .. })
-    ));
     let theme = [("theme".to_string(), PrefValue::Text("dark".into()))];
     assert!(matches!(
         app.ops().settings().set_ui_prefs(&theme),
@@ -185,23 +181,6 @@ fn no_result_holds_a_secret_value() {
     let err = app.ops().settings().patch(bad).unwrap_err();
     assert!(matches!(err, OpError::Rejected { .. }));
     assert!(!format!("{err:?}").contains(secret));
-}
-
-#[test]
-fn the_acoustid_prompt_is_dismissed_once_and_published() {
-    let (app, _s) = common::app();
-    let seen = record_settings_events(&app);
-    assert!(!app.ops().settings().acoustid_prompt().unwrap().dismissed);
-    assert!(
-        app.ops()
-            .settings()
-            .dismiss_acoustid_prompt()
-            .unwrap()
-            .dismissed
-    );
-    settle(&app);
-    assert!(app.ops().settings().acoustid_prompt().unwrap().dismissed);
-    assert_eq!(*seen.lock().unwrap(), [vec!["acoustid_prompt_dismissed"]]);
 }
 
 #[test]

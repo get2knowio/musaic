@@ -1,12 +1,12 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FolderOpen, X } from "lucide-react";
 import { toast } from "sonner";
 
 import { useSetLibraryDir } from "@/hooks/useLibraryConfig";
-import { requestScanOnNextLoad } from "@/hooks/useScanStream";
 import { hasNativeFolderPicker, pickFolder } from "@/lib/desktop";
 import { folderRefusalText } from "@/lib/folderRefusal";
 import { clearFirstScan, markFirstScan } from "@/lib/firstScan";
+import { startScan } from "@/lib/scanSession";
 import type { AppConfig } from "@/lib/types";
 
 const PRIMARY =
@@ -30,10 +30,9 @@ const LINK =
  *   the picker is the one obvious action; without a picker (a browser) the
  *   field is the way in and shows at once unless the caller asks otherwise.
  *
- * Every save marks the session's scan as due (`requestScanOnNextLoad`) and
- * the folder's first scan as one to report (`markFirstScan`); a saved
- * folder calls `onSaved`, which takes the user to the grid, where the
- * Library page opens the scan stream straight away. The server refuses a
+ * A saved folder starts its scan (lib/scanSession.ts), marks it as one to
+ * report (`markFirstScan`) and calls `onSaved`, which takes the user to the
+ * grid, where the Library page follows the scan. The server refuses a
  * path that is not a readable folder and keeps the folder already in use;
  * the reason is shown under the field and the user can try again. Put the
  * form in a wrapping flex row: the reason and the field take full lines.
@@ -67,28 +66,42 @@ export default function LibraryPathForm({
   const [fieldOpen, setFieldOpen] = useState(manual === "shown");
   const native = hasNativeFolderPicker();
   const busy = setDir.isPending || picking;
+  const chooserRef = useRef<HTMLButtonElement>(null);
+  const fieldRef = useRef<HTMLInputElement>(null);
+  // Where focus goes once the controls are enabled again.
+  const [focusNext, setFocusNext] = useState<"chooser" | "field" | null>(null);
+  useEffect(() => {
+    if (!focusNext || busy) return;
+    (focusNext === "chooser" ? chooserRef : fieldRef).current?.focus();
+    setFocusNext(null);
+  }, [focusNext, busy, fieldOpen]);
 
   const save = (path: string) => {
     const trimmed = path.trim();
     if (!trimmed) return;
-    // Before the request: the config query flips (and the Library page's
-    // scan effect may run) before this call's onSuccess does. Harmless
-    // when the save fails: the next load scans the configured directory.
-    requestScanOnNextLoad();
+    // Before the request: only a scan that ends after this is reported.
     markFirstScan();
     setRefusal(null);
-    setDir.mutate(trimmed, {
-      onSuccess: (next) => {
+    // Not mutate's callbacks: the Library drops this form as soon as the
+    // saved folder arrives, and the scan must start regardless.
+    setDir.mutateAsync(trimmed).then(
+      (next) => {
         toast.success("Library directory updated");
+        void startScan("folder-chosen").then((r) => {
+          if (r.outcome === "refused") {
+            toast.error("Couldn't start the scan", { description: r.reason });
+          }
+        });
         onSaved?.(next);
       },
-      onError: (e) => {
+      (e: Error) => {
         clearFirstScan();
-        setRefusal(folderRefusalText((e as Error).message));
+        setRefusal(folderRefusalText(e.message));
         // A refusal from the picker needs the field to show what was tried.
         setFieldOpen(true);
+        setFocusNext("field");
       },
-    });
+    );
   };
 
   const onChoose = async () => {
@@ -98,9 +111,13 @@ export default function LibraryPathForm({
       if (chosen) {
         setDraft(chosen);
         save(chosen);
+      } else {
+        setFocusNext("chooser");
       }
     } catch (e) {
       toast.error("Couldn't open the folder picker", { description: (e as Error).message });
+      setFieldOpen(true);
+      setFocusNext("field");
     } finally {
       setPicking(false);
     }
@@ -110,6 +127,7 @@ export default function LibraryPathForm({
     <>
       {native && (
         <button
+          ref={chooserRef}
           type="button"
           onClick={onChoose}
           disabled={busy}
@@ -133,6 +151,7 @@ export default function LibraryPathForm({
         <>
           {native && manual === "on-request" && <span className="basis-full h-0" aria-hidden />}
           <input
+            ref={fieldRef}
             type="text"
             aria-label="Library directory path"
             placeholder="/Users/you/Music/FLAC"

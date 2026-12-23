@@ -412,7 +412,9 @@ fn boots_serves_focuses_and_tears_down() {
     let lib = serde_json::json!({"library_dir": run.library}).to_string();
     let r = http(addr, "POST", "/api/config", Some(&token), Some(&lib));
     assert_eq!(r.status, 200, "{}", r.body);
-    let scan = http(addr, "GET", "/api/scan/stream", Some(&token), None);
+    let started = http(addr, "POST", "/api/scan/start", Some(&token), None);
+    assert_eq!(started.status, 200, "{}", started.body);
+    let scan = http(addr, "GET", "/api/scan/follow", Some(&token), None);
     assert!(
         scan.body.contains("event: done"),
         "scan: {}",

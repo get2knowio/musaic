@@ -98,7 +98,7 @@ fn anchored_album() -> (common::AgentWorld, String) {
         store,
     };
     common::configure(&w.app, &w.scratch);
-    w.app.ops().scan().subscribe(false).unwrap().count();
+    common::scan(&w.app, false).count();
     common::wait_for_fingerprints(&w.app);
     let ops = w.app.ops();
     let album_id = ops.library().list_albums(false).unwrap().albums[0]

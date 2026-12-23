@@ -31,12 +31,7 @@ async fn only_all_and_albums_are_accepted() {
     )
     .await;
     assert_eq!(r.status, 200, "{}", r.text());
-    assert!(
-        call(&app, "GET", "/api/scan/stream", None)
-            .await
-            .text()
-            .contains("event: done")
-    );
+    assert!(common::scan(&app).await.text().contains("event: done"));
 
     for scope in ["incremental", "bogus"] {
         let body = json!({ "scope": scope });

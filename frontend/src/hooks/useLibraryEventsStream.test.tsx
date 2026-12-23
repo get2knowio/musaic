@@ -52,6 +52,20 @@ describe("useLibraryEventsStream", () => {
     ]);
   });
 
+  it("no event touches a lookup's answer, so none can start one", () => {
+    const { invalidate, remove, es } = setup();
+    for (const name of ["AlbumTagsChanged", "AlbumMbAnchorSet", "TrackFingerprinted", "AlbumDeleted"]) {
+      es.emit(name, { album_id: "a1" });
+    }
+    es.emit("AlbumRenamed", { old_album_id: "a1", new_album_id: "a2" });
+    es.emit("LibraryScanCompleted", { album_count: 1 });
+    es.emit("BulkBatchCompleted", {});
+    es.emit("open", {});
+    const keys = [...keysOf(invalidate), ...keysOf(remove)];
+    expect(keys.length).toBeGreaterThan(0);
+    expect(keys.filter((k) => k[0] === "album-lookup")).toEqual([]);
+  });
+
   it("AlbumCoverChanged invalidates the snapshot and the assistant changes", () => {
     const { invalidate, es } = setup();
     es.emit("AlbumCoverChanged", { album_id: "a1" });
@@ -232,10 +246,10 @@ describe("useLibraryEventsStream", () => {
     expect(keys).not.toContainEqual(["settings"]);
   });
 
-  it("SettingsChanged refreshes the settings, the AcoustID prompt and the UI preferences", () => {
+  it("SettingsChanged refreshes the settings and the UI preferences", () => {
     const { invalidate, es } = setup();
-    es.emit("SettingsChanged", { keys: ["acoustid_prompt_dismissed"] });
-    expect(keysOf(invalidate)).toEqual([["settings"], ["acoustid-prompt"], ["ui-prefs"]]);
+    es.emit("SettingsChanged", { keys: ["ui_theme"] });
+    expect(keysOf(invalidate)).toEqual([["settings"], ["ui-prefs"]]);
   });
 
   it("ignores a payload with no album_id (guards against a relay shape change)", () => {

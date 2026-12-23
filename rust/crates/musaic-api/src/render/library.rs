@@ -2,7 +2,8 @@
 //! library folder, albums, tracks, the anchor, the resolution and the scan.
 
 use musaic_app::ops::library::{
-    AlbumList, ClearedAnchor, DeletedAlbum, LibraryChoice, LibraryConfig, Resolution, TrackList,
+    AlbumList, ClearedAnchor, DeletedAlbum, LibraryChoice, LibraryConfig, Lookup, Resolution,
+    TrackList,
 };
 use musaic_app::ops::record::{AlbumRecord, TrackRecord};
 use musaic_app::ops::scan::{AlbumSource, CancelOutcome, RescanStarted, ScanEvent, ScanState};
@@ -92,6 +93,24 @@ pub fn cleared_anchor(c: ClearedAnchor) -> Json {
 /// `GET /api/albums/{id}/resolution`: the Python app's `to_dict()`.
 pub fn resolution(r: &Resolution) -> serde_json::Value {
     r.to_dict()
+}
+
+/// [`resolution`] for a lookup. `incomplete` appears only when a request to
+/// the catalog failed, `audio_incomplete` only when matching by audio did not
+/// finish, so the usual body is unchanged.
+pub fn lookup(l: &Lookup) -> serde_json::Value {
+    let mut body = resolution(&l.resolution);
+    if let Some(o) = body.as_object_mut() {
+        for (key, set) in [
+            ("incomplete", l.incomplete),
+            ("audio_incomplete", l.audio_incomplete),
+        ] {
+            if set {
+                o.insert(key.into(), true.into());
+            }
+        }
+    }
+    body
 }
 
 /// `GET /api/scan/status` body (key order of `to_dict`). The cancel is
@@ -224,7 +243,7 @@ pub fn scan_event_data(e: &ScanEvent) -> Json {
     }
 }
 
-/// One frame of `GET /api/scan/stream`: `sse_event(name, payload)`.
+/// One frame of `GET /api/scan/follow`: `sse_event(name, payload)`.
 pub fn scan_frame(e: &ScanEvent) -> String {
     format!(
         "event: {}\ndata: {}\n\n",

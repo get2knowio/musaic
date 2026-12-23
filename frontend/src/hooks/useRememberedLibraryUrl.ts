@@ -70,6 +70,10 @@ export function useTrackLibraryUrl(): void {
       }
     }
 
+    // An album opened from another page is that page's detour, not the
+    // Library's state: closing it returns there.
+    if (albumOpenedFrom(location.key)) return;
+
     try {
       sessionStorage.setItem(STORAGE_KEY, url);
     } catch {
@@ -102,6 +106,15 @@ export function useRememberedLibraryUrl(): string {
   }, [location.pathname, location.search]);
 
   return url;
+}
+
+/**
+ * Whether `url` is the Library address last left (or a reload of it), as
+ * opposed to a new place in it. Only meaningful before `useTrackLibraryUrl`
+ * notes the visit, so while the Library page first renders.
+ */
+export function isRememberedLibraryUrl(url: string): boolean {
+  return url === readSaved();
 }
 
 /**

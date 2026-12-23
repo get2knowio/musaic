@@ -16,6 +16,8 @@ export type FileEffect =
   | "renames"
   | "embedded-cover"
   | "cover-sidecar"
+  /** The My Tags file in the album's folder; no check writes it. */
+  | "folder-sidecar"
   | "none";
 
 export interface Consequence {

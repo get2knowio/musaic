@@ -37,7 +37,7 @@ fn checked() -> (App, common::Scratch) {
 
 fn scan_and_run(app: &App, s: &common::Scratch) {
     common::configure(app, s);
-    let n = app.ops().scan().subscribe(false).unwrap().count();
+    let n = common::scan(app, false).count();
     assert!(n > 2);
     eventually("the work guard released", || {
         app.gate().snapshot() == (0, false)
@@ -513,7 +513,7 @@ fn the_feed_carries_the_sweeps_progress() {
     let mut feed = app.ops().checks().runs_feed();
     feed.next(SHORT).unwrap();
     common::configure(&app, &s);
-    app.ops().scan().subscribe(false).unwrap().count();
+    common::scan(&app, false).count();
     let deadline = Instant::now() + Duration::from_secs(60);
     let mut progressed = false;
     while Instant::now() < deadline && !progressed {

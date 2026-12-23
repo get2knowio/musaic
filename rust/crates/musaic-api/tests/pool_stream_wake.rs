@@ -130,7 +130,7 @@ async fn unconsumed_change_is_sent_once_then_keepalive() {
     )
     .await;
     assert_eq!(r.status, 200);
-    let scan = call(&app, "GET", "/api/scan/stream", None).await;
+    let scan = common::scan(&app).await;
     assert!(scan.text().contains("event: done"));
     assert_eq!(st.pool().state().status, PoolStatus::Unavailable);
     assert_eq!(

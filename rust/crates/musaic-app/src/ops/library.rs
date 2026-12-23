@@ -18,6 +18,17 @@ use super::error::OpError;
 use super::record::{AlbumRecord, TrackRecord};
 use crate::App;
 
+/// What [`Library::resolution`] found.
+#[derive(Debug, Clone)]
+pub struct Lookup {
+    pub resolution: Resolution,
+    /// A MusicBrainz request failed during the lookup: what is missing from
+    /// the resolution may be there all the same.
+    pub incomplete: bool,
+    /// Matching by audio was tried and did not finish.
+    pub audio_incomplete: bool,
+}
+
 /// The configured library folder and whether it is there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LibraryConfig {
@@ -212,13 +223,20 @@ impl Library<'_> {
         }
     }
 
-    /// Remove an album from the library (one of the two ways a row is
+    /// Remove a Missing album from the library (one of the two ways a row is
     /// dropped); publishes `AlbumDeleted`. `NotFound` unless the library
-    /// holds it.
+    /// holds it; `Conflict` while a scan runs and
+    /// while research for it is unresolved.
     pub fn remove_album(&self, id: &str) -> Result<DeletedAlbum, OpError> {
         let _guard = self.app.gate().begin_work()?;
         let conn = self.conn()?;
-        library_ops::delete_album(conn, self.app.bus(), self.app.library_dir().as_deref(), id)?;
+        library_ops::delete_album(
+            conn,
+            self.app.bus(),
+            self.app.scan(),
+            self.app.library_dir().as_deref(),
+            id,
+        )?;
         Ok(DeletedAlbum {
             album_id: id.to_string(),
         })
@@ -246,10 +264,10 @@ impl Library<'_> {
     /// The album's resolution. A read that can store fingerprints, AcoustID
     /// matches and an anchor, so it holds the guard for its whole run: a
     /// restore asked for meanwhile is refused instead of waiting.
-    pub fn resolution(&self, id: &str, force: bool, hint: &str) -> Result<Resolution, OpError> {
+    pub fn resolution(&self, id: &str, force: bool, hint: &str) -> Result<Lookup, OpError> {
         let _guard = self.app.gate().begin_work()?;
         let conn = self.conn()?;
-        let mut r = library_ops::album_resolution(
+        let found = library_ops::album_resolution(
             &conn,
             &|| self.app.library_dir(),
             self.app.0.track_order,
@@ -260,7 +278,31 @@ impl Library<'_> {
         )?;
         // The memoized trace note keeps the Python app's text; it is shown
         // without naming AI.
+        let mut r = (*found.resolution).clone();
         r.reword_notes();
-        Ok(r)
+        Ok(Lookup {
+            resolution: r,
+            incomplete: found.incomplete,
+            audio_incomplete: found.audio_incomplete,
+        })
+    }
+
+    /// The resolution already held for the album's current content, or
+    /// `None`: what opening an album may read. No guard (it writes nothing
+    /// and must not be refused while a scan runs), no network, no
+    /// fingerprinting.
+    pub fn stored_resolution(&self, id: &str) -> Result<Option<Resolution>, OpError> {
+        let conn = self.conn()?;
+        let held = library_ops::stored_album_resolution(
+            &conn,
+            self.app.library_dir().as_deref(),
+            &self.app.0.resolver,
+            id,
+        )?;
+        Ok(held.map(|r| {
+            let mut r = (*r).clone();
+            r.reword_notes();
+            r
+        }))
     }
 }

@@ -167,7 +167,7 @@ async fn no_key_value_reaches_the_server_log() {
     )
     .await;
     assert_eq!(r.status, 200, "{}", r.text());
-    let r = call(&app, "GET", "/api/scan/stream", None).await;
+    let r = common::scan(&app).await;
     assert!(r.text().contains("event: done"), "{}", r.text());
     eventually("first pool pass", || {
         st.pool().state().status == PoolStatus::Done

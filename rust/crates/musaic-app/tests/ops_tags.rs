@@ -28,7 +28,7 @@ fn eventually(what: &str, mut f: impl FnMut() -> bool) {
 fn scanned() -> (App, common::Scratch) {
     let (app, s) = common::app_quiet_pool(|b| b);
     common::configure(&app, &s);
-    let n = app.ops().scan().subscribe(false).unwrap().count();
+    let n = common::scan(&app, false).count();
     assert!(n > 2);
     eventually("the work guard released", || {
         app.gate().snapshot() == (0, false)
@@ -134,7 +134,7 @@ fn a_missing_album_refuses_writes_and_still_reads() {
         .add_track_tag(&id, &files[0], "Kept")
         .unwrap();
     std::fs::remove_dir_all(&path).unwrap();
-    app.ops().scan().subscribe(true).unwrap().count();
+    common::scan(&app, true).count();
     eventually("the work guard released", || {
         app.gate().snapshot() == (0, false)
     });

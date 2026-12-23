@@ -1,35 +1,10 @@
-//! First-run answers: the one-time AcoustID prompt's dismissal is kept by the
-//! server, and a refused library folder leaves the configured one in place.
+//! First-run answers: a refused library folder leaves the configured one in place.
 
 mod common;
 
 use common::{Sandbox, call};
 use musaic_api::router;
 use serde_json::json;
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_prompt_is_not_dismissed_until_dismissed_and_stays_so() {
-    let sb = Sandbox::new();
-    let st = sb.state_no_lifespan();
-    let app = router(st.clone());
-    let r = call(&app, "GET", "/api/prompts/acoustid", None).await;
-    assert_eq!((r.status, r.json()), (200, json!({"dismissed": false})));
-
-    let r = call(&app, "POST", "/api/prompts/acoustid/dismiss", None).await;
-    assert_eq!((r.status, r.json()), (200, json!({"dismissed": true})));
-    // Twice is fine.
-    let r = call(&app, "POST", "/api/prompts/acoustid/dismiss", None).await;
-    assert_eq!(r.json(), json!({"dismissed": true}));
-
-    // A new app object on the same config dir (a relaunch) still has it.
-    let again = router(sb.state_no_lifespan());
-    let r = call(&again, "GET", "/api/prompts/acoustid", None).await;
-    assert_eq!(r.json(), json!({"dismissed": true}));
-
-    // It is not part of the settings body.
-    let r = call(&again, "GET", "/api/settings", None).await;
-    assert!(r.json().get("acoustid_prompt_dismissed").is_none());
-}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refused_folder_leaves_the_configured_one_and_says_why() {

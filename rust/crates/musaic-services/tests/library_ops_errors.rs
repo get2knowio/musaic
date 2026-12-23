@@ -4,7 +4,7 @@
 
 use musaic_events::Bus;
 use musaic_scan::TrackOrder;
-use musaic_services::{OpError, library_ops, sources, track_tags};
+use musaic_services::{OpError, ScanService, library_ops, sources, track_tags};
 use rusqlite::Connection;
 
 fn unreadable_db() -> Connection {
@@ -41,7 +41,8 @@ fn removing_an_album_answers_500_not_404_when_the_database_fails() {
     let lib = tempfile::tempdir().unwrap();
     let lib = lib.path().to_str().unwrap();
     let bus = Bus::new();
-    let r = library_ops::delete_album(unreadable_db(), &bus, Some(lib), "abc");
+    let scans = ScanService::new();
+    let r = library_ops::delete_album(unreadable_db(), &bus, &scans, Some(lib), "abc");
     assert!(matches!(r.unwrap_err(), OpError::Internal { .. }));
 }
 

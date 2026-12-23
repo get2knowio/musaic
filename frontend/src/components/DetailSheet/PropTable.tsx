@@ -1,3 +1,5 @@
+import { useId } from "react";
+import { ACTION_EFFECTS } from "@/lib/actionEffects";
 import { useState } from "react";
 import { ExternalLink, Loader2 } from "lucide-react";
 import { toast } from "sonner";
@@ -21,6 +23,7 @@ interface PropTableProps {
  * CD-rips and LP-rips).
  */
 export default function PropTable({ album }: PropTableProps) {
+  const revealEffectId = useId();
   return (
     <dl className="grid grid-cols-[110px_1fr] gap-y-2 gap-x-3 px-4 py-3 text-sm">
       <Row label="format">{formatString(album)}</Row>
@@ -48,7 +51,16 @@ export default function PropTable({ album }: PropTableProps) {
             not on disk, so nothing to show. The same rule dims
             Album → Show in Finder (lib/commands.ts). */}
         {albumRevealAvailable(album, canRevealInFileManager()) && (
-          <RevealInFileManager target={{ kind: "album", albumId: album.id }} className="ml-2 align-baseline" />
+          <>
+            <RevealInFileManager
+              target={{ kind: "album", albumId: album.id }}
+              className="ml-2 align-baseline"
+              describedBy={revealEffectId}
+            />
+            <span id={revealEffectId} className="block text-xs text-fg-4 mt-0.5">
+              {ACTION_EFFECTS.reveal.statement}
+            </span>
+          </>
         )}
       </Row>
     </dl>

@@ -1,7 +1,5 @@
-//! Scans over this app: starting a scan with the
-//! app's dependencies, thumbnail pool and log, and the scan stream's
-//! "start unless one runs, then replay from the start" step. The host
-//! forwards the subscription's events its own way.
+//! Scans over this app: starting a scan with the app's dependencies,
+//! thumbnail pool and log, and cancelling the running one.
 
 use std::sync::Arc;
 
@@ -9,7 +7,7 @@ use std::time::Duration;
 
 use musaic_services::ScanState;
 use musaic_services::gate::WorkGuard;
-use musaic_services::scan::{CancelScan, ScanRun, ScanSubscription};
+use musaic_services::scan::{CancelScan, ScanRun};
 
 use crate::App;
 
@@ -39,25 +37,6 @@ impl App {
             guard,
             Arc::new(self.log().clone()),
         )
-    }
-
-    /// `GET /api/scan/stream`'s step: start a scan unless one runs, then
-    /// subscribe from sequence 0 (every subscriber replays the
-    /// current scan's buffer). While a scan runs `guard` is not needed and
-    /// is handed back; the caller drops it when it is done.
-    pub(crate) fn scan_and_subscribe(
-        &self,
-        lib: &str,
-        force: bool,
-        guard: WorkGuard,
-    ) -> (ScanSubscription, Option<WorkGuard>) {
-        let unused = if !self.0.scan.is_running() {
-            self.start_scan(lib, force, guard);
-            None
-        } else {
-            Some(guard)
-        };
-        (self.0.scan.subscribe(0), unused)
     }
 
     /// Cancel the running scan (`POST /api/scan/cancel`, and the first step

@@ -9,7 +9,8 @@ import {
   Trash2,
 } from "lucide-react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { ACTION_EFFECTS } from "@/lib/actionEffects";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
@@ -53,6 +54,7 @@ export default function BackupPanel({
    *  (lib/restoreReload.ts); tests pass a spy. */
   onRestored?: (message: string) => void;
 } = {}) {
+  const effectId = useId();
   // The confirmation of a restore that reloaded the page.
   // Deferred a tick so the App-level <Toaster> has subscribed.
   useEffect(() => {
@@ -168,10 +170,15 @@ export default function BackupPanel({
 
         <SnapshotPolicy />
 
+        <p id={effectId} className="text-xs text-fg-3 leading-relaxed">
+          {ACTION_EFFECTS.backup.statement}
+        </p>
+
         {/* Action buttons */}
         <div className="border-t border-line pt-4 flex flex-wrap gap-2">
           <button
             onClick={() => snapshot.mutate()}
+            aria-describedby={effectId}
             disabled={snapshot.isPending}
             className="h-8 px-3 rounded bg-accent text-accent-fg text-sm font-medium hover:opacity-90 transition disabled:opacity-60 inline-flex items-center gap-1.5"
           >
@@ -183,6 +190,7 @@ export default function BackupPanel({
           </button>
           <button
             onClick={() => downloadBackup.mutate()}
+            aria-describedby={effectId}
             disabled={downloadBackup.isPending}
             data-settings-focus
             className="h-8 px-3 border border-line rounded text-sm text-fg-2 hover:bg-bg-3 transition disabled:opacity-60 inline-flex items-center gap-1.5"

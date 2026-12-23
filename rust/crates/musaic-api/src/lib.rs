@@ -92,6 +92,16 @@ pub const EXTRA_ROUTES: &[(&str, &str, &str)] = &[
         "follow the running (or last) library scan without starting one, for the Activity panel (issue #332); not a route of the Python app",
     ),
     (
+        "POST",
+        SCAN_START_ROUTE,
+        "start the library scan without subscribing to it; not a route of the Python app",
+    ),
+    (
+        "GET",
+        STORED_RESOLUTION_ROUTE,
+        "the resolution already held for an album, without resolving, so opening an album looks nothing up; not a route of the Python app",
+    ),
+    (
         "GET",
         CHECK_SWEEP_ROUTE,
         "the background check sweep's progress (issue #187: every check runs on its own); not a route of the Python app",
@@ -110,16 +120,6 @@ pub const EXTRA_ROUTES: &[(&str, &str, &str)] = &[
         "POST",
         MULTI_DISC_ABANDON_ROUTE,
         "stop treating an unfinished multi-disc conversion as one: its record is closed as abandoned and every file stays where it is (issue #296); not a route of the Python app",
-    ),
-    (
-        "GET",
-        ACOUSTID_PROMPT_ROUTE,
-        "whether the one-time \"add an AcoustID key\" prompt was dismissed; kept on the server because the desktop window's address changes on every launch, so browser storage would forget it; not a route of the Python app",
-    ),
-    (
-        "POST",
-        ACOUSTID_PROMPT_DISMISS_ROUTE,
-        "dismiss that prompt for good; not a route of the Python app",
     ),
     (
         "GET",
@@ -315,12 +315,6 @@ pub const AGENT_SKILL_ARCHIVE_ROUTE: &str = "/api/agent/skill-archive";
 /// `GET` / `PUT /api/ui-prefs` ([`EXTRA_ROUTES`]).
 pub const UI_PREFS_ROUTE: &str = "/api/ui-prefs";
 
-/// `GET /api/prompts/acoustid` ([`EXTRA_ROUTES`]).
-pub const ACOUSTID_PROMPT_ROUTE: &str = "/api/prompts/acoustid";
-
-/// `POST /api/prompts/acoustid/dismiss` ([`EXTRA_ROUTES`]).
-pub const ACOUSTID_PROMPT_DISMISS_ROUTE: &str = "/api/prompts/acoustid/dismiss";
-
 /// `GET /api/checks/multi-disc-layout/findings/{finding_id}/conversion-preview`
 /// ([`EXTRA_ROUTES`]).
 pub const MULTI_DISC_PREVIEW_ROUTE: &str =
@@ -356,6 +350,9 @@ pub const SCAN_CANCEL_ROUTE: &str = "/api/scan/cancel";
 
 /// `GET /api/scan/follow` ([`EXTRA_ROUTES`]).
 pub const SCAN_FOLLOW_ROUTE: &str = "/api/scan/follow";
+/// `POST /api/scan/start` ([`EXTRA_ROUTES`]).
+pub const SCAN_START_ROUTE: &str = "/api/scan/start";
+pub const STORED_RESOLUTION_ROUTE: &str = "/api/albums/{album_id}/resolution/stored";
 
 /// Registrations that are not routes of their own on the wire: each
 /// reproduces how Starlette routes a request the Python app has no route for
@@ -438,15 +435,13 @@ fn routes() -> (Router<AppState>, Vec<RouteRow>) {
             "/api/fingerprint-pool/stream",
             get(system::fingerprint_pool_stream),
         )
-        .route(
-            "/api/scan/stream",
-            get(library::scan_stream).query(&["force"]),
-        )
         .route("/api/scan/rescan", post(library::rescan))
         // Not a Python app route: cancel a running scan ([`EXTRA_ROUTES`]).
         .route(SCAN_CANCEL_ROUTE, post(library::scan_cancel))
         // Not a Python app route: watch a scan, never start one ([`EXTRA_ROUTES`]).
         .route(SCAN_FOLLOW_ROUTE, get(library::scan_follow))
+        // Not a Python app route: start a scan without watching it ([`EXTRA_ROUTES`]).
+        .route(SCAN_START_ROUTE, post(library::scan_start))
         .route(
             "/api/albums/{album_id}",
             get(library::get_album).delete(library::delete_album),
@@ -464,15 +459,11 @@ fn routes() -> (Router<AppState>, Vec<RouteRow>) {
             "/api/albums/{album_id}/resolution",
             get(library::get_resolution).query(&["force", "hint"]),
         )
+        // Not a Python app route: read what is held, resolve nothing ([`EXTRA_ROUTES`]).
+        .route(STORED_RESOLUTION_ROUTE, get(library::get_stored_resolution))
         .route(
             "/api/settings",
             get(settings::get_settings).patch(settings::patch_settings),
-        )
-        // Not Python app routes: the AcoustID prompt's dismissal ([`EXTRA_ROUTES`]).
-        .route(ACOUSTID_PROMPT_ROUTE, get(settings::acoustid_prompt))
-        .route(
-            ACOUSTID_PROMPT_DISMISS_ROUTE,
-            post(settings::dismiss_acoustid_prompt),
         )
         // Not Python app routes: the UI preferences ([`EXTRA_ROUTES`]).
         .route(

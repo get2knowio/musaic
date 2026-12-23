@@ -2,26 +2,31 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { Loader2, Trash2 } from "lucide-react";
 import { useRef } from "react";
 
+import { ACTION_EFFECTS } from "@/lib/actionEffects";
 import { useReturnFocus } from "./useReturnFocus";
 
 interface Props {
   open: boolean;
   albumTitle: string;
   removing: boolean;
+  /** Why the album was not removed, from the window or the server. */
+  refusal: string | null;
   onConfirm: () => void;
   onCancel: () => void;
 }
 
+const effect = ACTION_EFFECTS["remove-album"];
+
 /**
  * Confirms "Remove from library" for a Missing album
- * (`DELETE /api/albums/{id}`). The list says what that request really
- * drops: the album's row and the rows that cascade with it (MusicBrainz
- * blocklist, fingerprints, My Tags). It never touches the music folder.
+ * (`DELETE /api/albums/{id}`). Its words are the `remove-album` row of
+ * lib/actionEffects.ts: what that request really drops and keeps.
  */
 export default function RemoveAlbumDialog({
   open,
   albumTitle,
   removing,
+  refusal,
   onConfirm,
   onCancel,
 }: Props) {
@@ -33,7 +38,7 @@ export default function RemoveAlbumDialog({
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-[60] bg-black/45 backdrop-blur-[1px]" />
         <Dialog.Content
-          className="fixed top-1/2 left-1/2 z-[61] -translate-x-1/2 -translate-y-1/2 w-[min(460px,95vw)] bg-panel border border-line rounded-lg shadow-popup outline-none flex flex-col"
+          className="fixed top-1/2 left-1/2 z-[61] -translate-x-1/2 -translate-y-1/2 w-[min(460px,95vw)] max-h-[95vh] bg-panel border border-line rounded-lg shadow-popup outline-none flex flex-col"
           // A destructive confirm starts on Cancel, so Enter does not remove.
           onOpenAutoFocus={(e) => {
             e.preventDefault();
@@ -41,26 +46,26 @@ export default function RemoveAlbumDialog({
           }}
           onCloseAutoFocus={returnFocus}
         >
-          <div className="px-4 pt-4 pb-3.5">
+          <div className="px-4 pt-4 pb-3.5 overflow-y-auto min-h-0">
             <Dialog.Title className="font-semibold text-md break-words">
               Remove “{albumTitle}” from Musaic?
             </Dialog.Title>
             <Dialog.Description asChild>
               <div className="text-sm text-fg-2 mt-2 leading-relaxed space-y-2">
-                <p>This deletes Musaic’s record of the album from its database:</p>
+                <p>{effect.statement}</p>
+                <p>Musaic’s records that are removed:</p>
                 <ul className="list-disc pl-5 text-fg-3 space-y-0.5">
-                  <li>the album details shown in this panel</li>
-                  <li>its MusicBrainz match, and the matches you rejected for it</li>
-                  <li>its audio fingerprints</li>
-                  <li>the My Tags on its tracks</li>
+                  {effect.lostRecords?.map((record) => <li key={record}>{record}</li>)}
                 </ul>
-                <p>
-                  Your music files and folders are not touched. If the folder
-                  comes back, the next scan adds it as a new album, without its
-                  previous MusicBrainz match and fingerprints.
-                </p>
+                {effect.kept?.map((line) => <p key={line}>{line}</p>)}
+                <p>{effect.ifItReturns}</p>
               </div>
             </Dialog.Description>
+            {refusal && (
+              <p role="alert" className="text-sm text-err mt-3 leading-relaxed">
+                {refusal}
+              </p>
+            )}
           </div>
           <div className="flex items-center justify-end gap-2 px-4 h-12 border-t border-line bg-panel-2 rounded-b-lg">
             <button

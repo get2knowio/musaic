@@ -1,10 +1,9 @@
 /**
- * The first scan of a newly chosen library folder is reported on the
- * Library page (what it found, whether checks are running, Review
- * findings), once. Saving a folder marks it; the report's Dismiss, or
- * choosing to review, ends it. Kept in sessionStorage so a visit to
- * another page in between does not lose it; without storage there is just
- * no report.
+ * The first scan of a newly chosen library folder is called that in the
+ * Library's scan status ("First scan complete"). Saving a folder marks it;
+ * Dismiss, or choosing to review, ends it. Kept in sessionStorage so a visit
+ * to another page in between does not lose it; without storage it is just
+ * a scan.
  */
 const KEY = "mm.library.firstScan";
 
@@ -25,18 +24,21 @@ export function clearFirstScan(): void {
   }
 }
 
-export function firstScanPending(): boolean {
-  return firstScanMarkedAt() !== null;
-}
-
-/** When the pending first scan was marked (ms), or null when none is. */
-export function firstScanMarkedAt(): number | null {
+/**
+ * Whether the scan that ended at `endedAt` is the first of the newly chosen
+ * folder: the first one asked about that ended after the folder was saved.
+ */
+export function claimFirstScan(endedAt: number | null): boolean {
+  if (endedAt === null) return false;
   try {
     const v = sessionStorage.getItem(KEY);
-    if (v === null) return null;
-    const at = Number(v);
-    return Number.isFinite(at) ? at : 0;
+    if (v === null) return false;
+    const [markedAt, claimed] = v.split(":").map(Number);
+    if (claimed !== undefined) return claimed === endedAt;
+    if (endedAt < markedAt) return false;
+    sessionStorage.setItem(KEY, `${markedAt}:${endedAt}`);
+    return true;
   } catch {
-    return null;
+    return false;
   }
 }
