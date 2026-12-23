@@ -6,7 +6,7 @@
  * A bulk action exists only for a whole check. Nothing is stale while a list
  * needed to decide is loading, and a list that failed proves nothing.
  */
-import { FINDINGS_LIST_LIMIT, type SourceState } from "@/hooks/useReview";
+import { FINDINGS_LIST_LIMIT, type SourceState } from "@/lib/sourceState";
 
 /** The jobs endpoint's row limit: a list that reaches it may be missing
  *  requests, so an absent one is then not proven gone. */
@@ -24,6 +24,9 @@ export interface ReviewAddress {
 export interface Listed<T> {
   state: SourceState;
   data: readonly T[];
+  /** The list stopped at its row limit, so what it lacks may still exist.
+   *  Absent: judged by the number of rows held. */
+  cut?: boolean;
 }
 
 export interface ReviewLists {
@@ -86,10 +89,11 @@ export function reviewScope(address: ReviewAddress, lists: ReviewLists): ViewSco
       !!found &&
       ((!!check && !checkGone && found.check_id !== check) ||
         (!!album && !albumGone && found.album_id !== album));
-    const closed = !found && lists.findings.data.length < FINDINGS_LIST_LIMIT;
+    const closed = !found && !(lists.findings.cut ?? lists.findings.data.length >= FINDINGS_LIST_LIMIT);
     if (elsewhere || closed) stale.push("finding");
   }
-  if (noCard && !lists.work.data.includes(job) && lists.requests.data.length < JOBS_LIST_LIMIT) {
+  const requestsCut = lists.requests.cut ?? lists.requests.data.length >= JOBS_LIST_LIMIT;
+  if (noCard && !lists.work.data.includes(job) && !requestsCut) {
     stale.push("request");
   }
   if (stale.length > 0) return { ...base, kind: "stale", stale };

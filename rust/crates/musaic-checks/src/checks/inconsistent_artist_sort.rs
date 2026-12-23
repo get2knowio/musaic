@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 
 use crate::base::{
     Check, CheckCtx, CheckError, CheckMeta, CheckScope, Cost, Emit, Finding, FixKind, Severity,
+    member_albums,
 };
 use crate::pyjson::{PyJson, dict, py_float_repr};
 
@@ -489,6 +490,9 @@ impl Check for InconsistentArtistSort {
         &META
     }
 
+    fn group_members(&self, detail: Option<&str>) -> Option<Vec<String>> {
+        Some(member_albums(detail))
+    }
     /// Clusters span albums and the finding is stored on one member, so a
     /// run scoped to another member must still resolve it; every run reads
     /// all of the library's Present albums, so it can.

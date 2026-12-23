@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -159,4 +160,33 @@ it("shows both children and sends the exact preview digest and revision only aft
       previewDigest: "preview",
     }),
   );
+});
+
+const show = (node: ReactNode) =>
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter>{node}</MemoryRouter>
+    </QueryClientProvider>,
+  );
+
+it("takes a group id with its album and no job card", async () => {
+  const fetcher = vi.fn(async (_url: string) => Response.json([{ ...metadata, state: "failed" }]));
+  vi.stubGlobal("fetch", fetcher);
+  show(<ResearchGroup groupId="batched" albumId="album" title="First Light" />);
+  expect(await screen.findByRole("button", { name: "Send to assistant again" })).toBeTruthy();
+  expect(String(fetcher.mock.calls[0][0])).toBe("/api/research/groups/batched");
+  expect(screen.getByRole("link", { name: "First Light" }).getAttribute("href")).toBe("/library/album");
+});
+
+it.each([
+  ["awaiting_review", ["Discard result"], ["Preview changes"]],
+  ["failed", [], ["Send to assistant again"]],
+  ["queued", ["Cancel request"], ["Preview changes", "Send to assistant again"]],
+] as const)("a %s request of a Missing album offers nothing that touches files", async (state, kept, gone) => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json([{ ...metadata, state, changeId: "c1" }])));
+  show(<ResearchGroup groupId="g" albumId="album" missing />);
+  expect(await screen.findByText(/folder is missing/i)).toBeTruthy();
+  for (const name of kept) expect(await screen.findByRole("button", { name })).toBeTruthy();
+  for (const name of gone) expect(screen.queryByRole("button", { name })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Undo change" })).toBeNull();
 });

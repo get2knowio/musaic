@@ -17,6 +17,7 @@ import type {
   ScanStatusResponse,
   TracksResponse,
 } from "./types";
+import type { ReviewSnapshot } from "./reviewSnapshot";
 import { errorDetailText } from "./errors";
 
 class ApiError extends Error {
@@ -75,6 +76,13 @@ export function setLibraryDir(libraryDir: string): Promise<AppConfig> {
     method: "POST",
     body: JSON.stringify({ library_dir: libraryDir }),
   });
+}
+
+// --- Review ---
+
+/** Everything that needs the collector, from one state of the data. */
+export function getReview(signal?: AbortSignal): Promise<ReviewSnapshot> {
+  return request<ReviewSnapshot>("/api/review", { signal });
 }
 
 // --- Albums ---

@@ -22,13 +22,9 @@ import { AttentionRedirect, HealthRedirect, JobsRedirect } from "@/pages/reviewR
 import { legacyAttentionSearch, reviewUrl } from "@/lib/reviewLinks";
 import { resetBulkRuns } from "@/lib/bulkRuns";
 import Sidebar from "@/components/Sidebar";
-import {
-  buildReviewItems,
-  countText,
-  FINDINGS_LIST_LIMIT,
-  sortReviewItems,
-} from "@/hooks/useReview";
+import { FINDINGS_LIST_LIMIT } from "@/lib/sourceState";
 import { makeAlbum, makeJob } from "@/test/fixtures";
+import { snapshotOf } from "@/test/reviewSnapshot";
 import type { CheckMeta, CheckSummary, Finding, Job } from "@/lib/types";
 import type { DelegatedWorkItem } from "@/lib/api";
 
@@ -87,13 +83,30 @@ function client(f: Finding[] = findings, j: Job[] = jobs, checks: CheckSummary[]
   qc.setQueryData(["jobs"], j);
   qc.setQueryData(["agent", "approvals", "pending"], []);
   qc.setQueryData(["research", "work"], []);
+  qc.setQueryData(["check-sweep-status"], { status: "idle" });
   // The jobs stream's counts: "Clear failed" would remove one request.
   qc.setQueryData(["jobs", "queueState"], { running: 1, queued: 0, clearable: 1, clearable_failed: 1 });
   qc.setQueryData(["albums-snapshot"], [
     makeAlbum({ id: "present", title: "Here" }),
     makeAlbum({ id: "gone", title: "Gone", missing_since: "2026-01-02T00:00:00Z" }),
   ]);
+  seedSnapshot(qc);
   return qc;
+}
+
+/** The navigation's snapshot, folded from the lists the test seeded. */
+function seedSnapshot(qc: QueryClient, incomplete: string[] = []) {
+  qc.setQueryData(
+    ["review"],
+    snapshotOf({
+      findings: qc.getQueryData(["findings"]),
+      jobs: qc.getQueryData(["jobs"]),
+      work: qc.getQueryData(["research", "work"]),
+      approvals: qc.getQueryData(["agent", "approvals", "pending"]),
+      albums: qc.getQueryData(["albums-snapshot"]),
+      incomplete,
+    }),
+  );
 }
 
 /** What App mounts for the Activity panel: the panel and its `?activity=` links. */
@@ -147,8 +160,12 @@ const badge = () => {
   const b = navLink().querySelector("[data-badge]");
   return b ? b.firstChild!.textContent : null;
 };
-const rows = () => [...document.querySelectorAll("[data-review-item]")] as HTMLElement[];
-const rowKeys = () => rows().map((r) => r.dataset.reviewItem);
+const rows = () => [...document.querySelectorAll("[data-review-row]")] as HTMLElement[];
+const rowKeys = () => rows().map((r) => r.dataset.reviewRow);
+const rowOf = (id: string) => document.querySelector(`[data-review-row="${id}"]`) as HTMLElement;
+const itemKeys = () =>
+  [...document.querySelectorAll("[data-review-item]")].map((e) => (e as HTMLElement).dataset.reviewItem);
+const expand = (id: string) => fireEvent.click(rowOf(id).querySelector("button[aria-expanded]")!);
 const scrollerEl = () => document.querySelector('div[tabindex="-1"]') as HTMLElement;
 
 afterEach(() => {
@@ -177,7 +194,7 @@ describe("batched proposals awaiting review", () => {
     ...over,
   });
 
-  it("one unbatched and two batched proposals: the filter, the badge and the tooltip all say 3", () => {
+  it("one unbatched and two batched proposals are three album rows, and the badge says 3", () => {
     const qc = client([], [job("proposed", "completed")]);
     qc.setQueryData(["albums-snapshot"], [
       makeAlbum({ id: "present", title: "Here" }),
@@ -193,14 +210,17 @@ describe("batched proposals awaiting review", () => {
       workItem("present", { workId: "w-queued", state: "queued" }),
       workItem("b-one", { workId: "w-solo", batchId: null, state: "queued" }),
     ]);
+    seedSnapshot(qc);
     renderAt("/review", qc);
     const filter = screen.getByRole("link", { name: /Jobs to review/ });
     expect(filter.textContent).toContain("3");
     expect(filter.getAttribute("title")).toBe("3 albums · 3 jobs awaiting review");
     expect(badge()).toBe("3");
-    expect(summary()).toBe("3 items · 3 albums");
-    // The card is listed; the batched ones are under Delegated work.
-    expect(rowKeys()).toEqual(["job:proposed"]);
+    expect(summary()).toBe("3 albums need you");
+    expect(rowKeys()).toEqual(["present", "b-one", "b-two"].sort((a, b) => {
+      const title = { present: "Here", "b-one": "Batched one", "b-two": "Batched two" } as Record<string, string>;
+      return title[a]!.localeCompare(title[b]!);
+    }));
   });
 });
 
@@ -211,16 +231,17 @@ describe("the acceptance example", () => {
     finding(3, { severity: "info", summary: "just so you know" }),
   ];
 
-  it("two warnings and one informational track-gap finding: Review 3, one Track gaps entry, three rows", () => {
+  it("two warnings and one informational finding of one album: Review 1, one row, three items", () => {
     renderAt("/review", client(twoWarnOneInfo, []));
-    expect(badge()).toBe("3");
-    expect(navLink().textContent).toBe("Review3 items to review");
-    expect(summary()).toBe("3 items · 1 album");
+    expect(badge()).toBe("1");
+    expect(navLink().textContent).toBe("Review1 album");
+    expect(summary()).toBe("1 album needs you");
     expect(within(rail()).getAllByText("Track gaps")).toHaveLength(1);
-    expect(current()).toEqual(["All open3"]);
-    expect(rowKeys()).toEqual(["finding:1", "finding:2", "finding:3"]);
-    // Informational on the first visit, labelled, nothing to open first.
-    expect(screen.getByText("just so you know")).toBeTruthy();
+    expect(current()).toEqual(["All open1 album"]);
+    expect(rowKeys()).toEqual(["present"]);
+    // Informational on the first visit, one activation away.
+    expand("present");
+    expect(itemKeys()).toEqual(["finding:1", "finding:2", "finding:3"]);
     expect([...document.querySelectorAll("[data-urgency]")].map((e) => e.textContent)).toEqual([
       "Warning",
       "Warning",
@@ -239,8 +260,9 @@ describe("the acceptance example", () => {
     vi.stubGlobal("fetch", fetchMock);
     const qc = renderAt("/review", client([info], []));
     expect(badge()).toBe("1");
-    expect(summary()).toBe("1 item · 1 album");
-    expect(rowKeys()).toEqual(["finding:3"]);
+    expect(summary()).toBe("1 album needs you");
+    expand("present");
+    expect(itemKeys()).toEqual(["finding:3"]);
 
     fireEvent.pointerDown(screen.getByRole("button", { name: "Ignore" }), { button: 0, pointerType: "mouse" });
     fireEvent.click(await screen.findByRole("button", { name: "Ignore finding" }));
@@ -250,81 +272,60 @@ describe("the acceptance example", () => {
         expect.objectContaining({ method: "POST" }),
       ),
     );
-    // The checks stream refreshes the findings: the ignored one is gone.
-    act(() => qc.setQueryData(["findings"], []));
+    // The checks stream refreshes the findings and the snapshot.
+    act(() => {
+      qc.setQueryData(["findings"], []);
+      seedSnapshot(qc);
+    });
     await waitFor(() => expect(badge()).toBeNull());
     expect(navLink().textContent).toBe("Review");
-    expect(screen.getByRole("heading", { name: "Nothing to review" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "All clear." })).toBeTruthy();
   });
 
-  it("a failed job and a ready proposal are items; a running job is not", () => {
+  it("a failed request and a ready proposal are items of the album's row; a running job is not", () => {
     renderAt("/review", client(twoWarnOneInfo, [job("proposed", "completed"), job("failed", "failed"), job("running", "running")]));
-    expect(badge()).toBe("5");
-    expect(rowKeys()).toEqual(["job:failed", "finding:1", "finding:2", "job:proposed", "finding:3"]);
+    expect(badge()).toBe("1");
+    expect(rowKeys()).toEqual(["present"]);
+    expand("present");
+    expect(itemKeys()).toEqual(["job:failed", "job:proposed", "finding:1", "finding:2", "finding:3"]);
     expect(screen.queryByText("Album running")).toBeNull();
-    // The proposal opens in the album inspector.
-    fireEvent.click(screen.getByText("Album proposed"));
-    expect(where()).toBe("/library/present");
+    // The row's title opens the album.
+    fireEvent.click(within(rows()[0]!).getByRole("link", { name: "Here — Artist present" }));
+    expect(where()).toContain("/library/present");
   });
 
-  it("a capped result keeps the lower-bound mark on the badge and in the header", () => {
-    const many = Array.from({ length: FINDINGS_LIST_LIMIT }, (_, i) => finding(1000 + i, { severity: "info" }));
-    renderAt("/review", client(many, []));
-    expect(badge()).toBe("10000+");
-    expect(summary()).toBe("10000+ items · 1 album");
-    expect(rows()).toHaveLength(50);
-  });
-
-  it("a source failure: the badge is a lower bound and the page says what is missing", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => new Response(JSON.stringify({ detail: "boom" }), { status: 500, headers: { "content-type": "application/json" } })),
-    );
+  it("a part that could not be read makes the heading and the badge lower bounds, and says which", () => {
     const qc = client(twoWarnOneInfo, []);
-    qc.removeQueries({ queryKey: ["jobs"], exact: true });
+    seedSnapshot(qc, ["requests"]);
     renderAt("/review", qc);
-    expect(await screen.findByRole("button", { name: "Retry jobs" })).toBeTruthy();
-    expect(badge()).toBe("3+");
-    expect(rows()).toHaveLength(3);
+    expect(badge()).toBe("1+");
+    expect(summary()).toBe("At least 1 album need you");
+    expect(rowKeys()).toEqual(["present"]);
   });
 });
 
 describe("All open", () => {
-  it("lists every open item, most pressing first, with the rail of filters", () => {
+  it("lists every album with something open, most pressing first, with the rail of filters", () => {
     renderAt("/review");
-    expect(rowKeys()).toEqual([
-      "finding:2", // error
-      "job:failed",
-      "finding:1", // warnings, in the checks' order
-      "finding:5",
-      "job:proposed",
-      "finding:3", // informational
-    ]);
+    // A failed request outranks an error finding.
+    expect(rowKeys()).toEqual(["present", "gone"]);
     expect(railRows()).toEqual([
-      "All open6",
-      "Proposed changes1",
-      "Failed research1",
-      "Track gaps3",
-      "No cover art1",
+      "All open2 albums",
+      "Suggestions1 album",
+      "Failed research1 album",
+      "Track gaps3 findings",
+      "No cover art1 finding",
       "Ignored findings",
       "Research requests and history",
     ]);
-    expect(current()).toEqual(["All open6"]);
-    expect(summary()).toBe("6 items · 2 albums");
-    expect(badge()).toBe("6");
+    expect(current()).toEqual(["All open2 albums"]);
+    expect(summary()).toBe("2 albums need you");
+    expect(badge()).toBe("2");
     // Ignored, running and finished are not listed.
+    expand("present");
     expect(screen.queryByText("ignored one")).toBeNull();
     expect(screen.queryByText("Album running")).toBeNull();
     expect(screen.queryByText("Album done")).toBeNull();
-  });
-
-  it("the order is the same whatever order the items came in", () => {
-    const order = ["track-gaps", "no-cover-art"];
-    const a = buildReviewItems(findings, jobs, order).map((i) => i.key);
-    const b = sortReviewItems(buildReviewItems([...findings].reverse(), [...jobs].reverse(), order).reverse(), order).map(
-      (i) => i.key,
-    );
-    expect(b).toEqual(a);
   });
 
   it("the badge is neutral, not a warning", () => {
@@ -333,11 +334,6 @@ describe("All open", () => {
     expect(b.className).not.toContain("text-warn");
     expect(b.className).not.toContain("text-err");
   });
-
-  it("countText marks a lower bound", () => {
-    expect(countText(7, false)).toBe("7");
-    expect(countText(7, true)).toBe("7+");
-  });
 });
 
 describe("filters", () => {
@@ -345,25 +341,27 @@ describe("filters", () => {
     renderAt("/review");
     pick("Track gaps");
     expect(where()).toBe("/review?check=track-gaps");
-    expect(summary()).toBe("3 of 6 items · 2 albums");
-    expect(badge()).toBe("6");
-    expect(current()).toEqual(["Track gaps3"]);
+    expect(summary()).toBe("2 of 2 albums · Track gaps");
+    expect(badge()).toBe("2");
+    expect(current()).toEqual(["Track gaps3 findings"]);
     expect(screen.getByRole("heading", { name: "Track gaps" })).toBeTruthy();
     expect(screen.getByText("Track gaps description")).toBeTruthy();
-    expect(rowKeys()).toEqual(["finding:2", "finding:1", "finding:3"]);
-    expect(screen.queryByText("no cover")).toBeNull();
+    expect(rowKeys()).toEqual(["present", "gone"]);
+    // The check's findings come first in the row it matched.
+    expand("present");
+    expect(itemKeys().slice(0, 2)).toEqual(["finding:1", "finding:3"]);
   });
 
-  it("type filters list proposed changes or failed jobs", () => {
+  it("type filters list suggestions or failed research", () => {
     renderAt("/review");
     pick("Failed research");
     expect(where()).toBe("/review?kind=failed");
-    expect(rowKeys()).toEqual(["job:failed"]);
+    expect(rowKeys()).toEqual(["present"]);
     expect(screen.getByRole("button", { name: "Clear 1 failed" })).toBeTruthy();
-    pick("Proposed changes");
+    pick("Suggestions");
     expect(where()).toBe("/review?kind=proposed");
-    expect(rowKeys()).toEqual(["job:proposed"]);
-    expect(summary()).toBe("1 of 6 items · 1 album");
+    expect(rowKeys()).toEqual(["present"]);
+    expect(summary()).toBe("1 of 2 albums · Suggestions");
   });
 
   it("Clear failed shows the server's count, which also covers batched requests and history-only records", async () => {
@@ -379,7 +377,7 @@ describe("filters", () => {
     // cancelled batched request and a failed history-only record.
     qc.setQueryData(["jobs", "queueState"], { running: 1, queued: 0, clearable: 1, clearable_failed: 4 });
     renderAt("/review?kind=failed", qc);
-    expect(rowKeys()).toEqual(["job:failed"]);
+    expect(rowKeys()).toEqual(["present"]);
     const clear = screen.getByRole("button", { name: "Clear 4 failed" });
     clear.focus();
     fireEvent.click(clear);
@@ -405,21 +403,21 @@ describe("filters", () => {
 
   it("an album filter narrows any type, shows as a chip, and clears", () => {
     renderAt("/review?album=gone");
-    expect(rowKeys()).toEqual(["finding:2"]);
-    expect(summary()).toBe("1 of 6 items · 1 album");
+    expect(rowKeys()).toEqual(["gone"]);
+    expect(summary()).toBe("1 of 2 albums · Gone — Artist");
     expect(screen.getByText("Album: Gone — Artist")).toBeTruthy();
     pick("Track gaps");
     expect(where()).toBe("/review?check=track-gaps&album=gone");
-    expect(rowKeys()).toEqual(["finding:2"]);
+    expect(rowKeys()).toEqual(["gone"]);
     fireEvent.click(screen.getByRole("button", { name: "Clear the album filter" }));
     expect(where()).toBe("/review?check=track-gaps");
-    expect(rowKeys()).toHaveLength(3);
+    expect(rowKeys()).toHaveLength(2);
   });
 
   it("a check with nothing open, opened by link, says so", () => {
     renderAt("/review?check=track-gaps", client([], []));
-    expect(screen.getByText(/Nothing open for this check/)).toBeTruthy();
-    expect(current()).toEqual(["Track gaps0"]);
+    expect(screen.getByRole("heading", { name: "No album matches this filter." })).toBeTruthy();
+    expect(current()).toEqual(["Track gaps0 findings"]);
   });
 
   it("has no Check now and no run controls", () => {
@@ -429,6 +427,7 @@ describe("filters", () => {
 
   it("disables the fix on a Missing album's finding and says why", () => {
     renderAt("/review?check=track-gaps");
+    expand("gone");
     const fixes = screen.getAllByRole("button", { name: /Renumber tracks|Fix track numbers/ }) as HTMLButtonElement[];
     const gone = fixes.find((b) => b.disabled)!;
     expect(gone.title).toMatch(/folder is missing/);
@@ -460,10 +459,11 @@ describe("a check-wide bulk command", () => {
   // with a note that it reached past the rows shown.
   it("offers no bulk action under an album filter", () => {
     renderAt("/review?check=no-cover-art&album=gone", client(covers, [], coverChecks));
-    expect(rowKeys()).toEqual(["finding:12"]);
+    expect(rowKeys()).toEqual(["gone"]);
     expect(screen.queryByRole("button", { name: /Find covers/ })).toBeNull();
     expect(document.querySelector("[data-bulk-scope]")).toBeNull();
     // The finding's own action is still there (disabled here: Missing album).
+    expand("gone");
     expect(within(rows()[0]!).getByRole("button", { name: /Fix|cover/ })).toBeTruthy();
   });
 
@@ -476,13 +476,13 @@ describe("a check-wide bulk command", () => {
 describe("jobs in progress and job history are in the Activity panel", () => {
   it("the rail opens Activity over Review; the jobs stay uncounted", async () => {
     renderAt("/review");
-    expect(badge()).toBe("6");
+    expect(badge()).toBe("2");
     pick("Research requests and history");
     const panel = await screen.findByRole("dialog", { name: "Activity" });
     expect(where()).toBe("/review");
     expect(within(panel).getByText("Album running")).toBeTruthy();
     expect(within(panel).getByText("Album done")).toBeTruthy();
-    expect(summary()).toBe("6 items · 2 albums");
+    expect(summary()).toBe("2 albums need you");
   });
 });
 
@@ -525,7 +525,7 @@ describe("old links", () => {
       await waitFor(() => expect(where()).toBe("/review"));
       // Over All open (the page behind the modal panel is hidden from roles).
       const behind = document.querySelector('nav[aria-label="Filters"] [aria-current="true"]');
-      expect(behind?.textContent).toBe("All open6");
+      expect(behind?.textContent).toBe("All open2 albums");
       await waitFor(() =>
         expect(document.activeElement).toBe(panel.querySelector(`[data-activity-section="${section}"]`)),
       );
@@ -546,14 +546,17 @@ describe("old links", () => {
   it("?view=suggestions shows informational findings at once", async () => {
     renderAt("/attention?view=suggestions");
     await waitFor(() => expect(where()).toBe("/review"));
+    expand("present");
     expect(screen.getByText("just so you know")).toBeTruthy();
   });
 
   it("a linked failed job is highlighted in All open", async () => {
     renderAt("/jobs/failed");
     await waitFor(() => expect(where()).toBe("/review?job=failed"));
-    expect(current()).toEqual(["All open6"]);
-    expect(document.querySelector('[data-job-id="failed"]')!.className).toContain("bg-accent-soft");
+    expect(current()).toEqual(["All open2 albums"]);
+    await waitFor(() =>
+      expect(document.querySelector('[data-job-id="failed"]')!.className).toContain("bg-accent-soft"),
+    );
   });
 
 });
@@ -565,20 +568,20 @@ describe("Back from an album", () => {
     fireEvent.scroll(scrollerEl());
     expect(sessionStorage.getItem("mm.review.scroll.check.track-gaps")).toBe("120");
     // Open the second row's album.
-    fireEvent.click(within(rows()[1]).getByRole("link", { name: "Here — Artist" }));
+    fireEvent.click(within(rows()[0]!).getByRole("link", { name: "Here — Artist present" }));
     expect(where()).toMatch(/^\/library\/present/);
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     await waitFor(() => expect(where()).toBe("/review?check=track-gaps"));
     expect(screen.getByRole("heading", { name: "Track gaps" })).toBeTruthy();
     expect(scrollerEl().scrollTop).toBe(120);
-    expect(rows().filter((r) => r.dataset.current === "true").map((r) => r.dataset.reviewItem)).toEqual([
-      "finding:1",
+    expect(rows().filter((r) => r.dataset.current === "true").map((r) => r.dataset.reviewRow)).toEqual([
+      "present",
     ]);
   });
 
   it("a fresh visit starts at the top with nothing marked", () => {
     sessionStorage.setItem("mm.review.scroll.all", "300");
-    sessionStorage.setItem("mm.review.item.all", "finding:1");
+    sessionStorage.setItem("mm.review.item.all", "present");
     renderAt("/start");
     fireEvent.click(screen.getByRole("link", { name: "go" }));
     expect(scrollerEl().scrollTop).toBe(0);
@@ -614,8 +617,8 @@ describe("ignored findings", () => {
     fireEvent.click(screen.getByRole("button", { name: "Show ignored" }));
     expect(where()).toBe("/review?check=track-gaps&ignored=1");
     expect(await screen.findByText("ignored gap")).toBeTruthy();
-    expect(badge()).toBe("6");
-    expect(summary()).toBe("3 of 6 items · 2 albums");
+    expect(badge()).toBe("2");
+    expect(summary()).toBe("2 of 2 albums · Track gaps");
 
     const row = screen.getByText("ignored gap").closest("div.px-3")!;
     fireEvent.click(within(row as HTMLElement).getByRole("button", { name: "Restore" }));
@@ -641,16 +644,18 @@ describe("ignored findings", () => {
 });
 
 describe("long lists", () => {
-  const many = Array.from({ length: 60 }, (_, i) => finding(100 + i, { summary: `many ${i}` }));
+  const many = Array.from({ length: 60 }, (_, i) =>
+    finding(100 + i, { summary: `many ${i}`, album_id: `m${String(i).padStart(2, "0")}` }),
+  );
 
-  it("caps the list at 50 rows with a Show all N button kept in the URL; counts stay true", () => {
-    renderAt("/review", client(many, []));
-    expect(screen.getAllByText(/^many \d+$/)).toHaveLength(50);
-    expect(summary()).toBe("60 items · 1 album");
+  it("draws only a window of rows, whose place and number are announced; counts stay true", () => {
+    renderAt("/review?all=1", client(many, []));
+    // Without a measured layout the first batch is drawn (reviewLarge.test.tsx has the layout).
+    expect(rows().length).toBeLessThan(60);
+    expect(rows()[0]!.getAttribute("aria-posinset")).toBe("1");
+    expect(rows()[0]!.getAttribute("aria-setsize")).toBe("60");
+    expect(summary()).toBe("60 albums need you");
     expect(badge()).toBe("60");
-    fireEvent.click(screen.getByRole("button", { name: "Show all 60" }));
-    expect(where()).toBe("/review?all=1");
-    expect(screen.getAllByText(/^many \d+$/)).toHaveLength(60);
     expect(screen.queryByRole("button", { name: /Show all/ })).toBeNull();
   });
 });
@@ -762,24 +767,20 @@ describe("a narrowed view never acts on the whole check", () => {
 
   it("keeps each finding's own action, disabled with its reason on a Missing album", () => {
     renderAt("/review?check=no-cover-art&album=present", make()());
+    expand("present");
     const own = within(rows()[0]!).getByRole("button", { name: /Find cover art/ }) as HTMLButtonElement;
     expect(own.disabled).toBe(false);
     cleanup();
     renderAt("/review?check=no-cover-art&album=gone", make()());
+    expand("gone");
     const gone = within(rows()[0]!).getByRole("button", { name: /Find cover art/ }) as HTMLButtonElement;
     expect(gone.disabled).toBe(true);
     expect(gone.title).toMatch(/folder is missing/);
   });
 
-  it("'Show all' under an album filter lists only that album, and clearing it brings the bulk action back", () => {
-    const many = [
-      ...Array.from({ length: 55 }, (_, i) => finding(100 + i, { check_id: "no-cover-art" })),
-      finding(200, { check_id: "no-cover-art", album_id: "other" }),
-    ];
-    renderAt("/review?check=no-cover-art&album=present", make(many)());
-    fireEvent.click(screen.getByRole("button", { name: "Show all 55" }));
-    expect(rowKeys()).toHaveLength(55);
-    expect(rowKeys()).not.toContain("finding:200");
+  it("an album filter lists only that album, and clearing it brings the bulk action back", () => {
+    renderAt("/review?check=no-cover-art&album=present", make()());
+    expect(rowKeys()).toEqual(["present"]);
     expect(screen.queryByRole("button", { name: /Find covers/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Clear the album filter" }));
     expect(screen.getByRole("button", { name: /Find covers \(3\)/ })).toBeTruthy();
@@ -794,21 +795,23 @@ describe("what a whole check's action covers", () => {
       last_run: null,
     },
   ];
-  const sixty = Array.from({ length: 60 }, (_, i) => finding(i + 1, { check_id: "no-cover-art" }));
+  const sixty = Array.from({ length: 60 }, (_, i) =>
+    finding(i + 1, { check_id: "no-cover-art", album_id: `c${String(i).padStart(2, "0")}` }),
+  );
 
   it("says how many are not shown, on the button and in the confirmation", () => {
     recordRequests();
     renderAt("/review?check=no-cover-art", client(sixty, [], checks(60)));
-    expect(rowKeys()).toHaveLength(50);
+    fireEvent.click(within(rows()[0]!).getByRole("button", { name: /^Skip for now/ }));
     const button = screen.getByRole("button", { name: /Find covers \(60\)/ });
-    expect(button.textContent).toContain("includes 10 not shown here");
+    expect(button.textContent).toContain("includes 1 not shown here");
     fireEvent.click(button);
     const dialog = screen.getByRole("dialog");
     expect(dialog.textContent).toMatch(/60/);
-    expect(dialog.textContent).toMatch(/10 (of them )?(are )?not shown/);
+    expect(dialog.textContent).toMatch(/1 (of them )?(is |are )?not shown/);
   });
 
-  it("says nothing about rows once they are all shown", () => {
+  it("says nothing about rows that are merely outside the drawn window", () => {
     renderAt("/review?check=no-cover-art&all=1", client(sixty, [], checks(60)));
     expect(screen.getByRole("button", { name: "Find covers (60)" })).toBeTruthy();
   });
@@ -850,7 +853,7 @@ describe("what a whole check's action covers", () => {
       `/review?check=${checkId}&album=present`,
       client(list, [], [{ meta: meta(checkId, "Cluster"), open_count: 3, last_run: null }]),
     );
-    fireEvent.click(within(rows()[0]!).getByRole("button", { name: label }));
+    fireEvent.click(within(rows()[0]!).getAllByRole("button", { name: label })[0]!);
     const dialog = screen.getByRole("dialog");
     expect(dialog.textContent).toContain("1 of 2");
     fireEvent.click(within(dialog).getByRole("button", { name: /Skip/ }));
@@ -875,7 +878,7 @@ describe("a link to something that no longer exists", () => {
     expect(message.textContent).toMatch(what);
     expect(rowKeys()).toEqual([]);
     expect(screen.queryByRole("button", { name: /Clear \d+ failed|Show ignored/ })).toBeNull();
-    expect(screen.queryByText(/Nothing open|Nothing here|Nothing to review/)).toBeNull();
+    expect(screen.queryByText(/All clear|No album matches|may be incomplete/)).toBeNull();
     const reset = screen.getAllByRole("button", { name: "Reset filters" });
     expect(reset).toHaveLength(1);
     fireEvent.click(reset[0]!);
@@ -887,13 +890,13 @@ describe("a link to something that no longer exists", () => {
   it("is not claimed while the lists load", () => {
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
     const qc = client();
-    qc.removeQueries({ queryKey: ["findings"] });
+    qc.removeQueries({ queryKey: ["review"] });
     qc.removeQueries({ queryKey: ["albums-snapshot"] });
     renderAt("/review?check=track-gaps&album=removed", qc);
     expect(notice()).toBeNull();
     expect(screen.queryByRole("button", { name: "Reset filters" })).toBeNull();
     expect(screen.getAllByText("Loading…").length).toBeGreaterThan(0);
-    expect(screen.queryByText(/Nothing open/)).toBeNull();
+    expect(screen.queryByText(/No album matches|All clear/)).toBeNull();
   });
 
   it("a link to a request in progress is not stale: it opens Activity", async () => {
@@ -904,50 +907,54 @@ describe("a link to something that no longer exists", () => {
 });
 
 describe("links to a finding", () => {
-  const title = (row: HTMLElement) => within(row).getByRole("link", { name: "Here — Artist" }) as HTMLAnchorElement;
+  const title = (row: HTMLElement) =>
+    within(row).getByRole("link", { name: "Here — Artist present" }) as HTMLAnchorElement;
+  const findingTitle = (key: string) =>
+    document.querySelector<HTMLAnchorElement>(`[data-review-item="${key}"] [data-finding-title]`)!;
 
   it("a row's title leads to its album with the finding named, in the tab order", () => {
-    renderAt("/review?check=track-gaps");
-    const link = title(rows()[1]!);
-    expect(link.getAttribute("href")).toBe("/library/present?finding=1");
+    renderAt("/review?check=track-gaps&album=present", client([finding(1)], []));
+    const link = title(rows()[0]!);
+    expect(link.getAttribute("href")).toBe("/library/present?from=review&finding=1");
     expect(link.tabIndex).toBe(0);
-    expect(screen.queryByRole("link", { name: "View album detail" })).toBeNull();
   });
 
-  it("a finding with no album has a plain title", () => {
+  it("a finding with no album is a row of its own with a plain title", () => {
     renderAt("/review?check=track-gaps", client([finding(9, { album_id: null })], []));
+    expect(rowKeys()).toEqual(["group:9"]);
     expect(within(rows()[0]!).queryByRole("link")).toBeNull();
   });
 
-  it("finding= highlights, focuses and announces its row, also past row 50, and writes nothing", async () => {
+  it("finding= opens its row, focuses and announces it, also past row 50, and writes nothing", async () => {
     const sent = recordRequests();
-    const many = Array.from({ length: 60 }, (_, i) => finding(i + 1));
-    renderAt("/review?check=track-gaps&album=present&finding=55", client(many, []));
-    const row = rows().find((r) => r.dataset.reviewItem === "finding:55")!;
-    expect(row.dataset.current).toBe("true");
-    await waitFor(() => expect(document.activeElement).toBe(title(row)));
+    const many = Array.from({ length: 60 }, (_, i) =>
+      finding(i + 1, { album_id: `x${String(i).padStart(2, "0")}` }),
+    );
+    renderAt("/review?check=track-gaps&finding=55", client(many, []));
+    await waitFor(() => expect(document.activeElement).toBe(findingTitle("finding:55")));
     const announced = document.querySelector('[data-announcement][aria-live="polite"]')!.textContent;
     expect(announced).toContain("gap 55");
-    fireEvent.click(title(row));
-    expect(where()).toBe("/library/present?finding=55");
+    fireEvent.click(findingTitle("finding:55"));
+    expect(where()).toBe("/library/x54?finding=55");
     expect(sent.filter((s) => !s.startsWith("GET"))).toEqual([]);
   });
 
-  it("Back returns focus to the same title", async () => {
+  it("Back returns focus to the row's title", async () => {
     renderAt("/review?check=track-gaps");
-    fireEvent.click(title(rows()[1]!));
+    fireEvent.click(title(rowOf("present")));
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
-    await waitFor(() => expect(document.activeElement).toBe(title(rows()[1]!)));
+    await waitFor(() => expect(document.activeElement).toBe(title(rowOf("present"))));
   });
 
   it("does not take focus again when the lists refresh", async () => {
     const qc = renderAt("/review?check=track-gaps&album=present&finding=1");
-    const row = () => rows().find((r) => r.dataset.reviewItem === "finding:1")!;
+    const row = () => rowOf("present");
     await waitFor(() => expect(row().contains(document.activeElement)).toBe(true));
     const other = within(rail()).getByText("All open").closest("button")!;
     other.focus();
     act(() => {
       qc.setQueryData(["findings"], [...findings, finding(6)]);
+      seedSnapshot(qc);
     });
     await act(async () => {});
     expect(document.activeElement).toBe(other);
@@ -972,11 +979,12 @@ describe("a link to one request", () => {
         await waitFor(() => expect(document.activeElement).toBe(row));
         expect(scrolled.mock.contexts).toContain(row);
         expect(row.className).toContain("bg-accent-soft");
-        expect(announced()).toContain("Album failed");
+        expect(announced()).toContain("Showing the request for Here");
         const other = within(rail()).getByText("All open").closest("button")!;
         other.focus();
         act(() => {
           qc.setQueryData(["jobs"], [job("failed", "failed", over), job("more", "failed")]);
+          seedSnapshot(qc);
         });
         await act(async () => {});
         expect(document.activeElement).toBe(other);
@@ -988,28 +996,30 @@ describe("a link to one request", () => {
 });
 
 describe("closing what a link named", () => {
-  it("a finding fixed or ignored on the page leaves the rest of its album's list", async () => {
+  it("a finding fixed or ignored on the page leaves the rest of its album's row", async () => {
     const list = [finding(1), finding(3), finding(6)];
     const qc = renderAt("/review?check=track-gaps&album=present&finding=1", client(list, []));
-    expect(rowKeys()).toHaveLength(3);
+    await waitFor(() => expect(itemKeys()).toHaveLength(3));
     act(() => {
       qc.setQueryData(["findings"], list.slice(1));
+      seedSnapshot(qc);
     });
     await waitFor(() => expect(where()).toBe("/review?check=track-gaps&album=present"));
     expect(screen.queryByText(/This link points to/)).toBeNull();
-    expect(rowKeys()).toHaveLength(2);
+    expect(itemKeys()).toEqual(["finding:3", "finding:6"]);
   });
 
   it("a request removed on the page leaves the failed list", async () => {
-    const list = [job("failed", "failed", { error: "boom" }), job("other", "failed", { error: "boom" })];
+    const list = [job("failed", "failed", { error: "boom" }), job("other", "failed", { error: "boom", album_id: "gone" })];
     const qc = renderAt("/review?kind=failed&job=failed", client([], list));
     expect(rowKeys()).toHaveLength(2);
     act(() => {
       qc.setQueryData(["jobs"], list.slice(1));
+      seedSnapshot(qc);
     });
     await waitFor(() => expect(where()).toBe("/review?kind=failed"));
     expect(screen.queryByText(/This link points to/)).toBeNull();
-    expect(rowKeys()).toEqual(["job:other"]);
+    expect(rowKeys()).toEqual(["gone"]);
   });
 });
 
@@ -1021,7 +1031,7 @@ describe("a link followed after coming Back", () => {
   }
 
   it("takes focus to the row it names, not to the row left earlier", async () => {
-    sessionStorage.setItem("mm.review.item.all", "finding:1");
+    sessionStorage.setItem("mm.review.item.all", "present");
     render(
       <QueryClientProvider client={client()}>
         <MemoryRouter initialEntries={["/review"]}>
@@ -1030,13 +1040,13 @@ describe("a link followed after coming Back", () => {
         </MemoryRouter>
       </QueryClientProvider>,
     );
-    const left = rows().find((r) => r.dataset.reviewItem === "finding:1")!;
+    const left = rowOf("present");
     await waitFor(() => expect(left.contains(document.activeElement)).toBe(true));
     fireEvent.click(screen.getByRole("button", { name: "View" }));
     await waitFor(() =>
       expect(document.activeElement).toBe(document.querySelector('[data-job-id="failed"]')),
     );
-    expect(document.querySelector("[data-announcement]")!.textContent).toContain("Album failed");
+    expect(document.querySelector("[data-announcement]")!.textContent).toContain("Showing the request for Here");
   });
 });
 

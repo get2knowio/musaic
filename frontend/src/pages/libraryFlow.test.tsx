@@ -20,6 +20,7 @@ vi.mock("sonner", () => ({
 import LibraryPage from "@/pages/Library";
 import ReviewPage from "@/pages/Review";
 import Sidebar from "@/components/Sidebar";
+import { snapshotOf } from "@/test/reviewSnapshot";
 import { useTrackLibraryUrl } from "@/hooks/useRememberedLibraryUrl";
 import {
   allAlbumsUrl,
@@ -97,6 +98,7 @@ function client(): QueryClient {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   qc.setQueryData(["config"], { library_dir: "/music", exists: true } as AppConfig);
   qc.setQueryData(["jobs"], []);
+  qc.setQueryData(["review"], snapshotOf({ findings: [finding(1, "a1"), finding(2, "a2")], albums: ALBUMS }));
   qc.setQueryData(["checks"], CHECKS);
   qc.setQueryData(["findings"], [finding(1, "a1"), finding(2, "a2")]);
   qc.setQueryData(["albums-snapshot"], ALBUMS);
@@ -283,7 +285,7 @@ describe("no results", () => {
 
 describe("returning from an album", () => {
   const scroller = () => document.querySelector('main div[tabindex="-1"]') as HTMLElement;
-  const reviewRows = () => [...document.querySelectorAll<HTMLElement>("[data-review-item]")];
+  const reviewRows = () => [...document.querySelectorAll<HTMLElement>("[data-review-row]")];
 
   it("opened from a filtered Review list: Back to Track gaps restores the filter, row, focus and scroll", async () => {
     renderAt("/review?check=track-gaps");
@@ -291,7 +293,7 @@ describe("returning from an album", () => {
     fireEvent.scroll(scroller());
     const second = reviewRows()[1];
     fireEvent.click(within(second).getByRole("link", { name: /Second Album/ }));
-    expect(where()).toBe("/library/a2?finding=2");
+    expect(where()).toBe("/library/a2?from=review&finding=2");
     await loaded();
     expect(panel()).not.toBeNull();
 
@@ -301,7 +303,7 @@ describe("returning from an album", () => {
     expect(screen.getByRole("heading", { name: "Track gaps" })).toBeTruthy();
     expect(scroller().scrollTop).toBe(80);
     const marked = reviewRows().filter((r) => r.dataset.current === "true");
-    expect(marked.map((r) => r.dataset.reviewItem)).toEqual(["finding:2"]);
+    expect(marked.map((r) => r.dataset.reviewRow)).toEqual(["a2"]);
     await waitFor(() => expect(marked[0].contains(document.activeElement)).toBe(true));
   });
 
@@ -310,7 +312,7 @@ describe("returning from an album", () => {
     await loaded();
     fireEvent.click(screen.getByRole("link", { name: /^Review/ }));
     fireEvent.click(within(reviewRows()[1]).getByRole("link", { name: /Second Album/ }));
-    expect(where()).toBe("/library/a2?finding=2");
+    expect(where()).toBe("/library/a2?from=review&finding=2");
     fireEvent.click(await screen.findByRole("button", { name: "Back to Review" }));
     await waitFor(() => expect(where()).toBe("/review"));
   });
@@ -377,18 +379,16 @@ describe("an album opened at a finding", () => {
 
   it("shows an ignored finding in its own list, opened and focused", async () => {
     const ignored = { ...finding(7, "a2"), ignored_at: "2026-01-02T00:00:00Z" };
-    const other = { ...finding(8, "a1"), ignored_at: "2026-01-02T00:00:00Z" };
     const answer = vi.mocked(fetch).getMockImplementation()!;
     vi.mocked(fetch).mockImplementation(async (url, init) =>
-      String(url).startsWith("/api/checks/findings?include_ignored=true")
-        ? json({ findings: [finding(2, "a2"), ignored, other] })
+      String(url) === "/api/checks/findings?album_id=a2&include_ignored=true"
+        ? json({ findings: [finding(2, "a2"), ignored] })
         : answer(url, init),
     );
     renderAt("/library/a2?finding=7");
     await loaded();
     await waitFor(() => expect(document.activeElement).toBe(document.querySelector('[data-finding-id="7"]')));
     expect(document.querySelectorAll('[data-finding-id="2"]')).toHaveLength(1);
-    expect(document.querySelector('[data-finding-id="8"]')).toBeNull();
   });
 
   it("ignores a finding the album does not have, without a write", async () => {

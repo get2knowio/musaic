@@ -17,6 +17,8 @@ import { noteChecksFinished, noteScanEvent, resetScanActivity } from "@/lib/scan
 import { resetScanSession } from "@/lib/scanSession";
 import { installScanServer, scanPosts, starts, type ScanServer } from "@/test/scanServer";
 import type { ScanEvent } from "@/lib/types";
+import type { ReviewSnapshot } from "@/lib/reviewSnapshot";
+import { albumRow, findingItem, snapshot } from "@/test/reviewSnapshot";
 
 let server: ScanServer;
 const onRefused = vi.fn();
@@ -39,10 +41,8 @@ function Region() {
 function mount() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   qc.setQueryData(["check-sweep-status"], { status: "idle" });
-  qc.setQueryData(["findings"], []);
   qc.setQueryData(["checks"], []);
-  qc.setQueryData(["jobs"], []);
-  qc.setQueryData(["agent", "approvals", "pending"], []);
+  qc.setQueryData(["review"], snapshot());
   const view = render(
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={["/library"]}>
@@ -184,7 +184,7 @@ describe("ScanStatus", () => {
     expect(region()).not.toHaveTextContent("nothing to review");
     act(() => {
       noteChecksFinished();
-      view.client.setQueryData(["findings"], []);
+      view.client.setQueryData(["review"], snapshot());
     });
     await waitFor(() => expect(region()).toHaveTextContent("Checks found nothing to review."));
   });
@@ -198,7 +198,7 @@ describe("ScanStatus", () => {
     note(done());
     act(() => {
       noteChecksFinished();
-      view.client.setQueryData(["findings"], []);
+      view.client.setQueryData(["review"], snapshot());
     });
     await act(() => new Promise<void>((r) => setTimeout(r, 10)));
     expect(region()).toHaveTextContent("Scan complete");
@@ -221,16 +221,15 @@ describe("ScanStatus", () => {
     await sweep("running");
     note(done());
     await sweep("idle");
-    expect(announcer()).toHaveTextContent("Checks found 1 item to review.");
+    expect(announcer()).toHaveTextContent("1 album needs a look.");
     await sweep("idle");
     heard.length = 0;
 
-    const finding = view.client.getQueryData<object[]>(["findings"])![0];
     await act(async () => {
-      view.client.setQueryData(["findings"], [finding, { ...finding, id: 2 }]);
+      view.client.setQueryData(["review"], withAlbums(2));
       await new Promise((r) => setTimeout(r, 5));
     });
-    expect(region()).toHaveTextContent("Checks found 2 items to review.");
+    expect(region()).toHaveTextContent("2 albums need a look.");
     await sweep("running");
     expect(region()).toHaveTextContent("Checks are running");
     await sweep("idle");
@@ -272,30 +271,14 @@ describe("ScanStatus", () => {
   });
 });
 
+const withAlbums = (n: number): ReviewSnapshot =>
+  snapshot({ albums: Array.from({ length: n }, (_, i) => albumRow(`a${i}`, [findingItem(i + 1, "track-gaps")])) });
+
 function mountWithFinding() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   qc.setQueryData(["check-sweep-status"], { status: "idle" });
-  qc.setQueryData(
-    ["findings"],
-    [
-      {
-        id: 1,
-        check_id: "track-gaps",
-        album_id: "a1",
-        severity: "warn",
-        summary: "gap",
-        detail: null,
-        first_seen_at: "2026-01-01T00:00:00Z",
-        last_seen_at: "2026-01-01T00:00:00Z",
-        resolved_at: null,
-        ignored_at: null,
-        ignored_reason: null,
-      },
-    ],
-  );
+  qc.setQueryData(["review"], withAlbums(1));
   qc.setQueryData(["checks"], []);
-  qc.setQueryData(["jobs"], []);
-  qc.setQueryData(["agent", "approvals", "pending"], []);
   const view = render(
     <QueryClientProvider client={qc}>
       <MemoryRouter>

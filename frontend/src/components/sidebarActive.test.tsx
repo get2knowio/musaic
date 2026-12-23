@@ -8,12 +8,14 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 
 import Sidebar from "@/components/Sidebar";
+import { snapshot } from "@/test/reviewSnapshot";
 
 function renderAt(url: string) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   qc.setQueryData(["checks"], []);
   qc.setQueryData(["findings"], []);
   qc.setQueryData(["jobs"], []);
+  qc.setQueryData(["review"], snapshot());
   qc.setQueryData(["albums-snapshot"], []);
   render(
     <QueryClientProvider client={qc}>

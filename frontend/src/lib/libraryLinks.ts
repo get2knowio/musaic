@@ -3,8 +3,9 @@
  * browsing state:
  *
  *  - `/library/<id>`: an album open in the inspector;
- *  - `finding=<id>`: with an album, the finding its panel opens at; it goes
- *    when the panel closes and is not remembered;
+ *  - `finding=<id>`, `job=<id>`: with an album, the finding or research
+ *    request its panel opens at; `from=review`: opened to decide. They go when
+ *    the panel closes and are not remembered;
  *  - `filter=missing-art|missing|compilations|needs-review`: the collection
  *    (none is All albums);
  *  - `q=<text>`: the search;
@@ -29,8 +30,11 @@ function paramsOf(from: string): URLSearchParams {
   return new URLSearchParams(i >= 0 ? from.slice(i + 1) : "");
 }
 
+/** What belongs to the open panel. */
+const PANEL_PARAMS = ["finding", "job", "from"] as const;
+
 function build(p: URLSearchParams): string {
-  p.delete("finding");
+  for (const name of PANEL_PARAMS) p.delete(name);
   const qs = p.toString();
   return `${LIBRARY_PATH}${qs ? `?${qs}` : ""}`;
 }
@@ -38,7 +42,7 @@ function build(p: URLSearchParams): string {
 /** A Library URL's query string without what belongs to the open panel. */
 export function withoutFinding(search: string): string {
   const p = new URLSearchParams(search);
-  p.delete("finding");
+  for (const name of PANEL_PARAMS) p.delete(name);
   const qs = p.toString();
   return qs ? `?${qs}` : "";
 }

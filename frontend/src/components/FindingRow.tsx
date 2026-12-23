@@ -1,12 +1,11 @@
 import { Link } from "react-router-dom";
-import { AlertCircle, Info, XCircle, Zap } from "lucide-react";
+import { AlertCircle, Info, XCircle } from "lucide-react";
 import { toast } from "sonner";
 
 import { useUnignoreFinding } from "@/hooks/useChecks";
-import FindingFixButton from "@/components/FindingFixButton";
+import FindingFixButton, { UnavailableFix } from "@/components/FindingFixButton";
 import IgnoreFindingControl from "@/components/IgnoreFindingControl";
 import { displayArtist } from "@/lib/albumFields";
-import { fixActionCopy } from "@/lib/findingActions";
 import { GENRE_HINT_POINTER, genreHintLead, suggestedGenre } from "@/lib/genreHint";
 import type { Album, Finding } from "@/lib/types";
 
@@ -39,7 +38,6 @@ export function FindingRow({
   checkLabel?: string;
 }) {
   const unignoreMutation = useUnignoreFinding();
-  const fixCopy = fixActionCopy(finding.check_id);
 
   const onUnignore = () => {
     unignoreMutation.mutate(
@@ -138,17 +136,8 @@ export function FindingRow({
       </div>
       <div className="flex items-center gap-1 shrink-0 ml-auto">
         {album?.missing_since && fixKind !== "none" && !finding.ignored_at ? (
-          // A Missing album's folder is not on disk, so no fix can touch
-          // its files; the album sheet hides findings for the same reason.
-          <button
-            type="button"
-            disabled
-            className="h-7 px-2 rounded border border-line text-xs text-fg-3 inline-flex items-center gap-1 cursor-not-allowed"
-            title={`This album's folder is missing. "${fixCopy.label}" is available again once the album is back in the library.`}
-          >
-            <Zap className="w-3 h-3" />
-            {fixCopy.label}
-          </button>
+          // The album sheet hides findings for the same reason.
+          <UnavailableFix checkId={finding.check_id} />
         ) : (
           <FindingFixButton
             finding={finding}

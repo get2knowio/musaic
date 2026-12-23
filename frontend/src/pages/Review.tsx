@@ -1,81 +1,79 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigationType, useSearchParams } from "react-router-dom";
 import { Activity as ActivityIcon, CheckCircle2, Eye, EyeOff, Inbox, Trash2, X, Zap } from "lucide-react";
-import { toast } from "sonner";
 
 import { BulkQuickFixDialog } from "@/components/BulkQuickFixDialog";
 import { ApprovalRow } from "@/components/ApprovalRow";
-import { DelegatedWork } from "@/components/DelegatedWork";
 import { FindingRow } from "@/components/FindingRow";
 import { SourceNotice } from "@/components/SourceNotice";
-import {
-  DeleteConfirmDialog,
-  JobRow,
-  type PendingDelete,
-} from "@/components/JobRow";
+import { DeleteConfirmDialog, type PendingDelete } from "@/components/JobRow";
+import { ReviewAlbumRow } from "@/components/ReviewAlbumRow";
+import { ReviewGroupRow } from "@/components/ReviewGroupRow";
+import { useAgentApprovals } from "@/hooks/useAgents";
 import { useAlbumsSnapshot } from "@/hooks/useAlbumsSnapshot";
-import {
-  albumCount,
-  countText,
-  filterReviewItems,
-  isOpenFinding,
-  itemsText,
-  jobKey,
-  sourceStateOf,
-  URGENCY_LABEL,
-  useReview,
-  type ReviewFilter,
-  type ReviewItem,
-  type SourceStatus,
-} from "@/hooks/useReview";
 import { useChecks, useFindings, useIgnoredFindings } from "@/hooks/useChecks";
-import { useBulkDeleteJobs, useDeleteJob, useJobs, useQueueState } from "@/hooks/useJobs";
+import { useCheckSweepStatus } from "@/hooks/useCheckSweepStatus";
 import { useDelegatedWork } from "@/hooks/useDelegatedWork";
+import { useJobs, useQueueState } from "@/hooks/useJobs";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import { useReviewSnapshot } from "@/hooks/useReviewSnapshot";
+import { useRowWindow } from "@/hooks/useRowWindow";
 import { openActivityPanel, type ActivitySection } from "@/lib/activityPanel";
 import { displayArtist } from "@/lib/albumFields";
 import { consequenceFor } from "@/lib/fixConsequences";
-import { bulkOffer, reviewScope, type ReviewAddress, type ReviewLists, type StaleName } from "@/lib/reviewScope";
+import { reviewState } from "@/lib/reviewEmpty";
+import { clearPass, renamedTo, skipRow, unskipRows, useSkippedRows } from "@/lib/reviewPass";
+import { groupRowId, itemKey, type RowContext } from "@/lib/reviewRows";
+import { bulkOffer, JOBS_LIST_LIMIT, reviewScope, type ReviewAddress, type ReviewLists, type StaleName } from "@/lib/reviewScope";
+import type { AlbumDecision, GroupDecision, RequestItem, RowItem } from "@/lib/reviewSnapshot";
+import { isScanActive, useScanActivity } from "@/lib/scanActivity";
+import { sourceStateOf, type SourceState, type SourceStatus } from "@/lib/sourceState";
 import type { Album, CheckSummary, Finding, Job } from "@/lib/types";
 
 /**
- * Review: one inbox of everything that asks something of the user.
+ * Review: what needs the collector, one row per album, read from one
+ * snapshot (hooks/useReviewSnapshot).
  *
- * It opens to All open: every open finding whatever its severity
- * (informational ones included, nothing behind a tab or disclosure),
- * every proposed change and every failed research request, most pressing first
- * (`sortReviewItems`), each row with a short urgency label. The header
- * counts the items shown and the albums they are about; the Sidebar badge
- * is the same count of All open, so a filter ("2 of 3 items") never
- * changes it.
+ * Permission requests come first, then album rows and rows for findings
+ * about several albums, most pressing first as the snapshot orders them. The
+ * heading counts albums (the navigation shows the same number) and the
+ * requests beside them; a filter says "M of N albums". An album row has one
+ * next action and opens to every finding and request on it; a request's
+ * details are read only then. The findings list is read once, for the
+ * controls only, never for rows or counts.
  *
- * Left, the filters: All open, then each type (proposed changes, failed
- * research, assistant requests, and each check once) with its count; exactly one is current. An
- * album filter (`?album=<id>`, set from an album's panel) narrows any of
- * them and is shown as a chip in the header.
+ * Left, the filters: All open, assistant requests, suggestions, failed
+ * research and each check, each number labelled with its unit (a check's is
+ * findings). An album filter (`?album=<id>`) narrows any of them. Ignored
+ * findings have a view of their own, and research in progress or cancelled
+ * is in the Activity panel.
  *
- * Below them, not counted: ignored findings, and a way to the Activity
- * panel, which holds research requests in progress and their history (they are not review
- * items).
+ * The URL holds the state, so Back from an album returns to it:
+ * `?check=<id>`, `?kind=proposed|failed|approvals`, `?album=<id>`,
+ * `?show=ignored`, `?ignored=1` (a check's ignored findings listed with it),
+ * `?finding=<id>` and
+ * `?job=<id>` (a deep link: the row opens at the item; a request that waits,
+ * was cancelled or is finished opens the Activity panel instead). `?all=1`
+ * from older builds is accepted and means nothing now.
+ * `?show=running|history` from older builds opens the Activity panel too.
+ * The scroll position and the row last opened are restored on Back. Old
+ * Needs attention, Health and Jobs links are translated by
+ * `reviewRedirects.tsx`.
  *
- * The URL holds the state, so Back from an album's panel returns to it:
- * `?check=<id>`, `?kind=proposed|failed`, `?album=<id>`, `?show=ignored`,
- * `?ignored=1` (a check's ignored findings listed with it), `?all=1` (past
- * the first SECTION_ROW_LIMIT rows), and `?job=<id>` (a deep link: the job
- * highlighted where it lives; a job in progress or finished opens the
- * Activity panel at it). `?show=running|history` from older builds opens
- * the Activity panel too. The scroll position and the row last opened are
- * restored on Back. Old Needs attention, Health and Jobs links are
- * translated by `reviewRedirects.tsx`.
+ * Rows have one closed height and are drawn a window at a time
+ * (hooks/useRowWindow). "Skip for now" hides a row until the collector
+ * leaves Review (lib/reviewPass). A focused row that leaves hands focus to
+ * the next row, else the heading, and a status says why.
  *
- * Checks run on their own (the Activity control shows progress), so there
- * is nothing to run from here.
+ * Checks run on their own, so there is nothing to run from here.
  */
 
-/** Rows listed before "Show all N". */
-export const SECTION_ROW_LIMIT = 50;
+type Filter = { kind: "all" } | { kind: "check"; id: string } | { kind: "proposed" | "failed" | "approvals" };
+type View = { kind: "inbox"; filter: Filter } | { kind: "ignored" };
 
-type View = { kind: "inbox"; filter: ReviewFilter } | { kind: "ignored" };
+type Row =
+  | { id: string; rank: number; kind: "album"; album: AlbumDecision; items: readonly RowItem[] }
+  | { id: string; rank: number; kind: "group"; group: GroupDecision };
 
 const SCROLL_KEY = "mm.review.scroll";
 const ITEM_KEY = "mm.review.item";
@@ -114,7 +112,7 @@ function sameView(a: View, b: View): boolean {
 
 const FILTER_TITLE: Record<"all" | "proposed" | "failed" | "approvals", string> = {
   all: "All open",
-  proposed: "Proposed changes",
+  proposed: "Suggestions",
   failed: "Failed research",
   approvals: "Assistant requests",
 };
@@ -126,6 +124,29 @@ const STALE_WHAT: Record<StaleName, string> = {
   request: "a request that is no longer there",
 };
 
+const PART_NAME: Record<string, string> = {
+  findings: "findings",
+  requests: "research requests",
+  approvals: "assistant requests",
+  runs: "check runs",
+};
+
+interface Wanted {
+  row: string;
+  /** The item to focus, or null for the row itself. */
+  item: string | null;
+  /** The row's last control, coming back up with Shift+Tab. */
+  end?: boolean;
+  say: string | null;
+}
+
+const FOCUSABLE = "a[href], button:not([disabled]), input:not([disabled]), summary, [tabindex]:not([tabindex='-1'])";
+
+/** A request the collector acts on; any other is in Activity. */
+const decides = (i: RequestItem) => i.state === "failed" || i.state === "awaiting_review";
+
+const count = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
+
 function albumName(a: Album | undefined, id: string): string {
   if (!a) return `album ${id.slice(0, 8)}`;
   const title = (a.title || a.dir_name || "").trim();
@@ -133,62 +154,103 @@ function albumName(a: Album | undefined, id: string): string {
   return artist && title ? `${title} — ${artist}` : title || a.id;
 }
 
+/** Whether an item is what the filter asks for. */
+function matches(i: RowItem, filter: Filter): boolean {
+  switch (filter.kind) {
+    case "all":
+      return true;
+    case "check":
+      return i.type === "finding" && i.checkId === filter.id;
+    case "proposed":
+      return i.type === "request" && i.state === "awaiting_review";
+    case "failed":
+      return i.type === "request" && i.state === "failed";
+    case "approvals":
+      return false;
+  }
+}
+
+/** Album and group rows in the order shown: by rank, albums first. */
+function listRows(
+  albums: readonly AlbumDecision[],
+  groups: readonly GroupDecision[],
+  filter: Filter,
+  albumId: string | null,
+): Row[] {
+  const rows: Row[] = [];
+  for (const a of albums) {
+    if (albumId && a.albumId !== albumId) continue;
+    const found = a.items.filter((i) => matches(i, filter));
+    if (found.length === 0) continue;
+    const items = filter.kind === "all" ? a.items : [...found, ...a.items.filter((i) => !matches(i, filter))];
+    rows.push({ id: a.albumId, rank: a.rank, kind: "album", album: a, items });
+  }
+  for (const g of groups) {
+    if (albumId && g.anchorAlbumId !== albumId && !g.members.some((m) => m.albumId === albumId)) continue;
+    if (filter.kind !== "all" && !(filter.kind === "check" && g.checkId === filter.id)) continue;
+    rows.push({ id: groupRowId(g.findingId), rank: g.rank, kind: "group", group: g });
+  }
+  return rows.sort((a, b) => a.rank - b.rank);
+}
+
+/** The row holding what a link names, and the item to focus in it. */
+function namedRow(rows: readonly Row[], finding: string | null, job: string | null) {
+  for (const r of rows) {
+    if (r.kind === "group") {
+      if (!job && finding === String(r.group.findingId)) {
+        return { row: r.id, item: `finding:${finding}`, text: `Showing the finding: ${r.group.summary}` };
+      }
+      continue;
+    }
+    for (const i of r.album.items) {
+      if (job ? i.type === "request" && decides(i) && (i.id === job || i.groupId === job) : i.type === "finding" && String(i.id) === finding) {
+        const text = i.type === "finding" ? `Showing the finding: ${i.summary}` : `Showing the request for ${r.album.title}`;
+        return { row: r.id, item: itemKey(i), text };
+      }
+    }
+  }
+  return null;
+}
+
 export default function ReviewPage() {
   usePageTitle("Review");
   const [params, setParams] = useSearchParams();
 
-  const review = useReview();
-  // Each list's own state, not only its data: what has not answered is
-  // neither empty nor gone (lib/reviewScope).
+  const review = useReviewSnapshot();
+  const snapshot = review.snapshot;
   const checksQ = useChecks();
   const findingsQ = useFindings();
   const jobsQ = useJobs();
   const albumsQ = useAlbumsSnapshot();
   const workQ = useDelegatedWork();
+  const approvalsQ = useAgentApprovals("pending");
+  const sweepQ = useCheckSweepStatus();
+  const scan = useScanActivity();
   const checks = useMemo(() => checksQ.data ?? [], [checksQ.data]);
   const allJobs = useMemo(() => jobsQ.data ?? [], [jobsQ.data]);
   const albums = useMemo(() => albumsQ.data ?? [], [albumsQ.data]);
+  const work = useMemo(() => (Array.isArray(workQ.data) ? workQ.data : []), [workQ.data]);
   const albumsById = useMemo(() => new Map<string, Album>(albums.map((a) => [a.id, a])), [albums]);
   const checksById = useMemo(() => new Map(checks.map((c) => [c.meta.id, c])), [checks]);
+  const jobsById = useMemo(() => new Map<string, Job>(allJobs.map((j) => [j.id, j])), [allJobs]);
+  const findingsById = useMemo(
+    () => new Map<number, Finding>((findingsQ.data ?? []).map((f) => [f.id, f])),
+    [findingsQ.data],
+  );
   const checkLabel = (id: string) => checksById.get(id)?.meta.label ?? id;
   // The confirmation belongs to the view it was opened from.
   const [bulk, setBulk] = useState<{ check: CheckSummary; notShown: number; view: string } | null>(null);
-
-  // ---- removing history, cancelling requests ----
-  // A waiting or running request is cancelled through the dialog (the
-  // research cancel, FR-036); only an applied or discarded record is
-  // removed at once.
   const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
-  const deleteJob = useDeleteJob();
-  const bulkDelete = useBulkDeleteJobs();
   // What "Clear failed" removes, counted by the server (the jobs stream's
   // queue_state): failed and cancelled requests, batched ones included, and
-  // history-only records, which the cards listed here do not all show.
+  // history-only records, which the rows here do not all show.
   const { data: queue } = useQueueState();
   const clearableFailed = queue?.clearable_failed ?? 0;
-  const onSingleDelete = (job: Job) => {
-    if (job.status === "acted_on") {
-      deleteJob.mutate(job.id, {
-        onError: (err) => toast.error((err as Error).message || "Could not remove it", { duration: 4000 }),
-      });
-      return;
-    }
-    setPendingDelete({ kind: "single", job });
-  };
-  const onBulkDelete = (p: Extract<PendingDelete, { kind: "bulk" }>) => {
-    if (p.statuses.length === 1 && p.statuses[0] === "acted_on") {
-      bulkDelete.mutate(p.statuses, {
-        onError: (err) => toast.error((err as Error).message || "Could not clear the history", { duration: 4000 }),
-      });
-      return;
-    }
-    setPendingDelete(p);
-  };
 
   // ---- the view, from the URL ----
   const album = params.get("album");
   const linkedJobId = params.get("job");
-  const linked = linkedJobId ? allJobs.find((j) => j.id === linkedJobId) : undefined;
+  const findingParam = params.get("finding");
   const show = params.get("show");
   const kindParam = params.get("kind");
   const checkParam = params.get("check");
@@ -200,13 +262,23 @@ export default function ReviewPage() {
         : kindParam === "proposed" || kindParam === "failed" || kindParam === "approvals"
           ? { kind: "inbox", filter: { kind: kindParam } }
           : { kind: "inbox", filter: { kind: "all" } };
+  const filter: Filter = view.kind === "inbox" ? view.filter : { kind: "all" };
   const key = viewKey(view, album);
   // Dropped the moment the view differs, so it cannot come back with it.
   if (bulk && bulk.view !== key) setBulk(null);
 
-  const findingParam = params.get("finding");
-  // The row a link names.
-  const link = linkedJobId ? jobKey(linkedJobId) : findingParam ? `finding:${findingParam}` : null;
+  const albumDecisions = snapshot?.albums ?? [];
+  const groups = snapshot?.groups ?? [];
+  const requestItems = albumDecisions.flatMap((a) => a.items.filter((i): i is RequestItem => i.type === "request"));
+
+  // Which of the lists that decide what the address names can be trusted.
+  const stateOfPart = (part: string): SourceState =>
+    review.state === "loading"
+      ? "loading"
+      : review.state !== "ok" || review.incomplete.includes(part)
+        ? "unavailable"
+        : "ok";
+  const jobsState = sourceStateOf(jobsQ);
   const address: ReviewAddress = {
     show,
     kind: view.kind === "inbox" && view.filter.kind !== "check" && view.filter.kind !== "all" ? view.filter.kind : null,
@@ -218,16 +290,46 @@ export default function ReviewPage() {
   const lists: ReviewLists = {
     checks: { state: sourceStateOf(checksQ), data: checks.map((c) => c.meta.id) },
     albums: { state: sourceStateOf(albumsQ), data: albums.map((a) => a.id) },
-    findings: { state: sourceStateOf(findingsQ), data: (findingsQ.data ?? []).filter(isOpenFinding) },
-    requests: { state: sourceStateOf(jobsQ), data: allJobs.map((j) => j.id) },
+    findings: {
+      state: stateOfPart("findings"),
+      // The snapshot holds every open finding.
+      cut: false,
+      data: [
+        ...albumDecisions.flatMap((a) =>
+          a.items.flatMap((i) => (i.type === "finding" ? [{ id: i.id, check_id: i.checkId, album_id: a.albumId }] : [])),
+        ),
+        // A finding about several albums belongs to each of them.
+        ...groups.map((g) => ({
+          id: g.findingId,
+          check_id: g.checkId,
+          album_id: album && g.members.some((m) => m.albumId === album) ? album : g.anchorAlbumId,
+        })),
+      ],
+    },
+    requests: {
+      state: stateOfPart("requests") === "ok" ? jobsState : stateOfPart("requests"),
+      cut: allJobs.length >= JOBS_LIST_LIMIT,
+      data: [...requestItems.flatMap((i) => [i.id, i.groupId]), ...allJobs.map((j) => j.id)],
+    },
     // A Fix all batch's requests have no job card; a link to one still names
     // something that exists.
     work: {
       state: sourceStateOf(workQ),
-      data: Array.isArray(workQ.data) ? workQ.data.map((w) => w.workId) : [],
+      data: work.flatMap((w) => (w.groupId ? [w.workId, w.groupId] : [w.workId])),
     },
   };
   const asLinked = reviewScope(address, lists);
+
+  // ---- what is listed ----
+  const inbox = view.kind === "inbox";
+  const all = inbox ? listRows(albumDecisions, groups, filter, album) : [];
+  const requests =
+    inbox && (filter.kind === "all" || filter.kind === "approvals")
+      ? (snapshot?.requests ?? []).filter((r) => !album || r.albumId === album)
+      : [];
+
+  // The item a link names, once listed.
+  const link = linkedJobId ? `job:${linkedJobId}` : findingParam ? `finding:${findingParam}` : null;
   // A named row that was listed here and then went was fixed, ignored or
   // removed while the page was open: the link did its work and is not stale.
   // Its name is dropped and the rest of the view stays.
@@ -247,20 +349,35 @@ export default function ReviewPage() {
   }, [linkDone, params, setParams]);
   // A link that names something gone lists nothing and offers only the reset.
   const stale = scope.kind === "stale";
+  const matching = stale ? [] : all;
+  const skipped = useSkippedRows();
+  const rows = matching.filter((r) => !skipped.has(r.id));
+  const skippedHere = matching.length - rows.length;
+  // The pass ends when the collector leaves Review.
+  useEffect(() => clearPass, []);
+  const shownRequests = stale ? [] : requests;
+  const named = stale || linkDone || !link ? null : namedRow(rows, findingParam, linkedJobId);
+  if (named && listedLink !== link) setListedLink(link);
 
-  // Jobs in progress and job history live in the Activity panel: an old
-  // `show=running|history` link, or a link to a job that is not a review
-  // item, opens it over All open.
-  const activitySection: ActivitySection | null =
-    show === "running"
-      ? "jobs"
-      : show === "history"
-        ? "history"
-        : linked && (linked.status === "queued" || linked.status === "running")
-          ? "jobs"
-          : linked?.status === "acted_on"
-            ? "history"
-            : null;
+  // A request that waits, was cancelled or is finished is not Review's: a
+  // link to it, or an old `show=running|history`, opens the Activity panel.
+  const activitySection: ActivitySection | null = (() => {
+    if (show === "running") return "jobs";
+    if (show === "history") return "history";
+    if (!linkedJobId || !snapshot) return null;
+    const item = requestItems.find((i) => i.id === linkedJobId || i.groupId === linkedJobId);
+    if (item) return decides(item) ? null : "jobs";
+    const job = jobsById.get(linkedJobId);
+    if (job?.status === "queued" || job?.status === "running") return "jobs";
+    if (job?.status === "acted_on") return "history";
+    const held = work.filter((w) => w.workId === linkedJobId || w.groupId === linkedJobId);
+    if (held.length > 0 && held.every((w) => w.state === "cancelled")) return "history";
+    if (held.some((w) => w.state === "queued" || w.state === "claimed" || w.state === "running")) return "jobs";
+    // Of an album removed since, or of an earlier folder: only the history
+    // has it. Not one that was listed here and has just been dealt with.
+    if (job && link !== listedLink && !review.retrying && stateOfPart("requests") === "ok") return "history";
+    return null;
+  })();
   useEffect(() => {
     if (!activitySection) return;
     openActivityPanel({ section: activitySection, job: linkedJobId });
@@ -296,45 +413,44 @@ export default function ReviewPage() {
     else p.set(name, value);
     setParams(p, { replace: true });
   };
-
-  // ---- the rail ----
-  const rail = useMemo(() => {
-    const perCheck = new Map<string, number>();
-    let proposed = 0;
-    let failed = 0;
-    let approvals = 0;
-    for (const i of review.items) {
-      if (i.kind === "finding") perCheck.set(i.finding.check_id, (perCheck.get(i.finding.check_id) ?? 0) + 1);
-      else if (i.kind === "approval") approvals++;
-      else if (i.job.status === "completed") proposed++;
-      else failed++;
-    }
-    // Registry order (the checks' display order); unknown checks last.
-    const order = new Map(checks.map((c, i) => [c.meta.id, i]));
-    const checkIds = [...perCheck.keys()].sort((a, b) => (order.get(a) ?? 1e9) - (order.get(b) ?? 1e9));
-    return { perCheck, proposed, failed, approvals, checkIds };
-  }, [review.items, checks]);
-
-  // ---- what is listed ----
-  const visible = view.kind === "inbox" && !stale ? filterReviewItems(review.items, view.filter, album) : [];
-  const filtered = view.kind === "inbox" && (view.filter.kind !== "all" || !!album);
+  const reset = () => setParams(new URLSearchParams(), { replace: true });
 
   // Ignored findings are never counted. A check's own are listed with it
   // on request; all of them have a view of their own.
   const showIgnored = view.kind === "inbox" && view.filter.kind === "check" && params.get("ignored") === "1";
   const ignoredQ = useIgnoredFindings(showIgnored || view.kind === "ignored");
 
-  // ---- Back: the scroll position and the row last opened ----
-  const navType = useNavigationType();
+  // ---- one row open at a time, and only a window of rows drawn ----
+  const [openRow, setOpenRow] = useState<string | null>(null);
+  const [wanted, setWanted] = useState<Wanted | null>(null);
+  const [focusRow, setFocusRow] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
-  const ready = !review.isLoading;
+  const list = useRef<HTMLUListElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+
+  const rowIds = rows.map((r) => r.id);
+  const navType = useNavigationType();
+  const [returnedRow] = useState(() => (navType === "POP" ? readSession(`${ITEM_KEY}.${key}`) : null));
+  const win = useRowWindow({
+    scroller,
+    list,
+    ids: rowIds,
+    openId: openRow,
+    keep: [focusRow, wanted?.row ?? null, named?.row ?? null, returnedRow],
+  });
+  const { sync: syncWindow, reveal } = win;
+
+  // ---- Back: the scroll position and the row last opened ----
+  const ready = review.state !== "loading";
   const restored = useRef<string | null>(null);
+  const measured = win.measured || rows.length === 0;
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (!el || !ready || restored.current === key) return;
+    if (!el || !ready || !measured || restored.current === key) return;
     restored.current = key;
     el.scrollTop = navType === "POP" ? parseInt(readSession(`${SCROLL_KEY}.${key}`) ?? "", 10) || 0 : 0;
-  }, [ready, key, navType]);
+    syncWindow();
+  }, [ready, measured, key, navType, syncWindow]);
   useEffect(() => {
     const el = scroller.current;
     if (!el) return;
@@ -349,178 +465,434 @@ export default function ReviewPage() {
   const [returned] = useState(() =>
     navType === "POP" ? { view: key, link, item: readSession(`${ITEM_KEY}.${key}`) } : null,
   );
-  // Ignored findings are rows too, though not items of the inbox.
+  // Ignored findings are rows too, though not rows of the inbox.
   const ignoredKeys =
     showIgnored || view.kind === "ignored" ? (ignoredQ.data ?? []).map((f) => `finding:${f.id}`) : [];
   const returnedItem =
     returned?.view === key &&
     returned.item !== null &&
     returned.link === link &&
-    (visible.some((i) => i.key === returned.item) || ignoredKeys.includes(returned.item))
+    (rows.some((r) => r.id === returned.item) ||
+      shownRequests.some((r) => `request:${r.id}` === returned.item) ||
+      ignoredKeys.includes(returned.item))
       ? returned.item
       : null;
-  const rememberItem = (itemKey: string) => writeSession(`${ITEM_KEY}.${key}`, itemKey);
-
-  const linkedKey = stale || linkDone ? null : link;
-  const highlightKey = linkedJobId ? linkedKey : returnedItem ?? linkedKey;
-
-  // ... and, once listed, focused again: its album link (the way the user
-  // left), else its first control, so the keyboard picks up where it was.
+  const remember = (e: React.MouseEvent) => {
+    const el = (e.target as Element).closest<HTMLElement>("[data-review-row], [data-review-item]");
+    const id = el?.closest<HTMLElement>("[data-review-row]")?.dataset.reviewRow ?? el?.dataset.reviewItem;
+    if (id) writeSession(`${ITEM_KEY}.${key}`, id);
+  };
+  // ... and, once listed, focused again: its title (the way the user left),
+  // else its first control, so the keyboard picks up where it was.
   const refocused = useRef(false);
   useEffect(() => {
     if (refocused.current || !ready || !returnedItem) return;
-    const row = scroller.current?.querySelector(`[data-review-item="${CSS.escape(returnedItem)}"]`);
+    const id = CSS.escape(returnedItem);
+    const row = scroller.current?.querySelector(`[data-review-row="${id}"], [data-review-item="${id}"]`);
     if (!row) return;
     refocused.current = true;
     const target =
+      row.querySelector<HTMLElement>("a[data-row-title]") ??
       row.querySelector<HTMLElement>("[data-finding-title]") ??
       row.querySelector<HTMLElement>('a[href^="/library/"]') ??
       row.querySelector<HTMLElement>("a[href], button");
     target?.focus({ preventScroll: true });
   }, [ready, returnedItem]);
 
+  // ---- the item to focus ----
+  const announcement = useRef<HTMLParagraphElement>(null);
+  const say = (text: string) => {
+    if (announcement.current) announcement.current.textContent = text;
+  };
   // A linked finding or request is brought into view, focused and said,
   // once: a list that refreshes must not take focus back. Coming Back, the
   // row the user left wins.
-  const named = linkedKey ? visible.find((i) => i.key === linkedKey) : undefined;
-  if (named && listedLink !== linkedKey) setListedLink(linkedKey);
-  const namedText =
-    named?.kind === "finding"
-      ? `Showing the finding: ${named.finding.summary}`
-      : named?.kind === "job"
-        ? `Showing the request for ${named.job.album_title || named.job.album_id}`
-        : null;
   const focusedLink = useRef<string | null>(null);
-  const announcement = useRef<HTMLParagraphElement>(null);
+  const namedRowId = named?.row ?? null;
+  const namedItem = named?.item ?? null;
+  const namedText = named?.text ?? null;
   useEffect(() => {
-    if (!linkedKey || namedText === null || returnedItem || focusedLink.current === linkedKey) return;
-    const row = scroller.current?.querySelector<HTMLElement>(`[data-review-item="${CSS.escape(linkedKey)}"]`);
-    if (!row) return;
-    focusedLink.current = linkedKey;
-    // A request's card takes focus itself; a finding's focus goes to its title.
-    const card = row.querySelector<HTMLElement>("[data-job-id]");
-    (card ?? row).scrollIntoView?.({ block: "nearest" });
-    (card ?? row.querySelector<HTMLElement>("[data-finding-title], a[href], button"))?.focus({
-      preventScroll: true,
-    });
-    if (announcement.current) announcement.current.textContent = namedText;
-  }, [linkedKey, namedText, returnedItem]);
+    if (!link || !namedRowId || !namedItem || returnedItem || focusedLink.current === link) return;
+    focusedLink.current = link;
+    setOpenRow(namedRowId);
+    setWanted({ row: namedRowId, item: namedItem, say: namedText });
+  }, [link, namedRowId, namedItem, namedText, returnedItem]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!wanted || !measured) return;
+    const row = scroller.current?.querySelector<HTMLElement>(`[data-review-row="${CSS.escape(wanted.row)}"]`);
+    const item = wanted.item
+      ? row?.querySelector<HTMLElement>(`[data-review-item="${CSS.escape(wanted.item)}"]`)
+      : null;
+    // The row may be drawn only after it has been scrolled to.
+    if (!row || (wanted.item && !item)) {
+      reveal(wanted.row);
+      return;
+    }
+    let target: HTMLElement | null | undefined;
+    if (item) {
+      // A request's card takes focus itself; a finding's focus goes to its title.
+      const card = item.querySelector<HTMLElement>("[data-job-id]");
+      (card ?? item).scrollIntoView?.({ block: "nearest" });
+      // One whose details are not read yet has neither: the item itself then.
+      target = card ?? item.querySelector<HTMLElement>("[data-finding-title], a[href], button") ?? item;
+    } else {
+      reveal(wanted.row);
+      const controls = row.querySelectorAll<HTMLElement>(FOCUSABLE);
+      target = wanted.end ? controls[controls.length - 1] : (row.querySelector<HTMLElement>("a[data-row-title]") ?? controls[0]);
+      target ??= row.querySelector<HTMLElement>("[tabindex]");
+    }
+    target?.focus({ preventScroll: true });
+    if (wanted.say) say(wanted.say);
+    setWanted(null);
+    // No dependency list: the item may be drawn only after a later render
+    // (its row opening, its finding being read).
+  });
+
+  // ---- focus stays with the list ----
+  const requestIds = shownRequests.map((r) => `request:${r.id}`);
+  const listedIds = [...requestIds, ...rowIds];
+  const lastFocus = useRef<{ id: string; index: number; title: string; view: string; el: Element } | null>(null);
+  const onListFocus = (e: React.FocusEvent) => {
+    const row = (e.target as Element).closest<HTMLElement>("[data-review-row]");
+    // Focus in a dialog opened from a row is not a move to another row.
+    const id = row?.dataset.reviewRow;
+    if (!id) return;
+    const title = row.querySelector("[data-row-title]")?.textContent ?? "A request";
+    lastFocus.current = { id, index: listedIds.indexOf(id), title, view: key, el: e.target };
+    setFocusRow(id);
+  };
+  // A busy button or a closing popover drops focus to the page by itself,
+  // so only a press outside the list says that the collector let go.
+  useEffect(() => {
+    const onPointerDown = (e: PointerEvent) => {
+      const at = e.target as Element;
+      if (at.closest?.('[data-review-list], [role="dialog"], [role="menu"]')) return;
+      lastFocus.current = null;
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => document.removeEventListener("pointerdown", onPointerDown, true);
+  }, []);
+  // After every commit: see whether the focused row is still listed.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useLayoutEffect(() => {
+    const last = lastFocus.current;
+    if (!last || !snapshot) return;
+    if (last.view !== key) {
+      lastFocus.current = null;
+      return;
+    }
+    const at = listedIds.indexOf(last.id);
+    if (at >= 0) {
+      last.index = at;
+      // The row stays but what had focus in it went (an ignored finding).
+      if (!last.el.isConnected && document.activeElement === document.body) {
+        const id = last.id;
+        lastFocus.current = null;
+        setWanted({ row: id, item: null, say: null });
+      }
+      return;
+    }
+    lastFocus.current = null;
+    const active = document.activeElement;
+    if (active && active !== document.body) return;
+    const renamed = renamedTo(last.id);
+    const followed = renamed !== null && listedIds.includes(renamed);
+    const why = skipped.has(last.id)
+      ? `Skipped ${last.title} for now.`
+      : followed
+        ? `${last.title} was renamed or merged.`
+        : `${last.title} no longer needs you.`;
+    if (followed && openRow === last.id) setOpenRow(renamed);
+    const next = followed ? renamed : (listedIds[last.index] ?? null);
+    if (next === null) {
+      heading.current?.focus();
+      say(why);
+    } else {
+      setWanted({ row: next, item: null, say: why });
+    }
+  });
+
+  // Keys that cross rows which are not drawn.
+  const onListKeyDown = (e: React.KeyboardEvent) => {
+    const target = e.target as HTMLElement;
+    if (e.altKey || e.ctrlKey || e.metaKey || target.closest("input, textarea, select")) return;
+    const row = target.closest<HTMLElement>("[data-review-row]");
+    const from = row ? rowIds.indexOf(row.dataset.reviewRow ?? "") : -1;
+    if (!row || from < 0 || !e.currentTarget.contains(row)) return;
+    const last = rowIds.length - 1;
+    let to: number;
+    let end = false;
+    if (e.key === "Tab") {
+      const controls = row.querySelectorAll<HTMLElement>(FOCUSABLE);
+      end = e.shiftKey;
+      if (target !== controls[e.shiftKey ? 0 : controls.length - 1]) return;
+      to = from + (e.shiftKey ? -1 : 1);
+      if (to < 0 || to > last) return;
+      const drawn = e.currentTarget.querySelector(`[data-review-row="${CSS.escape(rowIds[to]!)}"]`);
+      if (drawn) return;
+    } else if (e.shiftKey) return;
+    else if (e.key === "Home") to = 0;
+    else if (e.key === "End") to = last;
+    else if (e.key === "PageDown") to = Math.min(last, from + win.page);
+    else if (e.key === "PageUp") to = Math.max(0, from - win.page);
+    else return;
+    e.preventDefault();
+    setWanted({ row: rowIds[to]!, item: null, end, say: null });
+  };
+
+  // A returned suggestion is said, politely, and nothing moves.
+  const suggested = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    // Requests that could not be read have not gone, nor come back after.
+    if (!snapshot || snapshot.incomplete.includes("requests")) return;
+    // By request: an album may get a second one, or a new id with a rename.
+    const now = snapshot.albums.flatMap((a) =>
+      a.items.flatMap((i) => (i.type === "request" && i.state === "awaiting_review" ? [{ id: i.id, album: a }] : [])),
+    );
+    const before = suggested.current;
+    suggested.current = new Set(now.map((r) => r.id));
+    if (!before) return;
+    const fresh = [...new Set(now.filter((r) => !before.has(r.id)).map((r) => r.album))];
+    if (fresh.length === 1) say(`A suggestion is ready for ${fresh[0]!.title}.`);
+    else if (fresh.length > 1) say(`Suggestions are ready for ${fresh.length} albums.`);
+  }, [snapshot]);
 
   // These lists only decide what the address names; when one it needs has
   // failed, that is why nothing library-wide is offered.
-  const namingSources: SourceStatus[] = [
-    ...(checkParam ? [{ label: "checks", q: checksQ }] : []),
-    ...(album ? [{ label: "albums", q: albumsQ }] : []),
-    ...(linkedJobId && !linked ? [{ label: "delegated work", q: workQ }] : []),
-  ].map(({ label, q }) => ({
-    label,
-    state: sourceStateOf(q),
-    retry: () => void q.refetch(),
-    retrying: q.isFetching,
-  }));
+  const source = (
+    label: string,
+    q: { status: "pending" | "error" | "success"; data: unknown; isFetched?: boolean; isFetching: boolean; refetch: () => unknown },
+  ): SourceStatus => ({ label, state: sourceStateOf(q), retry: () => void q.refetch(), retrying: q.isFetching });
+  const sources: SourceStatus[] = [
+    { label: "the review list", state: review.state, retry: review.retry, retrying: review.retrying },
+    source("findings", findingsQ),
+    source("assistant requests", approvalsQ),
+    ...(checkParam ? [source("checks", checksQ)] : []),
+    ...(album ? [source("albums", albumsQ)] : []),
+    ...(linkedJobId && !jobsById.has(linkedJobId) ? [source("delegated work", workQ)] : []),
+  ];
+  const unread = (snapshot?.incomplete ?? []).map((p) => PART_NAME[p] ?? p);
+  const unfinished = (snapshot?.checksFailed ?? []).map(checkLabel);
 
   // ---- the header ----
-  const lowerBound = review.countIsLowerBound;
-  const total = itemsText(review.count, lowerBound);
-  const albumsOf = (n: number) => `${n} ${n === 1 ? "album" : "albums"}`;
-  // All open counts the batched requests waiting for the user too (they are
-  // listed under Delegated work), so their albums count with the rest.
-  const openAlbums = new Set([
-    ...review.items.map((i) => i.albumId).filter((a): a is string => !!a),
-    ...review.batched.map((e) => e.albumId),
-  ]).size;
-  const summary = review.isLoading
-    ? "Loading…"
-    : stale
-      ? total
-      : view.kind === "inbox" && filtered
-      ? `${visible.length} of ${total} · ${albumsOf(albumCount(visible))}`
-      : `${total} · ${albumsOf(openAlbums)}`;
+  const atLeast = review.incomplete.length > 0;
+  const total = snapshot?.counts.albums ?? 0;
+  const waiting = snapshot?.counts.requests ?? 0;
+  const atLeastText = atLeast ? "At least " : "";
+  const filtered = inbox && (filter.kind !== "all" || !!album);
+  const filterName = [
+    filter.kind === "check" ? checkLabel(filter.id) : filter.kind !== "all" ? FILTER_TITLE[filter.kind] : null,
+    album ? albumName(albumsById.get(album), album) : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const albumsText =
+    filtered && !stale && filter.kind !== "approvals"
+      ? `${atLeastText}${rows.length} of ${count(total, "album")} · ${filterName}`
+      : total > 0
+        ? `${atLeastText}${count(total, "album")} ${total === 1 && !atLeast ? "needs" : "need"} you`
+        : atLeast
+          ? "How many albums need you isn't known"
+          : "No albums need you";
+  const summary = !snapshot
+    ? review.state === "loading"
+      ? "Loading…"
+      : "How many albums need you isn't known"
+    : waiting > 0
+      ? `${albumsText} · ${count(waiting, "request")}`
+      : albumsText;
 
   // ---- rows ----
-  const findingRow = (f: Finding, opts: { urgency?: string; withCheck: boolean; siblings: Finding[] }) => {
-    const check = checksById.get(f.check_id);
-    return (
-      <FindingRow
-        checkId={f.check_id}
-        finding={f}
-        fixKind={check?.meta.fix_kind ?? "none"}
-        album={f.album_id ? albumsById.get(f.album_id) ?? null : null}
-        siblings={opts.siblings}
-        viewAlbumId={album}
-        urgencyLabel={opts.urgency}
-        checkLabel={opts.withCheck ? checkLabel(f.check_id) : undefined}
-      />
-    );
+  const approvalsById = new Map((approvalsQ.data ?? []).map((a) => [a.id, a]));
+  const siblings = new Map<string, Finding[]>();
+  const findingIds = (r: Row) =>
+    r.kind === "group" ? [r.group.findingId] : r.items.flatMap((i) => (i.type === "finding" ? [i.id] : []));
+  for (const id of rows.flatMap(findingIds)) {
+    const f = findingsById.get(id);
+    // Appended in place: copying per finding is quadratic over a large library.
+    if (!f) continue;
+    const same = siblings.get(f.check_id);
+    if (same) same.push(f);
+    else siblings.set(f.check_id, [f]);
+  }
+  const ctx: RowContext = {
+    checks: checksById,
+    checkLabel,
+    findings: findingsById,
+    siblings,
+    jobs: jobsById,
+    viewAlbumId: album,
   };
 
-  const ignoredRow = (f: Finding, siblings: Finding[]) => {
-    const itemKey = `finding:${f.id}`;
+  const rowList = () => (
+    <div data-review-list onFocus={onListFocus} onKeyDown={onListKeyDown} onClickCapture={remember}>
+      {shownRequests.length > 0 && (
+        <ul
+          aria-label="Assistant requests waiting"
+          className="mb-2 rounded-md border border-line bg-panel-2 overflow-hidden divide-y divide-line"
+        >
+          {shownRequests.map((r) => {
+            const id = `request:${r.id}`;
+            const approval = approvalsById.get(r.id);
+            return (
+              <li key={id} data-review-row={id} data-current={id === returnedItem ? "true" : undefined}>
+                <div data-review-item={`approval:${r.id}`}>
+                  {approval ? (
+                    <ApprovalRow approval={approval} />
+                  ) : (
+                    // Focusable: an answered request may lose its buttons before it leaves.
+                    <p
+                      tabIndex={-1}
+                      className="px-3 py-2.5 text-sm text-fg-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+                    >
+                      {r.title}: a request is waiting for your answer.
+                    </p>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {rows.length > 0 && (
+        <ul ref={list} aria-label="Review items" className="@container rounded-md border border-line bg-panel-2 overflow-hidden">
+          {win.parts.map((part) => {
+            if ("gap" in part) {
+              return (
+                <li key={`gap-${part.before}`} data-pinned data-spacer aria-hidden="true" style={{ height: part.gap }} />
+              );
+            }
+            const r = rows[part.index]!;
+            const place = { position: part.index + 1, total: rows.length, onSkip: () => skipRow(r.id) };
+            return r.kind === "group" ? (
+              <ReviewGroupRow
+                key={r.id}
+                group={r.group}
+                missing={!!r.group.anchorAlbumId && !!albumsById.get(r.group.anchorAlbumId)?.missing_since}
+                current={r.id === returnedItem || r.id === namedRowId}
+                ctx={ctx}
+                {...place}
+              />
+            ) : (
+              <ReviewAlbumRow
+                key={r.id}
+                row={r.album}
+                items={r.items}
+                album={albumsById.get(r.album.albumId) ?? null}
+                expanded={openRow === r.id}
+                highlightItem={namedRowId === r.id ? namedItem : null}
+                current={r.id === returnedItem}
+                onToggle={() => setOpenRow(openRow === r.id ? null : r.id)}
+                onOpenAt={(item) => {
+                  setOpenRow(r.id);
+                  setWanted({ row: r.id, item, say: null });
+                }}
+                ctx={ctx}
+                {...place}
+              />
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+
+  const ignoredRow = (f: Finding, list: Finding[]) => {
+    const id = `finding:${f.id}`;
     return (
       <div
         key={f.id}
-        data-review-item={itemKey}
-        data-current={itemKey === returnedItem ? "true" : undefined}
-        className={itemKey === returnedItem ? "bg-accent-soft" : undefined}
-        onClickCapture={() => rememberItem(itemKey)}
+        data-review-item={id}
+        data-current={id === returnedItem ? "true" : undefined}
+        className={id === returnedItem ? "bg-accent-soft" : undefined}
+        onClickCapture={remember}
       >
-        {findingRow(f, { withCheck: false, siblings })}
+        <FindingRow
+          checkId={f.check_id}
+          finding={f}
+          fixKind={checksById.get(f.check_id)?.meta.fix_kind ?? "none"}
+          album={f.album_id ? albumsById.get(f.album_id) ?? null : null}
+          siblings={list}
+          viewAlbumId={album}
+        />
       </div>
     );
   };
 
-  /** Whether only the first SECTION_ROW_LIMIT rows are listed. */
-  const isCapped = (items: ReviewItem[]) =>
-    params.get("all") !== "1" &&
-    items.length > SECTION_ROW_LIMIT &&
-    (highlightKey ? items.findIndex((i) => i.key === highlightKey) : -1) < SECTION_ROW_LIMIT;
-
-  const itemList = (items: ReviewItem[]) => {
-    const capped = isCapped(items);
-    const siblingsByCheck = new Map<string, Finding[]>();
-    for (const i of items) {
-      if (i.kind !== "finding") continue;
-      const list = siblingsByCheck.get(i.finding.check_id) ?? [];
-      list.push(i.finding);
-      siblingsByCheck.set(i.finding.check_id, list);
+  // ---- the selected view ----
+  const emptyState = () => {
+    const state = reviewState({
+      snapshot,
+      incomplete: review.incomplete,
+      running: {
+        scanning: isScanActive(scan.phase),
+        sweep: sweepQ.data?.status ?? (sweepQ.isPending ? "waiting" : null),
+        checkRunning: checksQ.data
+          ? checks.some((c) => c.last_run?.status === "running")
+          : checksQ.isPending || null,
+      },
+      filtered,
+      shown: filter.kind === "approvals" ? shownRequests.length : rows.length,
+      skipped: skippedHere,
+    });
+    switch (state) {
+      case "rows":
+        return null;
+      case "loading":
+        return <Quiet>Loading…</Quiet>;
+      case "filtered":
+        return (
+          <Empty title="No album matches this filter.">
+            <button type="button" className={QUIET_BUTTON} onClick={reset}>
+              Clear filter
+            </button>
+          </Empty>
+        );
+      case "requests":
+        return (
+          <Quiet>
+            {atLeast ? "Whether any album needs you isn't known." : "No albums need you."} A request is waiting for
+            your answer above.
+          </Quiet>
+        );
+      case "working":
+        return (
+          <Empty title="Still working.">
+            <p className="mb-3">Checks or research are still running. What they find will be listed here.</p>
+            <button type="button" className={QUIET_BUTTON} onClick={() => openActivityPanel()}>
+              Open Activity
+            </button>
+          </Empty>
+        );
+      case "skipped":
+        return (
+          <Quiet>Everything listed here is skipped for now.</Quiet>
+        );
+      case "incomplete":
+        return (
+          <Empty title="This list may be incomplete.">
+            <p>
+              Nothing is listed, but not everything could be read or checked, so this is not an all-clear. See above
+              for what is missing.
+            </p>
+          </Empty>
+        );
+      case "clear":
+        return (
+          <div className="px-8 py-14 text-center">
+            <CheckCircle2 className="w-9 h-9 mx-auto mb-3 text-ok" />
+            <h2 className="text-md font-medium mb-1.5">All clear.</h2>
+            <p className="text-sm text-fg-3 max-w-md mx-auto">
+              Checks run on their own in the background. Anything they find, any change proposed for an album and
+              any research request that fails will be listed here.
+            </p>
+          </div>
+        );
     }
-    const withCheck = !(view.kind === "inbox" && view.filter.kind === "check");
-    return (
-      <>
-        <ul aria-label="Review items" className="rounded-md border border-line bg-panel-2 overflow-hidden divide-y divide-line">
-          {(capped ? items.slice(0, SECTION_ROW_LIMIT) : items).map((i) => (
-            <li
-              key={i.key}
-              data-review-item={i.key}
-              data-current={i.key === highlightKey ? "true" : undefined}
-              className={i.kind === "finding" && i.key === highlightKey ? "bg-accent-soft" : undefined}
-              onClickCapture={() => rememberItem(i.key)}
-            >
-              {i.kind === "finding" ? (
-                findingRow(i.finding, {
-                  urgency: URGENCY_LABEL[i.urgency],
-                  withCheck,
-                  siblings: siblingsByCheck.get(i.finding.check_id) ?? [],
-                })
-              ) : i.kind === "approval" ? (
-                <ApprovalRow approval={i.approval} />
-              ) : (
-                <JobRow job={i.job} onRequestDelete={onSingleDelete} highlight={i.key === highlightKey} />
-              )}
-            </li>
-          ))}
-        </ul>
-        {capped && (
-          <button type="button" onClick={() => setParam("all", "1")} className={`mt-2 ${QUIET_BUTTON}`}>
-            Show all {items.length}
-          </button>
-        )}
-      </>
-    );
   };
 
-  // ---- the selected view ----
-  const inboxDetail = (filter: ReviewFilter) => {
+  const inboxDetail = () => {
     const check = filter.kind === "check" ? checksById.get(filter.id) : undefined;
     const title = filter.kind === "check" ? checkLabel(filter.id) : FILTER_TITLE[filter.kind];
     const ignored =
@@ -532,71 +904,50 @@ export default function ReviewPage() {
       openCount: check?.open_count,
       label: check?.meta.bulk_action_label,
       hasStatement: !!check && !!consequenceFor(check.meta.id),
-      rowsShown: isCapped(visible) ? SECTION_ROW_LIMIT : visible.length,
+      // Findings of this check in the rows drawn.
+      rowsShown:
+        filter.kind === "check"
+          ? rows.reduce(
+              (n, r) =>
+                n + (r.kind === "group" ? 1 : r.items.filter((i) => i.type === "finding" && i.checkId === filter.id).length),
+              0,
+            )
+          : 0,
     });
 
-    let empty: React.ReactNode = null;
+    let body: React.ReactNode;
     if (stale) {
-      empty = (
+      body = (
         <div role="status" className="rounded-md border border-warn/40 bg-warn-soft px-4 py-4 text-sm">
-          <p className="text-fg-2">
-            This link points to {scope.stale.map((n) => STALE_WHAT[n]).join(" and ")}.
-          </p>
-          <button
-            type="button"
-            onClick={() => setParams(new URLSearchParams(), { replace: true })}
-            className={`mt-3 ${QUIET_BUTTON} bg-panel`}
-          >
+          <p className="text-fg-2">This link points to {scope.stale.map((n) => STALE_WHAT[n]).join(" and ")}.</p>
+          <button type="button" onClick={reset} className={`mt-3 ${QUIET_BUTTON} bg-panel`}>
             Reset filters
           </button>
         </div>
       );
     } else if (scope.kind === "loading") {
-      empty = <Quiet>Loading…</Quiet>;
-    } else if (visible.length === 0) {
-      if (filter.kind === "all" && !album && review.allClear) {
-        empty = (
-          <div className="px-8 py-14 text-center">
-            <CheckCircle2 className="w-9 h-9 mx-auto mb-3 text-ok" />
-            <h2 className="text-md font-medium mb-1.5">Nothing to review</h2>
-            <p className="text-sm text-fg-3 max-w-md mx-auto">
-              Checks run on their own in the background. Anything they find, any change proposed for an
-              album and any research request that fails will be listed here.
+      body = <Quiet>Loading…</Quiet>;
+    } else {
+      body = (
+        <>
+          {skippedHere > 0 && (
+            <p className="mb-2 flex flex-wrap items-center gap-2 text-xs text-fg-3">
+              {skippedHere} skipped for now.
+              <button type="button" className={QUIET_BUTTON} onClick={() => unskipRows(matching.map((r) => r.id))}>
+                Show skipped ({skippedHere})
+              </button>
             </p>
-          </div>
-        );
-      } else if (review.isLoading) {
-        empty = <Quiet>Loading…</Quiet>;
-      } else if (review.degraded) {
-        empty = (
-          <div className="px-8 py-14 text-center">
-            <h2 className="text-md font-medium mb-1.5">Review data isn't available</h2>
-            <p className="text-sm text-fg-3 max-w-md mx-auto">
-              Nothing is listed because part of it could not be loaded, not because nothing needs review.
-              Retry above.
-            </p>
-          </div>
-        );
-      } else {
-        empty = (
-          <Quiet>
-            {filter.kind === "check"
-              ? `Nothing open for this check${album ? " on this album" : ""}. It runs on its own; anything it finds will be listed here.`
-              : album
-                ? "Nothing open here for this album."
-                : filter.kind === "all" && review.batched.length > 0
-                  ? "Research from Fix all is waiting for you under Delegated work below."
-                  : "Nothing here right now."}
-          </Quiet>
-        );
-      }
+          )}
+          {rows.length + shownRequests.length > 0 && rowList()}
+          {emptyState()}
+        </>
+      );
     }
 
     return (
       <section id={filter.kind === "check" ? `check-${filter.id}` : undefined} aria-labelledby="review-detail-heading">
         <DetailHead
           title={title}
-          count={stale ? undefined : visible.length}
           description={check?.meta.description}
           actions={
             <>
@@ -628,7 +979,7 @@ export default function ReviewPage() {
                 <button
                   type="button"
                   onClick={() =>
-                    onBulkDelete({ kind: "bulk", statuses: ["failed"], label: "failed", count: clearFailed })
+                    setPendingDelete({ kind: "bulk", statuses: ["failed"], label: "failed", count: clearFailed })
                   }
                   className={QUIET_BUTTON}
                 >
@@ -644,7 +995,7 @@ export default function ReviewPage() {
               : null
           }
         />
-        {empty ?? itemList(visible)}
+        {body}
         {showIgnored && !stale && (
           <div className="mt-4">
             <h3 className="text-xs text-fg-3 mb-1.5">Ignored ({ignoredQ.isLoading ? "…" : ignored.length})</h3>
@@ -664,11 +1015,15 @@ export default function ReviewPage() {
   };
 
   const detail = () => {
-    if (view.kind === "inbox") return inboxDetail(view.filter);
+    if (view.kind === "inbox") return inboxDetail();
 
     // Ignored findings.
     const byCheck = new Map<string, Finding[]>();
-    for (const f of ignoredQ.data ?? []) byCheck.set(f.check_id, [...(byCheck.get(f.check_id) ?? []), f]);
+    for (const f of ignoredQ.data ?? []) {
+      const same = byCheck.get(f.check_id);
+      if (same) same.push(f);
+      else byCheck.set(f.check_id, [f]);
+    }
     return (
       <section aria-labelledby="review-detail-heading">
         <DetailHead
@@ -696,13 +1051,30 @@ export default function ReviewPage() {
     );
   };
 
-  const all: View = { kind: "inbox", filter: { kind: "all" } };
+  // ---- the rail ----
+  const byCheck = snapshot?.counts.byCheck ?? {};
+  // Registry order (the checks' display order); unknown checks last.
+  const order = new Map(checks.map((c, i) => [c.meta.id, i]));
+  const checkIds = Object.keys(byCheck).sort((a, b) => (order.get(a) ?? 1e9) - (order.get(b) ?? 1e9));
+  // A check opened by link with nothing open keeps its entry.
+  if (view.kind === "inbox" && view.filter.kind === "check" && !checkIds.includes(view.filter.id)) {
+    checkIds.push(view.filter.id);
+  }
+  const current = (kind: Filter["kind"]) => view.kind === "inbox" && view.filter.kind === kind;
+  const everything: View = { kind: "inbox", filter: { kind: "all" } };
+  const byType = [
+    { kind: "approvals" as const, n: waiting, unit: "request" },
+    { kind: "proposed" as const, n: snapshot?.counts.suggestions ?? 0, unit: "album" },
+    { kind: "failed" as const, n: snapshot?.counts.failures ?? 0, unit: "album" },
+  ];
 
   return (
     <div className="@container flex-1 min-h-0 flex flex-col">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 min-h-[var(--filterbar-h)] border-b border-line bg-panel-2 text-sm shrink-0">
         <Inbox className="w-3.5 h-3.5 text-fg-2" />
-        <h1 className="font-medium">Review</h1>
+        <h1 ref={heading} tabIndex={-1} className="font-medium rounded outline-none focus-visible:ring-2 focus-visible:ring-accent">
+          Review
+        </h1>
         <span className="text-fg-3 tabular-nums" aria-live="polite" data-review-summary>
           {summary}
         </span>
@@ -721,10 +1093,15 @@ export default function ReviewPage() {
         )}
       </div>
 
-      <SourceNotice
-        sources={[review.sources.findings, review.sources.jobs, review.sources.approvals, ...namingSources]}
-        className="mx-4 mt-3 mb-1"
-      />
+      <SourceNotice sources={sources} className="mx-4 mt-3 mb-1" />
+      {(unread.length > 0 || unfinished.length > 0) && (
+        <div role="status" data-review-incomplete className="mx-4 mt-3 mb-1 rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-sm text-fg-2">
+          {unread.length > 0 && <p>The {unread.join(" and ")} could not be read, so this list may be incomplete.</p>}
+          {unfinished.length > 0 && (
+            <p>Not finished on this library: {unfinished.join(", ")}. This list may be incomplete.</p>
+          )}
+        </div>
+      )}
 
       {/* The rail goes beside the list only when the page (not the window) has
           room for both: at a 768 px window the sidebar leaves 544 px. */}
@@ -735,47 +1112,34 @@ export default function ReviewPage() {
         >
           <RailRow
             label="All open"
-            count={review.isLoading ? undefined : review.count}
-            display={countText(review.count, lowerBound)}
-            active={sameView(view, all)}
-            onSelect={() => select(all)}
+            count={snapshot ? total : undefined}
+            unit="album"
+            atLeast={atLeast}
+            active={sameView(view, everything)}
+            onSelect={() => select(everything)}
           />
           <RailGroup label="By type">
-            {(rail.approvals > 0 || (view.kind === "inbox" && view.filter.kind === "approvals")) && (
-              <RailRow
-                label="Assistant requests"
-                count={rail.approvals}
-                active={view.kind === "inbox" && view.filter.kind === "approvals"}
-                onSelect={() => select({ kind: "inbox", filter: { kind: "approvals" } })}
-              />
+            {byType.map(
+              ({ kind, n, unit }) =>
+                (n > 0 || current(kind)) && (
+                  <RailRow
+                    key={kind}
+                    label={FILTER_TITLE[kind]}
+                    count={n}
+                    unit={unit}
+                    atLeast={atLeast}
+                    active={current(kind)}
+                    onSelect={() => select({ kind: "inbox", filter: { kind } })}
+                  />
+                ),
             )}
-            {(rail.proposed > 0 || (view.kind === "inbox" && view.filter.kind === "proposed")) && (
-              <RailRow
-                label="Proposed changes"
-                count={rail.proposed}
-                active={view.kind === "inbox" && view.filter.kind === "proposed"}
-                onSelect={() => select({ kind: "inbox", filter: { kind: "proposed" } })}
-              />
-            )}
-            {(rail.failed > 0 || (view.kind === "inbox" && view.filter.kind === "failed")) && (
-              <RailRow
-                label="Failed research"
-                count={rail.failed}
-                active={view.kind === "inbox" && view.filter.kind === "failed"}
-                onSelect={() => select({ kind: "inbox", filter: { kind: "failed" } })}
-              />
-            )}
-            {[
-              ...rail.checkIds,
-              // A check opened by link with nothing open keeps its entry.
-              ...(view.kind === "inbox" && view.filter.kind === "check" && !rail.perCheck.has(view.filter.id)
-                ? [view.filter.id]
-                : []),
-            ].map((id) => (
+            {checkIds.map((id) => (
               <RailRow
                 key={id}
                 label={checkLabel(id)}
-                count={rail.perCheck.get(id) ?? 0}
+                count={byCheck[id] ?? 0}
+                unit="finding"
+                atLeast={atLeast}
                 active={view.kind === "inbox" && view.filter.kind === "check" && view.filter.id === id}
                 onSelect={() => select({ kind: "inbox", filter: { kind: "check", id } })}
               />
@@ -803,10 +1167,9 @@ export default function ReviewPage() {
             </button>
           </RailGroup>
         </nav>
-        <div ref={scroller} tabIndex={-1} className="flex-1 min-h-0 min-w-0 overflow-y-auto outline-none px-5 py-4">
+        <div ref={scroller} data-review-scroll tabIndex={-1} className="flex-1 min-h-0 min-w-0 overflow-y-auto outline-none px-5 py-4">
           <p ref={announcement} aria-live="polite" data-announcement className="sr-only" />
           {detail()}
-          {view.kind === "inbox" && view.filter.kind === "all" && !album && !stale && <DelegatedWork />}
         </div>
       </div>
 
@@ -827,6 +1190,15 @@ export default function ReviewPage() {
   );
 }
 
+function Empty({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <div className="px-8 py-14 text-center">
+      <h2 className="text-md font-medium mb-1.5">{title}</h2>
+      <div className="text-sm text-fg-3 max-w-md mx-auto">{children}</div>
+    </div>
+  );
+}
+
 function RailGroup({ label, note, children }: { label: string; note?: string; children: React.ReactNode }) {
   return (
     <div className="mt-4">
@@ -843,15 +1215,18 @@ function RailGroup({ label, note, children }: { label: string; note?: string; ch
 function RailRow({
   label,
   count,
-  display,
+  unit,
+  atLeast = false,
   active,
   onSelect,
 }: {
   label: string;
   /** Absent where the number is not known without asking (ignored findings). */
   count?: number;
-  /** The count as shown, when it is not just the number ("3+"). */
-  display?: string;
+  /** What the number counts: "album", "finding", "request". */
+  unit?: string;
+  /** The number is a lower bound. */
+  atLeast?: boolean;
   active: boolean;
   onSelect: () => void;
 }) {
@@ -869,7 +1244,11 @@ function RailRow({
     >
       <span className="truncate flex-1">{label}</span>
       {count !== undefined && (
-        <span className={"text-xs tabular-nums " + (active ? "" : "text-fg-4")}>{display ?? count}</span>
+        <span className={"text-xs tabular-nums whitespace-nowrap " + (active ? "" : "text-fg-4")}>
+          {count}
+          {atLeast ? "+" : ""}
+          {unit && <span> {count === 1 && !atLeast ? unit : `${unit}s`}</span>}
+        </span>
       )}
     </button>
   );

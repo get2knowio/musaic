@@ -18,6 +18,7 @@ import Sidebar from "@/components/Sidebar";
 import Titlebar from "@/components/Titlebar";
 import { setTileColumns } from "@/hooks/useTileColumns";
 import type { AppConfig, Job } from "@/lib/types";
+import { snapshot } from "@/test/reviewSnapshot";
 
 function client(jobs: Partial<Job>[] = []) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
@@ -25,6 +26,7 @@ function client(jobs: Partial<Job>[] = []) {
   qc.setQueryData(["checks"], []);
   qc.setQueryData(["findings"], []);
   qc.setQueryData(["jobs"], jobs);
+  qc.setQueryData(["review"], snapshot());
   qc.setQueryData(["albums-snapshot"], []);
   return qc;
 }

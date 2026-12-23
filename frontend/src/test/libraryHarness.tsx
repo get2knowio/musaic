@@ -13,6 +13,7 @@ import LibraryPage from "@/pages/Library";
 import { useGlobalShortcuts } from "@/hooks/useGlobalShortcuts";
 import { useTrackLibraryUrl } from "@/hooks/useRememberedLibraryUrl";
 import { resetScanActivity } from "@/lib/scanActivity";
+import { snapshotOf } from "@/test/reviewSnapshot";
 import type { Album, AppConfig } from "@/lib/types";
 
 function json(body: unknown, status = 200): Response {
@@ -65,6 +66,7 @@ export function renderLibrary(url: string, albums: Album[], { seeded = true } = 
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   qc.setQueryData(["config"], { library_dir: "/music", exists: true } as AppConfig);
   qc.setQueryData(["jobs"], []);
+  qc.setQueryData(["review"], snapshotOf({}));
   if (seeded) qc.setQueryData(["albums-snapshot"], albums);
   const view = render(
     <QueryClientProvider client={qc}>

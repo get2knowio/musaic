@@ -3,7 +3,7 @@
  * redirects. The query string holds the page's state:
  *
  *  - `check=<id>`: one check's open findings;
- *  - `kind=proposed|failed|approvals`: proposed changes, failed jobs, or an
+ *  - `kind=proposed|failed|approvals`: returned suggestions, failed research, or an
  *    assistant's requests awaiting approval;
  *  - `album=<id>`: narrows any of those (or All open) to one album;
  *  - `show=ignored`: ignored findings (beside the inbox, not counted);
@@ -18,7 +18,7 @@
 import { activitySearch } from "@/lib/activityPanel";
 import type { Finding } from "@/lib/types";
 
-export type ReviewKind = "proposed" | "failed";
+export type ReviewKind = "proposed" | "failed" | "approvals";
 export type ReviewShow = "ignored";
 
 export function reviewUrl(
@@ -42,6 +42,20 @@ export function reviewUrl(
   return `/review${qs ? `?${qs}` : ""}`;
 }
 
+/**
+ * An album opened from Review: the panel then shows its requests and findings
+ * first, at the one named.
+ */
+export function albumFromReviewUrl(
+  albumId: string,
+  named: { finding?: number | string | null; job?: string | null } = {},
+): string {
+  const p = new URLSearchParams({ from: "review" });
+  if (named.finding != null) p.set("finding", String(named.finding));
+  if (named.job) p.set("job", named.job);
+  return `/library/${encodeURIComponent(albumId)}?${p}`;
+}
+
 /** One finding in Review: with its check, and its album when it has one. */
 export function findingUrl(finding: Pick<Finding, "id" | "check_id" | "album_id">): string {
   return reviewUrl({ check: finding.check_id, album: finding.album_id, finding: finding.id });
@@ -49,7 +63,8 @@ export function findingUrl(finding: Pick<Finding, "id" | "check_id" | "album_id"
 
 /**
  * What a Review URL's query string shows, in the words its rail uses:
- * a check's label, "Proposed changes", "Failed research", "Ignored findings";
+ * a check's label, "Suggestions", "Failed research", "Assistant requests",
+ * "Ignored findings";
  * null for All open (with or without an album filter), which is just
  * "Review". Jobs in progress and history are in Activity, not Review.
  * For return links ("Back to …").
@@ -61,8 +76,9 @@ export function reviewViewName(search: string, checkLabel: (id: string) => strin
   const check = p.get("check");
   if (check) return checkLabel(check);
   const kind = p.get("kind");
-  if (kind === "proposed") return "Proposed changes";
+  if (kind === "proposed") return "Suggestions";
   if (kind === "failed") return "Failed research";
+  if (kind === "approvals") return "Assistant requests";
   return null;
 }
 

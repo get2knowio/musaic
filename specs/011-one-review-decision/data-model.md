@@ -6,11 +6,11 @@ No table changes. The snapshot is derived on each read.
 
 | Field | Meaning |
 | --- | --- |
-| `revision` | Monotonic within a run of the app; a UI holding a higher one ignores a lower one |
+| `revision` | Monotonic within a run of the app, taken under one lock with the start of the read; a UI holding a higher one ignores a lower one, and forgets its held number when the event stream reopens |
 | `albums` | `AlbumDecision[]`, most urgent first, then artist/title sort key |
 | `groups` | `GroupDecision[]` |
 | `requests` | `PermissionRequest[]` (pending approvals) |
-| `counts` | `albums` (rows: album rows + group rows), `requests` (permission requests), `by_check` (findings per check), `suggestions` (albums), `failures` (albums), `waiting` (albums with only work in progress) |
+| `counts` | Each with its unit: `albums` (rows: album rows + group rows), `requests` (permission requests), `by_check` (findings per check), `suggestions` (albums), `failures` (albums), `waiting` (albums with only work in progress) |
 | `incomplete` | Names of parts that could not be read or were cut off; empty when whole |
 | `checks_failed` | Check ids whose last run failed or never completed on this library |
 | `working` | Whether research is queued or running (scan and sweep state come from their own feeds) |
@@ -23,7 +23,8 @@ No table changes. The snapshot is derived on each read.
 | `title`, `artist` | Via the one accessor (rule 4) |
 | `missing` | `missing_since` is set |
 | `next` | `{ kind, ref }`: `failed_request`, `question`, `suggestion`, `finding`, or `open_album` for a Missing album |
-| `items` | `Item[]` in next-action order |
+| `rank` | Urgency of the first item, lower first; the page merges album and group rows by it (at equal rank, album rows first) |
+| `items` | `Item[]` in next-action order; waiting requests (queued, claimed, running) last, so they can be cancelled from the row |
 | `in_progress` | Count of requests queued, claimed or running |
 
 ## Item
@@ -33,7 +34,7 @@ No table changes. The snapshot is derived on each read.
 
 ## GroupDecision
 
-`finding_id`, `check_id`, `severity`, `summary`, `members` (album ids and labels read from
+`finding_id`, `check_id`, `severity`, `summary`, `rank`, `members` (album ids and labels read from
 the stored detail, for display only), `anchor_album_id` when the finding has one.
 
 ## PermissionRequest

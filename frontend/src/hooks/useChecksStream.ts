@@ -7,6 +7,10 @@
  * list. We mirror that into the ["checks"] cache and also invalidate
  * ["findings"] so the per-album / per-check finding views refetch.
  *
+ * A "state" event also refreshes ["review"], the snapshot the findings are
+ * counted in: ignore and unignore reach the UI only here. A read in flight
+ * is not reused for it.
+ *
  * The same stream carries a "sweep" event with the background check
  * sweep's progress (after the first "state", then on every change); it is
  * written into the sweep-status cache the Activity panel reads.
@@ -28,6 +32,7 @@ import { noteStreamLive, trackEventSource } from "@/lib/streamHealth";
 
 import { CHECKS_QUERY_KEY, FINDINGS_QUERY_KEY } from "./useChecks";
 import { CHECK_SWEEP_STATUS_KEY } from "./useCheckSweepStatus";
+import { refreshReview } from "./useReviewSnapshot";
 import type { CheckSummary, CheckSweepStatus } from "@/lib/types";
 
 export function useChecksStream() {
@@ -53,6 +58,7 @@ export function useChecksStream() {
       // invalidate that too so an open detail page refreshes when a
       // finding gets fixed/ignored from a dialog elsewhere.
       qc.invalidateQueries({ queryKey: ["check"] });
+      refreshReview(qc);
     });
 
     es.addEventListener("sweep", (ev) => {

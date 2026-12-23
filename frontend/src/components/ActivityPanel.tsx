@@ -16,14 +16,21 @@ import {
 } from "lucide-react";
 
 import { useActivity } from "@/hooks/useActivity";
+import { useDelegatedWork, useRetryDelegatedWork } from "@/hooks/useDelegatedWork";
 import { checkScanStatus } from "@/hooks/useScanFollower";
 import { useBulkDeleteJobs, useCancelResearchGroup, useQueueState } from "@/hooks/useJobs";
 import { ResultsList, RunOutcome } from "@/components/BulkQuickFixDialog";
 import { ResearchBatchEntry } from "@/components/ResearchBatch";
 import { useResearchBatches } from "@/hooks/useResearchBatches";
-import { StatusPill, jobTypeLabel } from "@/components/JobRow";
+import { useReviewSnapshot } from "@/hooks/useReviewSnapshot";
+import { DeleteConfirmDialog, StatusPill, jobTypeLabel, type PendingDelete } from "@/components/JobRow";
+import { WorkDetail } from "@/components/WorkStatus";
 import { fmtRelative } from "@/lib/relativeTime";
 import { isHistoryOnlyJob } from "@/lib/filters";
+import { withoutFinding } from "@/lib/libraryLinks";
+import type { DelegatedWorkItem } from "@/lib/api";
+import { errorText } from "@/lib/errors";
+import { KIND_LABEL } from "@/lib/researchBatches";
 import {
   STATE_LABEL,
   progressText,
@@ -281,7 +288,7 @@ function useAlbumHref() {
   const location = useLocation();
   const onLibrary = location.pathname === "/library" || location.pathname.startsWith("/library/");
   // On Library, keep its filters so closing the album lands on the same view.
-  return (id: string) => `/library/${encodeURIComponent(id)}${onLibrary ? location.search : ""}`;
+  return (id: string) => `/library/${encodeURIComponent(id)}${onLibrary ? withoutFinding(location.search) : ""}`;
 }
 
 // ---- the scan ----
@@ -427,6 +434,39 @@ function JobsSection({
   // A marked job deeper in the history is shown, not hidden behind "Show all".
   const markedAt = markedJob ? jobs.finished.findIndex((j) => j.id === markedJob) : -1;
   const shown = all || markedAt >= HISTORY_LIMIT ? jobs.finished : jobs.finished.slice(0, HISTORY_LIMIT);
+  // Who holds each card's requests, and the waiting or cancelled requests no
+  // card names. A Fix all batch's requests are listed in their batch.
+  const work = useDelegatedWork();
+  const items = Array.isArray(work.data) ? work.data : [];
+  const byGroup = new Map<string, DelegatedWorkItem[]>();
+  for (const i of items) if (i.groupId) byGroup.set(i.groupId, [...(byGroup.get(i.groupId) ?? []), i]);
+  const carded = new Set([...jobs.inProgress, ...jobs.finished].map((j) => j.id));
+  const other = items.filter(
+    (i) =>
+      !i.batchId &&
+      !(i.groupId && carded.has(i.groupId)) &&
+      (i.state === "queued" || i.state === "claimed" || i.state === "running" || i.state === "cancelled"),
+  );
+  // Review lists the requests of albums in this library. A card of an earlier
+  // folder's, or of an album removed since, has nothing there to link to.
+  const { snapshot, incomplete } = useReviewSnapshot();
+  const inReview =
+    snapshot && Array.isArray(snapshot.albums) && !incomplete.includes("requests")
+      ? new Set(snapshot.albums.flatMap((a) => a.items.flatMap((i) => (i.type === "request" ? [i.groupId] : []))))
+      : null;
+  const failed = queue?.clearable_failed ?? 0;
+  const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
+  const line = (j: Job) => (
+    <JobLine
+      key={j.id}
+      job={j}
+      work={byGroup.get(j.id) ?? []}
+      marked={j.id === markedJob}
+      inReview={inReview?.has(j.id) ?? true}
+      onNavigate={onNavigate}
+      onRemove={() => setPendingDelete({ kind: "single", job: j })}
+    />
+  );
 
   useEffect(() => {
     if (!markedJob) return;
@@ -438,11 +478,17 @@ function JobsSection({
       <Card id="jobs" section="jobs" title="Research requests" summary={jobs.summary}>
         {jobs.inProgress.length > 0 && (
           <ul aria-label="Research requests in progress" className="w-full rounded border border-line bg-panel divide-y divide-line">
-            {jobs.inProgress.map((j) => (
-              <JobLine key={j.id} job={j} marked={j.id === markedJob} onNavigate={onNavigate} />
+            {jobs.inProgress.map(line)}
+          </ul>
+        )}
+        {other.length > 0 && (
+          <ul aria-label="Other research requests" className="w-full rounded border border-line bg-panel divide-y divide-line">
+            {other.map((i) => (
+              <WorkLine key={i.workId} item={i} onNavigate={onNavigate} />
             ))}
           </ul>
         )}
+        {work.isError && <p className="w-full text-xs text-warn">Who holds these requests could not be loaded.</p>}
       </Card>
       {(jobs.finished.length > 0 || markedJob) && (
         <section
@@ -452,7 +498,7 @@ function JobsSection({
           tabIndex={-1}
           className="rounded-md border border-line bg-panel-2 px-3 py-2.5 outline-none focus-visible:ring-2 focus-visible:ring-accent"
         >
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h3 id="activity-history-heading" className="text-sm font-medium flex-1">
               Research history
             </h3>
@@ -471,15 +517,27 @@ function JobsSection({
                 Clear {acted} applied or discarded
               </button>
             )}
+            {/* Review offers this only where a failure is listed; what was
+                cancelled is listed here alone. */}
+            {failed > 0 && (
+              <button
+                type="button"
+                className={QUIET_BUTTON}
+                onClick={() =>
+                  setPendingDelete({ kind: "bulk", statuses: ["failed"], label: "failed or cancelled", count: failed })
+                }
+              >
+                <Trash2 className="w-3 h-3" aria-hidden />
+                Clear {failed} failed or cancelled
+              </button>
+            )}
           </div>
           <p className="mt-1 text-xs text-fg-3">
             Finished research requests. A proposed change or a failure waits in Review until you act on it.
           </p>
           {jobs.finished.length > 0 ? (
             <ul aria-label="Research history" className="mt-2 rounded border border-line bg-panel divide-y divide-line">
-              {shown.map((j) => (
-                <JobLine key={j.id} job={j} marked={j.id === markedJob} onNavigate={onNavigate} />
-              ))}
+              {shown.map(line)}
             </ul>
           ) : (
             <p className="mt-2 text-xs text-fg-3">That research request is no longer listed.</p>
@@ -491,14 +549,15 @@ function JobsSection({
           )}
         </section>
       )}
+      <DeleteConfirmDialog pending={pendingDelete} onClose={() => setPendingDelete(null)} />
     </>
   );
 }
 
 // ---- research batches ----
 
-/** Each Fix all batch once, with its size, counts and Cancel; its items are
- * in Review. Nothing when there is none. */
+/** Each Fix all batch once, with its size, counts and Cancel; it opens to its
+ * items. A link to Review only while one of them waits there. */
 function BatchesSection({ onNavigate }: { onNavigate: () => void }) {
   const { data } = useResearchBatches();
   const batches = Array.isArray(data) ? data : [];
@@ -517,10 +576,12 @@ function BatchesSection({ onNavigate }: { onNavigate: () => void }) {
       <ul aria-label="Research from Fix all" className="mt-2 rounded border border-line bg-panel divide-y divide-line">
         {batches.map((b) => (
           <li key={b.batchId} className="px-2 py-1.5">
-            <ResearchBatchEntry batch={b}>
-              <Link to={reviewUrl()} onClick={onNavigate} className={`text-xs ${LINK}`}>
-                See the requests in Review
-              </Link>
+            <ResearchBatchEntry batch={b} expandable onNavigate={onNavigate}>
+              {(b.counts.awaiting_review ?? 0) + (b.counts.failed ?? 0) > 0 && (
+                <Link to={reviewUrl()} onClick={onNavigate} className={`text-xs ${LINK}`}>
+                  See the requests in Review
+                </Link>
+              )}
             </ResearchBatchEntry>
           </li>
         ))}
@@ -529,12 +590,81 @@ function BatchesSection({ onNavigate }: { onNavigate: () => void }) {
   );
 }
 
-function JobLine({ job, marked, onNavigate }: { job: Job; marked: boolean; onNavigate: () => void }) {
+function useSendAgain() {
+  const retry = useRetryDelegatedWork();
+  return {
+    busy: retry.isPending,
+    send: (item: DelegatedWorkItem) =>
+      retry.mutate(item, {
+        onSuccess: () => toast.success("Queued again.", { duration: 2500 }),
+        onError: (err) => toast.error(errorText(err, "Could not retry"), { duration: 4000 }),
+      }),
+  };
+}
+
+function CancelledPill() {
+  return (
+    <span className="inline-flex items-center h-5 px-1.5 rounded border border-line bg-bg-3 text-fg-2 mono text-[10.5px] uppercase">
+      Cancelled
+    </span>
+  );
+}
+
+/** A waiting, held or cancelled request that no job card stands for. */
+function WorkLine({ item, onNavigate }: { item: DelegatedWorkItem; onNavigate: () => void }) {
+  const albumHref = useAlbumHref();
+  const again = useSendAgain();
+  const name = item.albumLabel ?? item.albumId;
+  return (
+    <li data-work-id={item.workId} className="px-2 py-1.5 text-xs flex flex-wrap items-center gap-x-3 gap-y-0.5">
+      <Link to={albumHref(item.albumId)} onClick={onNavigate} className="min-w-0 truncate text-fg hover:text-accent hover:underline">
+        {name}
+      </Link>
+      <span className="text-fg-3">{KIND_LABEL[item.kind] ?? item.kind}</span>
+      <span className="ml-auto">{item.state === "cancelled" ? <CancelledPill /> : null}</span>
+      {item.state === "cancelled" && (
+        <button
+          type="button"
+          className={QUIET_BUTTON}
+          disabled={again.busy}
+          onClick={() => again.send(item)}
+          aria-label={`Send to assistant again: ${name}`}
+        >
+          Send to assistant again
+        </button>
+      )}
+      <WorkDetail item={item} />
+    </li>
+  );
+}
+
+function JobLine({
+  job,
+  work,
+  marked,
+  inReview,
+  onNavigate,
+  onRemove,
+}: {
+  job: Job;
+  /** The requests this card stands for. */
+  work: DelegatedWorkItem[];
+  marked: boolean;
+  /** Review lists it, or may (its list is not read). */
+  inReview: boolean;
+  onNavigate: () => void;
+  onRemove: () => void;
+}) {
   const albumHref = useAlbumHref();
   const cancel = useCancelResearchGroup();
+  const again = useSendAgain();
+  const [transcript, setTranscript] = useState(false);
   const when = job.completed_at ?? job.started_at ?? job.created_at;
   // An old job's history-only record has no review and nothing to cancel.
   const history = isHistoryOnlyJob(job);
+  // A card whose requests were all cancelled did not fail.
+  const cancelled = work.length > 0 && work.every((w) => w.state === "cancelled");
+  const excerpt = history && job.status === "failed" ? (job.result?.failure_excerpt ?? null) : null;
   return (
     <li
       data-activity-job={job.id}
@@ -542,7 +672,7 @@ function JobLine({ job, marked, onNavigate }: { job: Job; marked: boolean; onNav
       className={`px-2 py-1.5 text-xs ${marked ? "bg-accent-soft" : ""}`}
     >
       <div className="flex items-center gap-2 min-w-0">
-        <StatusPill status={job.status} actedOnAction={job.acted_on_action} />
+        {cancelled ? <CancelledPill /> : <StatusPill status={job.status} actedOnAction={job.acted_on_action} />}
         <Link
           to={albumHref(job.album_id)}
           onClick={onNavigate}
@@ -553,19 +683,30 @@ function JobLine({ job, marked, onNavigate }: { job: Job; marked: boolean; onNav
         </Link>
         <span className="text-fg-4 shrink-0">{fmtRelative(when)}</span>
       </div>
-      <div className="mt-0.5 flex items-center gap-2 text-fg-3">
+      <div className="mt-0.5 flex flex-wrap items-center gap-2 text-fg-3">
         <span>{jobTypeLabel(job.job_type)}</span>
-        {job.status === "completed" && !history && (
+        {job.status === "completed" && !history && !cancelled && inReview && (
           <Link to={reviewUrl({ kind: "proposed", job: job.id })} onClick={onNavigate} className={LINK}>
             Review the proposal
           </Link>
         )}
-        {job.status === "failed" && !history && (
+        {job.status === "failed" && !history && !cancelled && inReview && (
           <Link to={reviewUrl({ kind: "failed", job: job.id })} onClick={onNavigate} className={LINK}>
             See in Review
           </Link>
         )}
-        {(job.status === "queued" || job.status === "running") && !history && (
+        {cancelled && work[0] && (
+          <button
+            type="button"
+            className={`ml-auto ${QUIET_BUTTON}`}
+            disabled={again.busy}
+            onClick={() => work.forEach(again.send)}
+            aria-label={`Send to assistant again: ${job.album_title || "this album"}`}
+          >
+            Send to assistant again
+          </button>
+        )}
+        {(job.status === "queued" || job.status === "running") && !history && !cancelled && (
           // Cancels every waiting, held or running request of the card
           // (FR-036); a 409 means nothing was left to cancel.
           <button
@@ -582,11 +723,37 @@ function JobLine({ job, marked, onNavigate }: { job: Job; marked: boolean; onNav
             Cancel
           </button>
         )}
+        {history && job.status !== "queued" && job.status !== "running" && (
+          <button type="button" className={`ml-auto ${QUIET_BUTTON}`} onClick={onRemove} aria-label="Remove from history">
+            <Trash2 className="w-3 h-3" aria-hidden />
+            Remove
+          </button>
+        )}
+        {work.map((w) => (
+          <WorkDetail key={w.workId} item={w} />
+        ))}
       </div>
-      {job.status === "failed" && job.error && (
+      {job.status === "failed" && job.error && !cancelled && (
         <div className="mt-0.5 text-err truncate" title={job.error}>
           {job.error}
         </div>
+      )}
+      {excerpt && (
+        <>
+          <button
+            type="button"
+            className={`mt-1 ${LINK}`}
+            aria-expanded={transcript}
+            onClick={() => setTranscript((v) => !v)}
+          >
+            {transcript ? "Hide transcript" : "Show transcript"}
+          </button>
+          {transcript && (
+            <pre className="mt-1 mono whitespace-pre-wrap break-words bg-bg-2 border border-line rounded-md p-2 max-h-60 overflow-y-auto text-fg-2">
+              {excerpt}
+            </pre>
+          )}
+        </>
       )}
     </li>
   );

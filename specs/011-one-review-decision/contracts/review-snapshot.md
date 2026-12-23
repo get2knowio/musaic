@@ -24,7 +24,8 @@ failure to open the store is the usual `OpError`.
 6. A cluster finding → one group, in no album's items.
 7. A Missing album with a finding → present, `missing`, `next.kind` `open_album`.
 8. An ignored finding → absent; the album leaves when it was its last item.
-9. A finding whose album has no row, and a request of another library epoch → absent.
+9. A finding whose album has no row or belongs to another library folder, and a request of
+   another library epoch → absent.
 10. One pending approval and no album → `counts.albums` 0, `counts.requests` 1.
 11. A check whose last run failed → listed in `checks_failed`.
 12. The same data read twice → identical rows in identical order.

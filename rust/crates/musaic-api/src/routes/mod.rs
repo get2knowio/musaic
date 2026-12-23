@@ -6,6 +6,7 @@ pub mod fixes;
 pub mod jobs;
 pub mod library;
 pub mod preview;
+pub mod review;
 pub mod settings;
 pub mod system;
 pub mod tags;

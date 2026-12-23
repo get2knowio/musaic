@@ -168,9 +168,11 @@ events in the last 90 seconds) and *Last request picked up*. Beside them is what
 itself (name, version, protocol profile, which extensions it declared), shown as reported by
 the host, since Musaic cannot verify it. In-memory facts reset when Musaic restarts.
 
-Review shows **Delegated work** by state, with the holder, when it was last heard from and
+**Activity** shows each research request with its holder, when it was last heard from and
 when its claim lapses, **"Waiting for an assistant"** for queued work while no pairing has an
-active subscription, and **Send to assistant again** for failed or cancelled work.
+active subscription, and **Send to assistant again** for cancelled work. A result, a
+question or a failure is on the album's row in **Review**, with **Send to assistant again**
+for a failed request.
 
 Whether an agent wakes up by itself depends on the host. If yours has no events or schedule
 support, use **Process pending Musaic work** in Settings, Assistants: copy the instruction and

@@ -6,6 +6,11 @@
 - An album row: title (link, opens the album decision first), summary by kind
   ("No cover · 2 tag problems · suggestion ready"), a note when work is in progress or the
   folder is missing, one next-action control, "More" to expand, "Skip for now".
+- The next action of a request (failed, question, suggestion) expands its row at that
+  request, where today's controls are; its details load then. A finding with no fix offers
+  "Open the album".
+- The row of a Missing album lists its items without fix, Preview, Apply or Send again;
+  Ignore, Discard and Cancel stay.
 - Expanded: every item on its own line with the controls it has today (fix or Resolve,
   Ignore; Preview, Apply, Dismiss, Send again, Cancel, Undo). Request details load on
   expansion.

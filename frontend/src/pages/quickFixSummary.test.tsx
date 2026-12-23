@@ -12,6 +12,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
+import { snapshotOf } from "@/test/reviewSnapshot";
 import ReviewPage from "@/pages/Review";
 import type { CheckDetail, Finding } from "@/lib/types";
 
@@ -48,6 +49,7 @@ function client(): QueryClient {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   qc.setQueryData(["checks"], [{ meta: detail.meta, open_count: 3, last_run: null }]);
   qc.setQueryData(["findings"], detail.findings);
+  qc.setQueryData(["review"], snapshotOf({ findings: detail.findings }));
   qc.setQueryData(["albums-snapshot"], []);
   qc.setQueryData(["jobs"], []);
   return qc;

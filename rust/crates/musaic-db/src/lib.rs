@@ -29,6 +29,7 @@ mod python_chain;
 pub mod renames;
 pub mod research_history;
 pub mod research_jobs;
+pub mod review;
 mod schema_migrations;
 mod schema_v16;
 pub mod settings;

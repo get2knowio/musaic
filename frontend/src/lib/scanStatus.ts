@@ -3,7 +3,6 @@
  * contracts/scan-status.md). Pure: the first row that matches wins.
  */
 import type { ScanActivity } from "@/lib/scanActivity";
-import { itemsText } from "@/hooks/useReview";
 
 export type ScanStatusKind =
   | "none"
@@ -35,7 +34,9 @@ export interface ScanStatusInput {
   /** When the stored snapshot was scanned. */
   scannedAt: string | null;
   sweep: string | undefined;
-  review: { count: number; lowerBound: boolean; allClear: boolean };
+  /** Albums and permission requests waiting (the Review snapshot);
+   *  `atLeast` when part of it could not be read. */
+  review: { albums: number; requests: number; atLeast: boolean; allClear: boolean };
   /** The first scan of a newly chosen folder. */
   firstScan: boolean;
   /** The `endedAt` of the scan whose status was dismissed. */
@@ -53,6 +54,18 @@ const NONE: ShownScanStatus = {
 };
 
 const albums = (n: number) => `${n} ${n === 1 ? "album" : "albums"}`;
+/** What waits in Review, in words; null when nothing does. */
+function waiting({ albums: a, requests: r, atLeast }: ScanStatusInput["review"]): string | null {
+  const atLeastText = (n: string) => (atLeast ? `At least ${n}` : n);
+  const lines: string[] = [];
+  if (a > 0) lines.push(`${atLeastText(albums(a))} ${a === 1 ? "needs" : "need"} a look.`);
+  if (r > 0) {
+    const n = `${r} ${r === 1 ? "request" : "requests"}`;
+    lines.push(`${a > 0 ? n : atLeastText(n)} ${r === 1 ? "waits" : "wait"} for you.`);
+  }
+  return lines.length > 0 ? lines.join(" ") : null;
+}
+
 const sentence = (s: string) => s.replace(/\.?\s*$/, ".");
 
 export function shownStatus(input: ScanStatusInput): ShownScanStatus {
@@ -123,7 +136,7 @@ export function shownStatus(input: ScanStatusInput): ShownScanStatus {
   if (record.phase !== "done") return NONE;
   if (input.dismissed !== null && input.dismissed === record.endedAt) return NONE;
 
-  const toReview = review.count > 0 ? ("review" as const) : null;
+  const toReview = review.albums + review.requests > 0 ? ("review" as const) : null;
   const complete = `${input.firstScan ? "First scan" : "Scan"} complete: ${albums(albumCount)} in your library.`;
   if (record.skipped > 0) {
     const s = record.skipped;
@@ -146,11 +159,7 @@ export function shownStatus(input: ScanStatusInput): ShownScanStatus {
   return show("complete", {
     headline: complete,
     detail:
-      review.count > 0
-        ? `Checks found ${itemsText(review.count, review.lowerBound)} to review.`
-        : input.sweep === "idle" && review.allClear
-          ? "Checks found nothing to review."
-          : null,
+      waiting(review) ?? (input.sweep === "idle" && review.allClear ? "Checks found nothing to review." : null),
     action: toReview,
     dismissible: true,
   });

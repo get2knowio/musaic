@@ -61,8 +61,8 @@ count-only endpoint (two answers that can disagree).
 
 ### D3. The next action is computed once, in the app
 
-`failed` request → result that asks a question (`needs_input`) → returned suggestion →
-finding by severity (error, warning, info) then registry order. The operation returns the
+`failed` request → result that asks a question (`needs_input`) → returned suggestion (also a result with no proposal or no match) →
+finding by severity (`error`, `warn`, `info`) then registry order. The operation returns the
 chosen item's reference and a kind; the UI maps the kind to the existing control
 (`FindingFixButton`, the research group's Preview, Send again). No new action exists.
 
@@ -72,13 +72,15 @@ chosen item's reference and a kind; the UI maps the kind to the existing control
 (`ChecksRerunFinished`; `AgentStateChanged` for `work`, `approvals`; `AlbumRenamed`,
 `AlbumDeleted`, `AlbumMarkedMissing`, `AlbumTagsChanged` with `missing_since`;
 `LibraryScanCompleted`) and from `useChecksStream` (ignore, unignore, end of a run),
-without reusing a refetch in flight for this key: many different events refresh it, and
-one that arrives during an older read must cause a newer one. No mutation handler
+not taking a refetch in flight for the answer: many different events refresh it, and
+one that arrives during an older read must cause a newer one (the running read finishes and
+one more follows; see T067). No mutation handler
 invalidates.
 
 The snapshot carries a `revision`, a counter the app raises on every snapshot it takes,
-so the UI can drop an answer older than the one it holds when two refreshes answer out of
-order. Rows are keyed by album id and ordered by the data alone, so a repeated event only
+under the same lock as the start of the read, so the UI can drop an answer older than the
+one it holds when two refreshes answer out of order. The number restarts with the app, so
+the UI forgets the held one when the event stream reopens. Rows are keyed by album id and ordered by the data alone, so a repeated event only
 causes the same rows to be read again.
 
 ### D5. Details on demand

@@ -388,6 +388,7 @@ describe("what opening an album requests", () => {
     /^\/api\/ai\/(jobs|queue)(\/state)?(\?.*)?$/,
     /^\/api\/(research|agent)\/.*$/,
     /^\/api\/checks(\/(findings|sweep))?(\?.*)?$/,
+    /^\/api\/review$/,
   ];
   let requests: { method: string; url: string }[];
   let sources: FakeSource[];
@@ -538,5 +539,88 @@ describe("the album panel's body", () => {
     await waitFor(() => expect(panel()).not.toBeNull());
     expect(within(panel()!).queryByTitle(/AcoustID/)).toBeNull();
     expect(within(panel()!).queryByText("Not identified")).toBeNull();
+  });
+});
+
+/** An album opened from Review shows what there is to decide first. */
+describe("decision first", () => {
+  const finding = {
+    id: 5,
+    check_id: "track-gaps",
+    album_id: "a1",
+    severity: "warn" as const,
+    summary: "Track 3 is missing",
+    detail: null,
+    first_seen_at: "2026-01-01T00:00:00Z",
+    last_seen_at: "2026-01-01T00:00:00Z",
+    resolved_at: null,
+    ignored_at: null,
+    ignored_reason: null,
+  };
+  const renderWith = (entry: string, work: unknown[] = []) => {
+    const qc = client();
+    qc.setQueryData(["findings"], [finding]);
+    qc.setQueryData(["research", "work"], work);
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={[entry]}>
+          <Shell />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  };
+  const before = (a: Element, b: Element) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const tracksHeading = () => within(panel()!).getByText("Tracks");
+
+  it.each(["/library/a1?from=review", "/library/a1?job=g9"])(
+    "%s puts the findings above the tracks and focuses their heading",
+    async (entry) => {
+      renderWith(entry);
+      const heading = await screen.findByRole("heading", { name: "To decide" });
+      expect(before(heading, tracksHeading())).toBe(true);
+      expect(before(within(panel()!).getByText("Track 3 is missing"), tracksHeading())).toBe(true);
+      await waitFor(() => expect(document.activeElement).toBe(heading));
+    },
+  );
+
+  it("a named finding takes focus itself", async () => {
+    renderWith("/library/a1?from=review&finding=5");
+    await waitFor(() => expect(document.activeElement?.textContent).toContain("Track 3 is missing"));
+    expect(before(within(panel()!).getByText("Track 3 is missing"), tracksHeading())).toBe(true);
+  });
+
+  it("from the Library the tracks come first, as before", async () => {
+    renderWith("/library/a1");
+    await waitFor(() => expect(within(panel()!).getByText("Track 3 is missing")).toBeTruthy());
+    expect(screen.queryByRole("heading", { name: "To decide" })).toBeNull();
+    expect(before(tracksHeading(), within(panel()!).getByText("Track 3 is missing"))).toBe(true);
+  });
+
+  it("another album opened from the list beside it is opened from the Library", async () => {
+    renderWith("/library/a1?from=review&finding=5&q=album");
+    await waitFor(() => expect(tile("a2")).toBeTruthy());
+    expect(tile("a2").closest("a")!.getAttribute("href")).toBe("/library/a2?q=album");
+  });
+
+  it("an album without the named finding has no empty heading", async () => {
+    renderWith("/library/a2?from=review&finding=5");
+    await waitFor(() => expect(within(panel()!).getByText("Tracks")).toBeTruthy());
+    await act(async () => {});
+    expect(screen.queryByRole("heading", { name: "To decide" })).toBeNull();
+  });
+
+  it.each(["awaiting_review", "failed"])("shows a Fix all batch's %s request itself", async (state) => {
+    renderWith("/library/a2?from=review", [{ workId: "w1", albumId: "a2", groupId: "g1", batchId: "b1", state }]);
+    expect(await screen.findByRole("heading", { name: "To decide" })).toBeTruthy();
+    const card = panel()!.querySelector('[data-job-id="g1"]')!;
+    expect(before(card, tracksHeading())).toBe(true);
+    expect(within(panel()!).queryByRole("link", { name: "View in Review" })).toBeNull();
+  });
+
+  it("closing drops from and job from the Library's address", async () => {
+    renderWith("/library/a1?from=review&job=g1&q=album");
+    await waitFor(() => expect(panel()).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Close album panel" }));
+    expect(probe()).toBe("PUSH /library?q=album null");
   });
 });

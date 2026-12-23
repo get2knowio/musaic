@@ -42,10 +42,11 @@ carry ids and bare file and folder names, never a filesystem path.
 Musaic has no built-in model: an assistant you add is the only way research is done. Open
 an album and choose **Request research…** (or **Request cover research…** on the cover).
 Select metadata, cover art or both, and optionally enter a hint. Musaic tries its resolver
-first. What it cannot settle becomes a research request: it appears in Review and waits
-for an assistant you added. You can keep browsing while it works. Keep Musaic open for the assistant to claim work, renew its lease or submit a result. A claim lasts five minutes and can be renewed. Quitting preserves the request. Use **Cancel research** to stop an outstanding request. A late result from the cancelled claim is refused.
+first. What it cannot settle becomes a research request: it waits for an assistant you added,
+listed in **Activity**, and appears in Review once there is something for you to decide (a
+result, a question or a failure). You can keep browsing while it works. Keep Musaic open for the assistant to claim work, renew its lease or submit a result. A claim lasts five minutes and can be renewed. Quitting preserves the request. Use **Cancel research** to stop an outstanding request. A late result from the cancelled claim is refused. Activity shows who holds each request and when it was last heard from.
 
-Open the album's research card in Review to inspect each recommendation, its sources, confidence and uncertainties. **Preview changes** compares the proposal with the current files. **Apply reviewed changes** applies that preview and records the previous values for Undo. **Discard result** closes the item. If verification needs a network lookup, reopen the preview when connected. Unsupported historical results remain available for inspection. A library switch or database restore invalidates old claims and previews.
+Open the album's row in Review to inspect each recommendation, its sources, confidence and uncertainties. **Preview changes** compares the proposal with the current files. **Apply reviewed changes** applies that preview and records the previous values for Undo. **Discard result** closes the item. **Skip for now** puts a row aside until you leave Review. If verification needs a network lookup, reopen the preview when connected. Unsupported historical results remain available for inspection. A library switch or database restore invalidates old claims and previews.
 
 A research request follows its album: renaming the folder, a rescan that finds it under
 another spelling, or merging the discs of a set moves the request with it. An album with an
@@ -58,15 +59,16 @@ and the rest is history you can open but not retry.
 
 **Fix all** on a health check settles what the resolver can. With **Send what the resolver
 can't settle to my assistant** ticked (on when you have added an assistant), every album
-it could not settle becomes one research request, all in one batch: Review and Activity
-show the batch once ("B research requests from Fix all · <check>", with counts by state),
+it could not settle becomes one research request, all in one batch: Activity
+shows the batch once ("B research requests from Fix all · <check>", with counts by state),
 open to its requests, and can cancel what is still waiting or held. Missing albums are
 skipped, and an album that already has a request is counted as already requested. A run
 stopped part-way keeps the requests it made, and its batch says "from an unfinished run".
 A run covers every open finding of the check in your library, and starts only for the number
 you confirmed: when the list has changed since the confirmation was shown, nothing runs and
 it asks again with the new number.
-The album list shows the status of a batched request like any other.
+Review lists each of its albums once a result or failure is ready. The album list shows the
+status of a batched request like any other.
 
 An assistant sees the batch id (`batchId`) on each request and event. It can list the
 requests of one batch, claim up to 25 with `musaic_work_claim_many` and renew them with
@@ -75,7 +77,7 @@ requests of one batch, claim up to 25 with `musaic_work_claim_many` and renew th
 ## Skills, events and your own host
 
 Musaic also serves a work-delegation skill and a history of delegated-work events over MCP, and
-shows what each connected host has done in **Settings, Assistants** and **Review, Delegated work**.
+shows what each connected host has done in **Settings, Assistants** and **Activity**.
 You connect and run your own agent; Musaic never starts one. See [mcp.md](mcp.md) for the
 profiles, the skill, `musaic-cli setup --skill`, events, cursors and the diagnostics.
 

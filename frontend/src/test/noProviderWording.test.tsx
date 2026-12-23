@@ -17,6 +17,7 @@ vi.mock("sonner", () => ({
 }));
 
 import Sidebar from "@/components/Sidebar";
+import { snapshotOf } from "@/test/reviewSnapshot";
 import JobStatusBadge from "@/components/JobStatusBadge";
 import ActivityPanel from "@/components/ActivityPanel";
 import FindingFixButton from "@/components/FindingFixButton";
@@ -114,6 +115,7 @@ function client(jobs: Job[]): QueryClient {
   qc.setQueryData(["config"], { library_dir: "/m", exists: true });
   qc.setQueryData(["settings"], settings);
   qc.setQueryData(["jobs"], jobs);
+  qc.setQueryData(["review"], snapshotOf({ jobs }));
   qc.setQueryData(QUEUE_STATE_QUERY_KEY, { running: 1, queued: 1, clearable: 2 });
   qc.setQueryData(["research", "work"], []);
   qc.setQueryData(["research", "batches"], []);

@@ -176,7 +176,7 @@ over any sentence above or in `research.md` that says otherwise.
 - Severities are `error`, `warn`, `info`. A result with no proposal, or no match, ranks as
   a returned suggestion; only a result that asks for input ranks as a question.
 - `revision` and the read share one lock; the UI forgets its held number when the event
-  stream reopens. `["review"]` does not reuse a read in flight, and more events refresh it
+  stream reopens. `["review"]` follows a read in flight with one more, and more events refresh it
   than D4 lists (all tag changes, bulk batches, settings, reconnect).
 - The page keeps the findings list for controls only. The next action of a request
   expands its row, where today's controls are; details load then.
