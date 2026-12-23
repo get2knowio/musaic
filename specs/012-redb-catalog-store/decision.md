@@ -288,7 +288,7 @@ claim the second series showed no cost).
   claim of a stable format.
 - The UI: no measure here is what a person sees.
 - Whether a better prototype design would remove the slower rows.
-- A pull request and CI run (the run that wrote this could not push).
+- CI results for the pull request (#439) on macOS and Windows: see the pull request; they are not recorded here.
 
 ## 9. The owner's answer
 

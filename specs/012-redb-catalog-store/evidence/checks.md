@@ -199,3 +199,7 @@ crate's dependencies only, so `redb` is not in the notices; the script itself wa
 ## Final gate
 
 PLACEHOLDER-FINAL-GATE
+
+## Follow-up issues
+
+Filed after the owner answered "stay": #440 (reuse prepared statements), #441 (connection per operation), #442 (ordered index for open findings), #443 (SQL outside `musaic-db`), #444 (a store measurement in CI).

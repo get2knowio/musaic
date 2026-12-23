@@ -89,7 +89,7 @@ If the server does not serve it by id (its branch is gone), fetch the pull reque
 first:
 
 ```bash
-git fetch origin pull/PLACEHOLDER-PR-NUMBER/head && git checkout c2ef25b1a6fed8dc558aea45d0fa6ca79c92d987
+git fetch origin pull/439/head && git checkout c2ef25b1a6fed8dc558aea45d0fa6ca79c92d987
 ```
 
 Run the procedure above from that checkout, with a fresh `prepare`.
