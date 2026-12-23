@@ -198,7 +198,15 @@ crate's dependencies only, so `redb` is not in the notices; the script itself wa
 
 ## Final gate
 
-PLACEHOLDER-FINAL-GATE
+On the tree without the prototype (commit `3236f25`), Linux, running as root, 2026-12-23:
+
+- `cargo fmt --all --check`: clean.
+- `cargo clippy --workspace --all-targets --locked -- -D warnings`: clean.
+- `cargo run -p musaic-cli --locked -- catalog --check`: passes.
+- `python3 -m unittest discover -s scripts/bench/store -p "test_*.py"`: 6 pass.
+- `cargo test --workspace --locked` with `unwritable_config_dir_exits_1` skipped (it hangs as root): 2017 passed, 17 failed, 7 ignored. The 17 are the tests that need a file the process cannot write, which root can always write; the same 17 fail on `main` in this container, and none is in a crate this change touches.
+- The frontend is untouched; its checks are left to CI.
+- macOS and Windows: CI on the pull request (#439).
 
 ## Follow-up issues
 
