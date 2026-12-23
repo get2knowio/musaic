@@ -210,7 +210,7 @@ const surfaces: { name: string; ui: () => ReactNode; jobs?: Job[]; act?: () => v
   { name: "Album panel, a proposal under review", ui: () => <AlbumPanel album={album} onClose={() => {}} />, jobs: [completed] },
   { name: "Album panel, a request waiting", ui: () => <AlbumPanel album={album} onClose={() => {}} />, jobs: [queued] },
   { name: "Album info", ui: () => <PropTable album={album} />, shows: "Reviewed" },
-  { name: "Resolution badge", ui: () => <ResolutionBadge albumId="a1" /> },
+  { name: "Resolution badge", ui: () => <ResolutionBadge album={album} resolution={resolution} /> },
   { name: "Research request badge", ui: () => <JobStatusBadge job={queued} />, shows: "Research request" },
   ...["no-cover-art", "unidentified-album", "tags-out-of-sync", "track-gaps"].map((check) => ({
     name: `Finding button, ${check}`,

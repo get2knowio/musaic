@@ -1,5 +1,5 @@
 //! `musaic/api/settings.py`: settings read / patch (keys in the OS
-//! keyring), prompts, UI preferences, database info, backup download, restore
+//! keyring), UI preferences, database info, backup download, restore
 //! upload and named snapshots.
 //!
 //! Every handler parses the request (a 422 before anything runs), calls one
@@ -25,26 +25,6 @@ use crate::state::AppState;
 
 pub async fn get_settings(State(st): State<AppState>) -> ApiResult {
     blocking(move || ok_value(render::settings(&st.ops().settings().get()?))).await?
-}
-
-/// `GET /api/prompts/acoustid`: `{"dismissed": bool}`.
-pub async fn acoustid_prompt(State(st): State<AppState>) -> ApiResult {
-    blocking(move || {
-        ok_value(render::acoustid_prompt(
-            st.ops().settings().acoustid_prompt()?,
-        ))
-    })
-    .await?
-}
-
-/// `POST /api/prompts/acoustid/dismiss`.
-pub async fn dismiss_acoustid_prompt(State(st): State<AppState>) -> ApiResult {
-    blocking(move || {
-        ok_value(render::acoustid_prompt(
-            st.ops().settings().dismiss_acoustid_prompt()?,
-        ))
-    })
-    .await?
 }
 
 /// `GET /api/ui-prefs`.

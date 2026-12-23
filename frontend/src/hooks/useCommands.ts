@@ -4,7 +4,7 @@
  * (mounted once in App) that takes commands from the native menu and tells
  * the menu what is available.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { useAlbumsSnapshot } from "@/hooks/useAlbumsSnapshot";
@@ -22,7 +22,6 @@ import {
   type CommandState,
 } from "@/lib/commands";
 import { canRevealInFileManager, hasNativeMenu, postMenuState } from "@/lib/desktop";
-import { getScanning, subscribeScanning } from "@/lib/rescanController";
 import { isScanActive, useScanActivity } from "@/lib/scanActivity";
 import { useTheme } from "@/lib/theme";
 
@@ -59,7 +58,6 @@ export function useCommandState(): CommandState {
   const libraryUrl = useRememberedLibraryUrl();
   const config = useLibraryConfig();
   const { data: albums } = useAlbumsSnapshot();
-  const rescanning = useSyncExternalStore(subscribeScanning, getScanning, getScanning);
   const scan = useScanActivity();
   const modalOpen = useModalOpen();
   const theme = useTheme();
@@ -74,13 +72,13 @@ export function useCommandState(): CommandState {
       search: location.search,
       libraryUrl,
       library,
-      scanning: rescanning || isScanActive(scan.phase),
+      scanning: isScanActive(scan.phase),
       modalOpen,
       canReveal: canRevealInFileManager(),
       theme,
       selection: albumId ? { id: albumId, album: album ? { id: album.id, missing_since: album.missing_since } : null } : null,
     }),
-    [location.pathname, location.search, libraryUrl, library, rescanning, scan.phase, modalOpen, theme, albumId, album],
+    [location.pathname, location.search, libraryUrl, library, scan.phase, modalOpen, theme, albumId, album],
   );
 }
 

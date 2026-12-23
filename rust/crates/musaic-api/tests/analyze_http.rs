@@ -171,7 +171,7 @@ impl World {
         )
         .await;
         assert_eq!(r.status, 200, "{}", r.text());
-        let scan = call(&app, "GET", "/api/scan/stream", None).await;
+        let scan = common::scan(&app).await;
         assert!(scan.text().contains("event: done"), "{}", scan.text());
         eventually("scan released the gate", || {
             st.gate().snapshot() == (0, false)

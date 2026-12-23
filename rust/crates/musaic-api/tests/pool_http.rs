@@ -90,7 +90,7 @@ async fn configure(app: &axum::Router, sb: &Sandbox) {
 }
 
 async fn scan(app: &axum::Router) -> String {
-    let r = call(app, "GET", "/api/scan/stream", None).await;
+    let r = common::scan(app).await;
     assert_eq!(r.status, 200);
     r.text()
 }

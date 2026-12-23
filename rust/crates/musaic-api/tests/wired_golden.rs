@@ -125,7 +125,7 @@ async fn wired_routes_replay_the_python_app() {
                 .status,
                 200
             );
-            let s = call(&app, "GET", "/api/scan/stream", None).await;
+            let s = common::scan(&app).await;
             assert!(s.text().contains("event: done"));
             for a in call(&app, "GET", "/api/albums", None).await.json()["albums"]
                 .as_array()

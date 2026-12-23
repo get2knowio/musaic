@@ -1,6 +1,6 @@
 //! SC-007: a stream the HTTP face sends is the rendering of what the operation
 //! reports. For the scan, one scan is followed through `ops().scan()` and through
-//! `GET /api/scan/stream`; for each run (analyze, apply, quick-fix-all and the
+//! `GET /api/scan/follow`; for each run (analyze, apply, quick-fix-all and the
 //! conversion) two identical copies of an album are driven, one through the
 //! operation's sink and one through the HTTP route, and the frames are equal in
 //! order once the two copies' paths and ids are normalised; for each feed the
@@ -25,6 +25,7 @@ use musaic_app::ops::Listening;
 use musaic_app::ops::analyze::AnalysisKind;
 use musaic_app::ops::apply::ApplyChanges;
 use musaic_app::ops::fixes::{BulkRun, ConvertEvent};
+use musaic_app::ops::scan::ScanFollow;
 use musaic_events::Event;
 use musaic_services::fingerprint::{CancelToken, Fingerprinter};
 use musaic_services::fingerprint_pool::PoolSleeper;
@@ -58,7 +59,7 @@ impl World {
         )
         .await;
         assert_eq!(r.status, 200, "{}", r.text());
-        let scan = call(&self.app, "GET", "/api/scan/stream", None).await;
+        let scan = common::scan(&self.app).await;
         assert!(scan.text().contains("event: done"), "{}", scan.text());
     }
 
@@ -258,7 +259,7 @@ impl PoolSleeper for NoSleep {
 
 /// One scan, followed through the operation and through the route. The scan is
 /// held in its first album until both have subscribed (each replays the scan's
-/// events from the first), so neither can start a scan of its own.
+/// events from the first), so both see the whole of it live.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_scan_stream_is_the_rendering_of_the_scan_events() {
     let sb = Sandbox::new();
@@ -291,10 +292,12 @@ async fn the_scan_stream_is_the_rendering_of_the_scan_events() {
     .await;
     assert_eq!(r.status, 200, "{}", r.text());
 
-    // The operation starts the scan; the route's response is returned once its
-    // subscription exists, and then joins it.
-    let sub = st.ops().scan().subscribe(false).expect("scan subscription");
-    let resp = app.clone().oneshot(get("/api/scan/stream")).await.unwrap();
+    // The route's response is returned once its subscription exists.
+    st.ops().scan().start(false).expect("scan started");
+    let ScanFollow::Following(sub) = st.ops().scan().follow() else {
+        panic!("a scan runs: there is one to follow");
+    };
+    let resp = app.clone().oneshot(get("/api/scan/follow")).await.unwrap();
     assert_eq!(resp.status().as_u16(), 200);
     release.store(true, Ordering::SeqCst);
 

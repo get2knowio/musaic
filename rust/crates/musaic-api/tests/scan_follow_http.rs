@@ -1,6 +1,5 @@
-//! `GET /api/scan/follow` (issue #332): the scan stream for a reader that
-//! only watches. Unlike `/api/scan/stream`, it never starts a scan: with no
-//! scan since startup it answers one `idle` event and closes; after a scan
+//! `GET /api/scan/follow` (issue #332): the scan's events for a reader
+//! that only watches. It never starts a scan: with no scan since startup it answers one `idle` event and closes; after a scan
 //! it replays that scan to its terminal event. Not a route of the Python app
 //! (`EXTRA_ROUTES`), so nothing is recorded.
 
@@ -68,7 +67,7 @@ async fn follow_after_a_scan_replays_it_to_its_end_and_starts_no_other() {
     let sb = Sandbox::new();
     let app = router(sb.state_no_lifespan());
     configure(&app, &sb).await;
-    let scan = call(&app, "GET", "/api/scan/stream", None).await.text();
+    let scan = common::scan(&app).await.text();
     assert!(scan.contains("event: done"), "{scan}");
     let mut ended = status(&app).await;
     for _ in 0..2000 {

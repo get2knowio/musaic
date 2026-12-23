@@ -1,3 +1,5 @@
+import { useId } from "react";
+import { ACTION_EFFECTS } from "@/lib/actionEffects";
 import { Activity, BarChart3, Loader2, RotateCcw, Sparkles, XCircle } from "lucide-react";
 import { toast } from "sonner";
 
@@ -46,9 +48,15 @@ export default function AudioAnalysis({ albumId, tracks }: AudioAnalysisProps) {
     });
   };
 
+  const effectId = useId();
+
   return (
     <div className="px-4 py-3 space-y-3">
+      <p id={effectId} className="text-xs text-fg-3 leading-relaxed">
+        {ACTION_EFFECTS.analysis.statement}
+      </p>
       <AnalysisCard
+        describedBy={effectId}
         icon={<Activity className="w-3.5 h-3.5" />}
         title="BPM"
         subtitle="librosa beat-tracking · 22 kHz mono"
@@ -62,6 +70,7 @@ export default function AudioAnalysis({ albumId, tracks }: AudioAnalysisProps) {
         warnings={warningsFor("bpm")}
       />
       <AnalysisCard
+        describedBy={effectId}
         icon={<BarChart3 className="w-3.5 h-3.5" />}
         title="ReplayGain"
         subtitle="pyloudnorm · −18 LUFS reference (EBU R128)"
@@ -88,8 +97,9 @@ export default function AudioAnalysis({ albumId, tracks }: AudioAnalysisProps) {
 
 function AnalysisCard({
   icon, title, subtitle, complete, total, actionLabel, onAction, disabled,
-  running, progress, warnings, extra,
+  running, progress, warnings, extra, describedBy,
 }: {
+  describedBy: string;
   icon: React.ReactNode;
   title: string;
   subtitle: string;
@@ -135,6 +145,7 @@ function AnalysisCard({
         <button
           type="button"
           onClick={onAction}
+          aria-describedby={describedBy}
           disabled={disabled || running}
           className="h-7 px-2.5 border border-line rounded text-xs text-fg-2 hover:bg-bg-3 hover:text-fg transition disabled:opacity-60 inline-flex items-center gap-1.5 shrink-0"
         >

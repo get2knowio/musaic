@@ -57,8 +57,8 @@
     {
       "label": "scan stream unconfigured",
       "request": {
-        "method": "GET",
-        "path": "/api/scan/stream"
+        "method": "POST",
+        "path": "/api/scan/start"
       },
       "response": {
         "headers": {
@@ -468,8 +468,8 @@
     {
       "label": "scan stream gone dir",
       "request": {
-        "method": "GET",
-        "path": "/api/scan/stream"
+        "method": "POST",
+        "path": "/api/scan/start"
       },
       "response": {
         "headers": {
@@ -540,8 +540,9 @@
     {
       "label": "scan stream first",
       "request": {
+        "after": "POST /api/scan/start",
         "method": "GET",
-        "path": "/api/scan/stream"
+        "path": "/api/scan/follow"
       },
       "response": {
         "headers": {
@@ -582,8 +583,9 @@
     {
       "label": "scan stream again (new incremental scan)",
       "request": {
+        "after": "POST /api/scan/start",
         "method": "GET",
-        "path": "/api/scan/stream"
+        "path": "/api/scan/follow"
       },
       "response": {
         "headers": {

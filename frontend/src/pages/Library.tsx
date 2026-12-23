@@ -1,20 +1,20 @@
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Disc3, FolderX, RotateCcw, TriangleAlert } from "lucide-react";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import FilterBar from "@/components/FilterBar";
-import AcoustidPrompt from "@/components/AcoustidPrompt";
-import FirstScanReport from "@/components/FirstScanReport";
+import ScanStatus, { useScanStatus } from "@/components/ScanStatus";
 import TileGrid from "@/components/TileGrid";
 import AlbumList from "@/components/AlbumList";
 import AlbumPanel from "@/components/DetailSheet";
 import {
   findAlbumTile,
+  focusAlbumListOrMain,
   focusAlbumTileOrMain,
   focusMain,
 } from "@/components/DetailSheet/panelFocus";
 import { panelFillsRow } from "@/components/DetailSheet/layout";
-import { albumOpenedFrom } from "@/hooks/useRememberedLibraryUrl";
+import { albumOpenedFrom, isRememberedLibraryUrl } from "@/hooks/useRememberedLibraryUrl";
 import { useChecks } from "@/hooks/useChecks";
 import { reviewViewName } from "@/lib/reviewLinks";
 import {
@@ -29,7 +29,9 @@ import { hasNativeFolderPicker, libraryPathHelp } from "@/lib/desktop";
 import { useLibraryConfig } from "@/hooks/useLibraryConfig";
 import { useElementWidth } from "@/hooks/useElementWidth";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import { toast } from "sonner";
 import { useScanStream } from "@/hooks/useScanStream";
+import { scanReturnedFolder } from "@/lib/scanSession";
 import { useDelegatedWork } from "@/hooks/useDelegatedWork";
 import { useJobs, useActiveJobAlbumMap } from "@/hooks/useJobs";
 import {
@@ -56,7 +58,16 @@ export default function LibraryPage() {
   usePageTitle("Library");
   const config = useLibraryConfig();
   const enabled = config.data?.exists === true;
-  const { albums: scannedAlbums, scan, libraryDir, rescan, snapshotSyncs } = useScanStream({ enabled });
+  const { albums: scannedAlbums, scan, libraryDir, loaded, snapshotSyncs } = useScanStream({
+    enabled,
+    folder: config.data?.library_dir,
+  });
+  const scanShown = useScanStatus({
+    // Not a count while the list is unread, also when reading it failed.
+    albumCount: loaded ? scannedAlbums.length : null,
+    scannedAt: scan.scannedAt,
+    folder: config.data?.library_dir ?? "",
+  });
 
   // Local overrides from apply flow — when the sheet emits an updated album,
   // we splice it into the scanned list so the tile reflects the change without
@@ -146,6 +157,10 @@ export default function LibraryPage() {
   // with the same filters (a direct album link). Focus goes to the album's
   // tile, or to <main> when leaving the page or the tile is filtered out.
   const openedFrom = albumId ? albumOpenedFrom(location.key) : null;
+  const isDetour = useCallback(
+    () => !!albumId && albumOpenedFrom(location.key) !== null,
+    [albumId, location.key],
+  );
   const { data: checks = [] } = useChecks();
   const returnLabel = openedFrom
     ? `Back to ${originName(openedFrom, (id) => checks.find((c) => c.meta.id === id)?.meta.label ?? id)}`
@@ -164,6 +179,26 @@ export default function LibraryPage() {
     }
   }, [albumId, location.key, location.search, navigate]);
 
+  // The removed album's tile stays until the list is read again, so focus
+  // goes to the list, not the tile. After a tick: until the confirmation
+  // dialog is gone it takes focus back.
+  const focusListNext = useRef(false);
+  const closeRemoved = useCallback(() => {
+    if (albumOpenedFrom(location.key)) {
+      focusMain();
+      navigate(-1);
+    } else {
+      focusListNext.current = true;
+      navigate(`/library${withoutFinding(location.search)}`);
+    }
+  }, [location.key, location.search, navigate]);
+  useEffect(() => {
+    if (albumId || !focusListNext.current) return;
+    focusListNext.current = false;
+    gridRef.current?.removeAttribute("inert");
+    setTimeout(focusAlbumListOrMain, 0);
+  }, [albumId]);
+
   // The panel went away some other way (browser Back) while it held focus:
   // the focus fell to <body>; put it on the album's tile instead.
   const lastOpenId = useRef<string | undefined>(undefined);
@@ -178,10 +213,19 @@ export default function LibraryPage() {
   // Keep the open album's tile in view: on deep-link opens, when the grid
   // reflows narrower as the panel appears, and when the grid comes back from
   // under a full-width panel. Not while covered: the grid keeps its scroll.
+  // Nor on the way back to the Library with an album open: the list's own
+  // position is restored then, which may be away from that album.
   const openTileListed = !!openId && filtered.some((a) => a.id === openId);
+  const [returnedTo] = useState(() =>
+    albumId && isRememberedLibraryUrl(location.pathname + location.search) ? albumId : null,
+  );
+  const keepScrollFor = useRef(returnedTo);
   useEffect(() => {
     if (!openId || !openTileListed || panelCoversGrid) return;
     const raf = requestAnimationFrame(() => {
+      const keep = keepScrollFor.current === openId;
+      keepScrollFor.current = null;
+      if (keep) return;
       findAlbumTile(openId, gridRef.current ?? document)?.scrollIntoView?.({ block: "nearest" });
     });
     return () => cancelAnimationFrame(raf);
@@ -214,6 +258,23 @@ export default function LibraryPage() {
     return () => window.removeEventListener("keydown", onKey);
   }, [openId, panelCoversGrid]);
 
+  // A folder was saved here: focus goes to the list it brings.
+  const [focusList, setFocusList] = useState(false);
+  const onFolderSaved = useCallback(() => setFocusList(true), []);
+  useEffect(() => {
+    if (!focusList || !gridRef.current) return;
+    gridRef.current.focus();
+    setFocusList(false);
+  }, [focusList, config.data]);
+
+  // "Check again" on an unreachable folder.
+  const checkFolderAgain = async () => {
+    const { data } = await config.refetch();
+    if (!data) return;
+    const r = await scanReturnedFolder(data);
+    if (r?.outcome === "refused") toast.error("Couldn't start the scan", { description: r.reason });
+  };
+
   // ---- Empty / loading shells -------------------------------------------
 
   if (config.isLoading) {
@@ -243,7 +304,7 @@ export default function LibraryPage() {
   }
 
   if (!config.data.library_dir) {
-    return <NoLibraryConfigured />;
+    return <NoLibraryConfigured onSaved={onFolderSaved} />;
   }
 
   if (!config.data.exists) {
@@ -251,7 +312,8 @@ export default function LibraryPage() {
       <LibraryFolderUnreachable
         dir={config.data.library_dir}
         retrying={config.isFetching}
-        onRetry={() => void config.refetch()}
+        onRetry={() => void checkFolderAgain()}
+        onSaved={onFolderSaved}
       />
     );
   }
@@ -268,12 +330,18 @@ export default function LibraryPage() {
         scannedAt={scan.scannedAt}
         activeFilterLabel={filterKey ? collectionName(filterKey) : undefined}
       />
-      <FirstScanReport albumCount={albums.length} onScanAgain={() => void rescan()} />
-      <AcoustidPrompt scannedAt={scan.scannedAt} />
+      {/* Above the list, outside what an album panel makes inert. */}
+      <ScanStatus shown={scanShown} onRefused={() => void config.refetch()} />
       <div ref={rowRef} className="relative flex-1 min-h-0 flex">
-        <ScrollPersistedArea ref={gridRef} inert={panelCoversGrid} storageKey={`mm.library.scroll.${view}`}>
-          {albums.length === 0 && scan.status === "done" ? (
-            <EmptyLibrary dir={libraryDir ?? config.data.library_dir} />
+        <ScrollPersistedArea
+          ref={gridRef}
+          inert={panelCoversGrid}
+          storageKey={`mm.library.scroll.${view}`}
+          complete={loaded && !scan.canCancel}
+          isDetour={isDetour}
+        >
+          {scanShown.kind === "verified-empty" ? (
+            <EmptyLibrary dir={libraryDir ?? config.data.library_dir} onSaved={onFolderSaved} />
           ) : filtered.length === 0 && (query || filterKey) ? (
             <EmptyFilter
               query={query}
@@ -300,8 +368,10 @@ export default function LibraryPage() {
             album={openAlbum}
             focusFindingId={findingId}
             onClose={closePanel}
+            onRemoved={closeRemoved}
             returnLabel={returnLabel}
             onAlbumUpdated={onAlbumUpdated}
+            lastScanned={scan.scannedAt}
             availableWidth={rowWidth}
             listMinWidth={GRID_MIN_WIDTH}
           />
@@ -318,16 +388,18 @@ export default function LibraryPage() {
  * window the native picker is the one primary action (choosing saves and
  * starts the scan; there is no Save step), with a typed path a link away;
  * in a browser the text field is the way in. A saved, existing directory
- * flips the config query, this page renders the grid, and its scan stream
- * opens straight away (useScanStream).
+ * flips the config query and this page renders the grid; the form starts
+ * the scan (lib/scanSession.ts).
  */
-function NoLibraryConfigured() {
+function NoLibraryConfigured({ onSaved }: { onSaved: () => void }) {
   const native = hasNativeFolderPicker();
   return (
-    <LibraryShell icon={<Disc3 className="w-9 h-9" />} title="Configure your library">
+    <LibraryShell icon={<Disc3 className="w-9 h-9" />} title="Where's your music?">
       <p className="text-md text-fg-3 leading-relaxed">
-        Point Musaic at a folder containing your album directories.
-        Subfolders with FLAC files are treated as albums.
+        Each album is a folder of FLAC files, anywhere inside the folder you choose.
+      </p>
+      <p className="text-sm text-fg-3 mt-2 leading-relaxed">
+        Scanning only reads your files. It never changes, moves or deletes them.
       </p>
       <div className="flex flex-wrap items-center justify-center gap-2 mt-5">
         <LibraryPathForm
@@ -335,6 +407,7 @@ function NoLibraryConfigured() {
           inputClassName="w-80 max-w-full"
           pickerLabel="Choose music folder…"
           manual={native ? "on-request" : "shown"}
+          onSaved={onSaved}
         />
       </div>
       {!native && <p className="text-xs text-fg-4 mt-2">{libraryPathHelp()}</p>}
@@ -344,35 +417,38 @@ function NoLibraryConfigured() {
 
 /** A folder is configured but is not there now: most often a drive that
  *  is not connected. Nothing in the library is touched; once the folder is
- *  back, Try again shows it. Reconnecting is the lead; choosing another
+ *  back, Check again shows it and scans it if nothing has been scanned. Reconnecting is the lead; choosing another
  *  folder is a separate, secondary action (Change folder…). */
 function LibraryFolderUnreachable({
   dir,
   retrying,
   onRetry,
+  onSaved,
 }: {
   dir: string;
   retrying: boolean;
   onRetry: () => void;
+  onSaved: () => void;
 }) {
   return (
-    <LibraryShell icon={<FolderX className="w-9 h-9" />} title="Library folder not found">
+    <LibraryShell icon={<FolderX className="w-9 h-9" />} title="Can't reach your music folder">
       <p className="text-md text-fg-3 leading-relaxed">
-        Musaic can't reach the library folder:{" "}
+        Last used folder:{" "}
         <code className="mono text-fg-2 break-all">{dir}</code>
       </p>
       <p className="text-sm text-fg-3 mt-2 leading-relaxed">
-        If it is on an external or network drive, connect the drive and try again. Your albums, tags and
+        If it is on an external or network drive, connect the drive and check again. Your albums, tags and
         findings are kept while the folder is away.
       </p>
       <div className="mt-5">
-        <RetryButton retrying={retrying} onRetry={onRetry} label="Try again" />
+        <RetryButton retrying={retrying} onRetry={onRetry} label="Check again" />
       </div>
       <p className="text-sm text-fg-3 mt-6 mb-2">The library has moved for good?</p>
       <div className="flex flex-wrap items-center justify-center gap-2">
         <LibraryPathForm
           initial={dir}
           inputClassName="w-80 max-w-full"
+          onSaved={onSaved}
           pickerLabel="Change folder…"
           pickerEmphasis="secondary"
           manual="on-request"
@@ -446,7 +522,7 @@ function LibraryShell({
 /** The folder is there and the scan finished, but found no album: offer
  *  another folder right here (the picker in the desktop window, the path
  *  field in a browser). */
-function EmptyLibrary({ dir }: { dir: string | null }) {
+function EmptyLibrary({ dir, onSaved }: { dir: string | null; onSaved: () => void }) {
   const native = hasNativeFolderPicker();
   return (
     <div className="grid place-items-center h-full text-center px-8 py-16">
@@ -455,7 +531,7 @@ function EmptyLibrary({ dir }: { dir: string | null }) {
         <p className="text-sm text-fg-3 leading-relaxed">
           {dir ? (
             <>
-              Musaic looked through <code className="mono text-fg-2 break-all">{dir}</code> and found no
+              Musaic read <code className="mono text-fg-2 break-all">{dir}</code> and found no
               folders with FLAC files.
             </>
           ) : (
@@ -467,6 +543,7 @@ function EmptyLibrary({ dir }: { dir: string | null }) {
           <LibraryPathForm
             initial={dir ?? ""}
             inputClassName="w-80 max-w-full"
+            onSaved={onSaved}
             pickerLabel="Choose another folder…"
             manual="on-request"
             manualLabel={native ? "Enter a path manually" : "Choose another folder…"}
@@ -541,18 +618,27 @@ function originName(from: string, checkLabel: (id: string) => string): string {
 
 /**
  * Wraps a scrollable region and saves/restores its scrollTop in
- * sessionStorage. Belt-and-suspenders: the route restructure should keep
- * LibraryPage mounted so DOM scroll is naturally preserved, but if React
- * Router ever decides to remount (e.g. dev-time hot reload), this brings
- * the user back to where they were. Also survives an explicit page reload.
+ * sessionStorage, so leaving the Library and coming back (or a reload) finds
+ * the same place. The position is restored once, when the content first has
+ * the height for it; until then the clamped offset of a short list is not
+ * stored over it. A complete list that no longer has the height (albums gone,
+ * a larger window) goes as far down as it can. An album opened from another
+ * page scrolls the list to itself; that is not where the collector left it.
  */
 function ScrollPersistedArea({
   storageKey,
+  complete,
+  isDetour,
   children,
   ref: outerRef,
   inert = false,
 }: {
   storageKey: string;
+  /** The list is loaded and no scan is adding to it. */
+  complete: boolean;
+  /** Whether the page shows an album opened from elsewhere. Asked at each
+   *  scroll: the visit is noted only after this has rendered. */
+  isDetour: () => boolean;
   children: React.ReactNode;
   ref?: React.Ref<HTMLDivElement>;
   /** Covered by a full-width album panel: out of the tab order and the
@@ -561,34 +647,66 @@ function ScrollPersistedArea({
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useImperativeHandle(outerRef, () => ref.current as HTMLDivElement);
+  const pending = useRef<number | null>(null);
+
+  useLayoutEffect(() => {
+    // 0 is a position too: the element is shared by both views, so the other
+    // view's offset has to be undone.
+    const saved = parseInt(sessionStorage.getItem(storageKey) ?? "", 10);
+    pending.current = Number.isNaN(saved) ? null : saved;
+  }, [storageKey]);
+
+  // After every render: the content may have just arrived.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || pending.current === null) return;
+    if (el.scrollHeight - el.clientHeight >= pending.current) {
+      el.scrollTop = pending.current;
+      pending.current = null;
+    }
+  });
+
+  // A complete list still too short stays so: go to its end (the browser
+  // clamps). Two frames on, since rows get their final height only once their
+  // width is measured (useElementWidth), after the first.
+  useEffect(() => {
+    if (!complete) return;
+    let raf = requestAnimationFrame(() => {
+      raf = requestAnimationFrame(() => {
+        const el = ref.current;
+        if (!el || pending.current === null || el.scrollHeight <= el.clientHeight) return;
+        el.scrollTop = pending.current;
+        pending.current = null;
+      });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [complete, storageKey]);
 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    // Restore saved position on mount (rAF so children have laid out first).
-    const saved = sessionStorage.getItem(storageKey);
-    if (saved) {
-      requestAnimationFrame(() => {
-        el.scrollTop = parseInt(saved, 10) || 0;
-      });
-    }
-    let raf: number | null = null;
     const onScroll = () => {
-      if (raf !== null) cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(() => {
-        sessionStorage.setItem(storageKey, String(el.scrollTop));
-      });
+      // A scroll of a list that can be scrolled is the collector's.
+      if (pending.current !== null && el.scrollHeight <= el.clientHeight) return;
+      pending.current = null;
+      if (isDetour()) return;
+      sessionStorage.setItem(storageKey, String(el.scrollTop));
     };
     el.addEventListener("scroll", onScroll, { passive: true });
-    return () => {
-      el.removeEventListener("scroll", onScroll);
-      if (raf !== null) cancelAnimationFrame(raf);
-    };
-  }, [storageKey]);
+    return () => el.removeEventListener("scroll", onScroll);
+  }, [storageKey, isDetour]);
 
   return (
-    // tabIndex -1: F6 can land here when no tile is rendered.
-    <div ref={ref} tabIndex={-1} inert={inert} className="flex-1 min-w-0 overflow-y-auto outline-none">
+    // tabIndex -1: F6 and a closing panel can land here when no tile does.
+    <div
+      ref={ref}
+      tabIndex={-1}
+      role="region"
+      aria-label="Albums"
+      data-library-list
+      inert={inert}
+      className="flex-1 min-w-0 overflow-y-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+    >
       {children}
     </div>
   );

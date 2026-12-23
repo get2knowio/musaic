@@ -123,7 +123,7 @@ async fn setup(w: &World, g: &Value) {
     );
     std::fs::remove_dir_all(w.lib.join("Gamma - Three [FLAC]")).unwrap();
     assert_eq!(w.post("/api/scan/rescan", None).await.status, 200);
-    let s = w.get("/api/scan/stream").await;
+    let s = w.get("/api/scan/follow").await;
     assert!(s.text().contains("event: done"), "{}", s.text());
     for e in std::fs::read_dir(w.lib.join("Delta - Four [FLAC]")).unwrap() {
         let p = e.unwrap().path();

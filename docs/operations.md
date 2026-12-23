@@ -55,17 +55,21 @@ requirement FR-019.
 ## The inventory
 
 The table below has one row per row of `musaic_api::route_table()`, in registration order.
-**114 rows**: 67 routes of the Python app (its provider list, queue resume, job retry and
+**113 rows**: 66 routes of the Python app (its provider list, queue resume, job retry and
 acted-on routes are removed: Musaic has no built-in model, research goes to an assistant
-the user added), the 45 `EXTRA_ROUTES` (the agent bridge's routes among them), and 2 routing aliases
-(`DELETE /api/ai/jobs/stream`, `POST /api/ai/jobs/active/{album_id}`). **110 rows are
+the user added; its `GET /api/scan/stream`, which started a scan on connect, is retired), the 45 `EXTRA_ROUTES` (the agent bridge's routes among them), and 2 routing aliases
+(`DELETE /api/ai/jobs/stream`, `POST /api/ai/jobs/active/{album_id}`). **109 rows are
 operation-bearing** (each names exactly one operation, which `operations_inventory.rs`
 checks); 4 are HTTP face only (the two aliases and the two static-file routes).
-**11 rows are streamed**: the scan and its follow-only reader, 5 runs (apply, cover upload, analyze, quick-fix-all and
+**10 rows are streamed**: the scan (`scan.follow`), 5 runs (apply, cover upload, analyze, quick-fix-all and
 the conversion, which streams only when asked) and 4 feeds (library events, fingerprint
-pool, check runs, research requests as job cards). That is 11 streamed operations by name; `apply_changes` and
-`upload_cover` are two entry points to one apply run (one event type), and `scan.follow`
-reads the same scan stream as `scan.subscribe`, so there are nine distinct streams.
+pool, check runs, research requests as job cards). That is 10 streamed operations by name; `apply_changes` and
+`upload_cover` are two entry points to one apply run (one event type), so there are nine
+distinct streams.
+
+Who starts a scan and who watches one: watchers use `scan.follow`, which starts nothing;
+starters use `scan.start` or `scan.rescan`. No `GET` starts a scan
+(`musaic-api/tests/scan_start_http.rs`).
 
 Columns: method, path, group, classification (thin adapter, or carries behaviour), what
 moves into the operation (or stays HTTP, where said), operation, result type, `OpError`
@@ -91,20 +95,19 @@ is `{*full_path}` and a path parameter keeps its name). Further cells are free t
 | `GET` | `/api/library-events/stream` | system | carries behaviour | stream assembly: relay connect before the response, `ready` frame first, ping | `system.library_events` | LibraryEvents (subscription yielding LibraryEvent: name and payload as the relay renders them) | none | feed | default |
 | `GET` | `/api/fingerprint-pool/status` | system | thin adapter | body construction | `system.pool_status` | PoolState | none | no | default |
 | `GET` | `/api/fingerprint-pool/stream` | system | carries behaviour | stream assembly: subscribe before the first read, coalesce, keepalive frame | `system.pool_feed` | Feed of PoolState | none | feed | default |
-| `GET` | `/api/scan/stream` | scan | carries behaviour | guard; library check; start-or-join the scan; stream assembly | `scan.subscribe` | ScanSubscription | Busy, NoLibrary, Internal | scan | query 422, guard, library configured and present, subscribe (a guard not needed is released at once) |
+| `POST` | `/api/scan/start` | scan | thin adapter | body construction (the scan state); starts a scan unless one runs, and streams nothing | `scan.start` | ScanState | Busy, NoLibrary, Internal | no | guard, then library check (no body to validate) |
 | `POST` | `/api/scan/rescan` | scan | carries behaviour | guard; library check; snapshot drop; start scan; body construction | `scan.rescan` | RescanStarted (library folder and ScanState) | Busy, NoLibrary, Internal | no | guard, then library check (no body to validate) |
 | `POST` | `/api/scan/cancel` | scan | thin adapter | body construction (`outcome`, `scan`); no guard, works during a restore | `scan.cancel` | CancelOutcome with ScanState | none | no | default |
 | `GET` | `/api/scan/follow` | scan | thin adapter | join the running scan or replay the last one, never start one (`Idle` with no scan since startup, rendered as one `idle` event); no guard, no library check, works during a restore | `scan.follow` | ScanFollow (Following ScanSubscription, or Idle ScanState) | none | scan | default |
 | `GET` | `/api/albums/{album_id}` | library | carries behaviour | library check in the handler; body construction | `library.album` | AlbumRecord | NoLibrary, NotFound, Internal | no | library configured, album |
-| `DELETE` | `/api/albums/{album_id}` | library | carries behaviour | guard; publish (inside `library_ops`); body construction (`ok`, `deleted_album_id`) | `library.remove_album` | DeletedAlbum | Busy, NoLibrary, NotFound, Internal | no | guard, library, album |
+| `DELETE` | `/api/albums/{album_id}` | library | carries behaviour | guard; the refusals (a scan running, unresolved research) and publish (inside `library_ops`); body construction (`ok`, `deleted_album_id`) | `library.remove_album` | DeletedAlbum | Busy, NotFound (also without a library), Conflict (scan running or folders being changed, album present, research unresolved), Internal | no | guard, album, scan running, album Missing, research unresolved. Scans are held off until the row is gone |
 | `GET` | `/api/albums/{album_id}/cover` | library | carries behaviour | album resolve; full-or-thumb choice; embedded-cover bytes. Stays HTTP: ETag, If-None-Match, 304, Cache-Control, file response | `library.cover` | CoverImage (path or bytes, mime) | NoLibrary, NotFound, Failed | no | album, then cover (404 when none) |
 | `GET` | `/api/albums/{album_id}/tracks` | library | carries behaviour | album resolve; body construction (`album_id`, `tracks`) | `library.tracks` | TrackList of TrackRecord | NoLibrary, NotFound, Failed | no | default |
 | `POST` | `/api/albums/{album_id}/mb-anchor/clear` | library | carries behaviour | guard; publish (inside `library_ops`); body construction (`blocked_mbid`) | `library.clear_mb_anchor` | ClearedAnchor | Busy, NoLibrary, NotFound, Failed, Internal | no | guard, library, album |
-| `GET` | `/api/albums/{album_id}/resolution` | library | carries behaviour | guard although a read (it can store fingerprints and an anchor); album resolve; wording of the notes | `library.resolution` | Resolution | Busy, NoLibrary, NotFound, Failed, Internal | no | query 422, guard, album |
+| `GET` | `/api/albums/{album_id}/resolution` | library | carries behaviour | guard although a read (it can store fingerprints and an anchor); album resolve; wording of the notes; says `incomplete` when a catalog request failed and `audio_incomplete` when matching by audio did not finish. Called only when someone asks for a lookup | `library.resolution` | Lookup (resolution, whether it is incomplete, whether the audio match is) | Busy, NoLibrary, NotFound, Failed, Internal | no | query 422, guard, album |
+| `GET` | `/api/albums/{album_id}/resolution/stored` | library | thin adapter | body construction (the resolution, or `null`); no guard, no network, no write. Opening an album reads this | `library.stored_resolution` | Option<Resolution> | NoLibrary, NotFound, Failed, Internal | no | library, then album |
 | `GET` | `/api/settings` | settings | carries behaviour | body construction (`keys_pending_removal` inserted after `keyring_available`, now in `SettingsRecord::new`); the retired model-provider, queue and key fields are not in the body | `settings.get` | SettingsRecord | Internal | no | default |
 | `PATCH` | `/api/settings` | settings | carries behaviour | guard; range validation (in the service); fingerprint pool kick when an AcoustID key was set; body construction; a retired model-provider, queue or key name is ignored like any unknown key (nothing written, no `SettingsChanged`) | `settings.patch` | SettingsRecord | Rejected, Busy, Unavailable, Internal | no | body 422, guard, apply, kick pool, body. Values are checked after the guard (a restore running answers 409 even for a bad value, as the route always did) |
-| `GET` | `/api/prompts/acoustid` | settings | thin adapter | body construction | `settings.acoustid_prompt` | AcoustidPrompt | Internal | no | default |
-| `POST` | `/api/prompts/acoustid/dismiss` | settings | carries behaviour | guard; publish `SettingsChanged` in the handler; body construction | `settings.dismiss_acoustid_prompt` | AcoustidPrompt | Busy, Internal | no | guard, write, publish |
 | `GET` | `/api/ui-prefs` | settings | thin adapter | body construction (range filtering of stored values) | `settings.ui_prefs` | UiPrefs | Internal | no | default |
 | `PUT` | `/api/ui-prefs` | settings | carries behaviour | meaning validation (400s) before the guard; guard; writes; publish `SettingsChanged` only when something was written; body construction | `settings.set_ui_prefs` | UiPrefs | Rejected, Busy, Internal | no | body must be an object (400, stays in the handler), field meaning (400, in the operation, in body order), guard, write, publish |
 | `GET` | `/api/db/info` | database | carries behaviour | takes the database gate for reading; body construction | `database.info` | DbInfo | Internal | no | default |
@@ -229,7 +232,7 @@ take the guard before the meaning validation, listed per row and below).
 - The desktop shell's reveal-in-file-manager finds the album folder with
   `library.album_folder` (the same lookup as the tracks route), so the shell goes through
   `ops` like the HTTP face.
-- `App::start_scan` and `App::scan_and_subscribe` are `pub(crate)`: only `ops/scan.rs` calls them.
+- `App::start_scan` is `pub(crate)`: only `ops/scan.rs` calls them.
 
 - `POST /api/checks/{check_id}/run` takes the guard before it checks the scope (400) and the
   library (409), so a restore running answers 409 even for a bad scope. The lifecycle in
@@ -465,7 +468,7 @@ take the guard before the meaning validation, listed per row and below).
 `AppState::begin_work` and `begin_work_as` are gone; the work gate is reached only inside an
 operation (`self.app.gate().begin_work()`), and `thin_handlers.rs` bans `begin_work` in any
 file under `routes/`. The guard-taking helpers are `pub(crate)`: `start_scan`,
-`scan_and_subscribe`, `cancel_scan`, `cancel_scan_and_wait`, `with_apply_env`,
+`cancel_scan`, `cancel_scan_and_wait`, `with_apply_env`,
 `with_analyze_env`, `with_tag_env`, `with_fix_env`.
 These stay `pub`, because an existing test or another crate calls them:
 

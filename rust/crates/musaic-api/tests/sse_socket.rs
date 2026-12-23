@@ -194,7 +194,8 @@ async fn scan_stream_replays_buffer_and_survives_disconnect() {
     .await;
     cfg.until("\"exists\":true", 5).await;
 
-    let mut a = Client::open(addr, "GET", "/api/scan/stream", None).await;
+    st.ops().scan().start(false).unwrap();
+    let mut a = Client::open(addr, "GET", "/api/scan/follow", None).await;
     a.until("event: start\ndata: {\"library_dir\": ", 5).await;
     a.until("event: progress\ndata: {\"scanned\": 2, \"total\": 13}", 5)
         .await;
@@ -202,7 +203,7 @@ async fn scan_stream_replays_buffer_and_survives_disconnect() {
     assert!(st.scan().is_running());
 
     // A late subscriber gets the buffer from seq 0: start first.
-    let mut b = Client::open(addr, "GET", "/api/scan/stream", None).await;
+    let mut b = Client::open(addr, "GET", "/api/scan/follow", None).await;
     b.until("event: progress\ndata: {\"scanned\": 3, \"total\": 13}", 5)
         .await;
     let body = &b.seen[b.seen.find("\r\n\r\n").unwrap()..];
@@ -235,7 +236,8 @@ async fn apply_completes_when_the_client_disconnects() {
     )
     .await;
     cfg.until("\"exists\":true", 5).await;
-    let mut scan = Client::open(addr, "GET", "/api/scan/stream", None).await;
+    st.ops().scan().start(false).unwrap();
+    let mut scan = Client::open(addr, "GET", "/api/scan/follow", None).await;
     scan.until("event: done", 10).await;
     let conn = rusqlite::Connection::open(st.db_path()).unwrap();
     let (id, genre): (String, Option<String>) = conn

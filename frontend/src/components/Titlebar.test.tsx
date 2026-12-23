@@ -15,11 +15,11 @@ vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }))
 
 import FilterBar from "@/components/FilterBar";
 import Titlebar from "@/components/Titlebar";
-import { setScanning } from "@/lib/rescanController";
+import { noteScanStarting, resetScanActivity } from "@/lib/scanActivity";
 import type { AppConfig } from "@/lib/types";
 
 afterEach(() => {
-  setScanning(false);
+  resetScanActivity();
   vi.unstubAllGlobals();
 });
 
@@ -47,7 +47,7 @@ function renderChrome() {
 
 describe("Rescan while a scan runs", () => {
   it("keeps its name and is disabled, so only the Activity control says Scanning", () => {
-    setScanning(true);
+    noteScanStarting();
     renderChrome();
     const header = within(screen.getByRole("banner"));
     const rescan = header.getByRole("button", { name: "Rescan" });

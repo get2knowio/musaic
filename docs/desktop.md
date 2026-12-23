@@ -133,6 +133,26 @@ app menu, so there only the close button, the last window and signals apply.
   for development and tests and is refused unless the config dir is under the
   system temp dir or a directory named `work`.
 
+## First run, the startup scan and a folder that is away
+
+**First run.** With no music folder set, the window asks "Where's your music?", says that
+each album is a folder of FLAC files anywhere inside the chosen folder and that scanning
+only reads files, and offers **Choose music folder…** (the system panel) with a typed path
+a link away. Choosing saves the folder and starts the first scan.
+
+**The startup scan** is decided once per session, from the server and not from the page
+that happens to be open: when the configured folder is there and no scan has run since the
+app started (`GET /api/scan/status` answers `idle`), the UI starts one
+(`POST /api/scan/start`); a running scan is joined; a finished one is left alone, except
+after a database restore, whose reload starts one scan of the restored library. Opening an
+album, moving between pages or losing the event connection starts nothing: the UI watches
+`GET /api/scan/follow`.
+
+**The folder is away** (most often a drive that is not connected): the window says "Can't
+reach your music folder", shows the last used path and offers **Check again** and a way to
+choose another folder. Albums, tags and findings are kept. A folder that goes away while a
+scan runs ends that scan without saving, so no album is marked Missing for it.
+
 ## Native integration
 
 All of these are small endpoints under `/__musaic/` that need the launch cookie,

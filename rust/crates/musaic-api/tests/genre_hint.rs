@@ -161,12 +161,7 @@ async fn rig() -> Rig {
     )
     .await;
     assert_eq!(r.status, 200, "{}", r.text());
-    assert!(
-        call(&app, "GET", "/api/scan/stream", None)
-            .await
-            .text()
-            .contains("event: done")
-    );
+    assert!(common::scan(&app).await.text().contains("event: done"));
     let list = call(&app, "GET", "/api/albums", None).await.json();
     let ids: Vec<String> = list["albums"]
         .as_array()

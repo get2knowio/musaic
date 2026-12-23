@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 
 import CoverUploadDialog from "./CoverUploadDialog";
+import { ACTION_EFFECTS } from "@/lib/actionEffects";
 import { makeAlbum } from "@/test/fixtures";
 import type { Album } from "@/lib/types";
 
@@ -29,18 +30,8 @@ describe("Enter in the address field", () => {
 });
 
 describe("what Apply cover writes", () => {
-  it("is the button's description", () => {
+  it("is the button's description, from the table", () => {
     show(makeAlbum({ has_embedded_cover: false, cover_file: null }));
-    expect(effect()).toContain("embedded in the album's files");
-    expect(effect()).toContain("written as its cover file");
-    expect(effect()).not.toContain("replacing");
-  });
-
-  it.each([
-    ["an embedded cover", { has_embedded_cover: true, cover_file: null }],
-    ["a cover file", { has_embedded_cover: false, cover_file: "cover.jpg" }],
-  ])("says that it replaces %s", (_name, over) => {
-    show(makeAlbum(over));
-    expect(effect()).toContain("replacing the current cover");
+    expect(effect()).toBe(ACTION_EFFECTS.artwork.statement);
   });
 });

@@ -1,19 +1,13 @@
 //! The `settings` and `database` groups as bytes: bodies for the settings, the
-//! AcoustID prompt, the UI preferences, the database info, restores and the
-//! snapshots.
+//! UI preferences, the database info, restores and the snapshots.
 
 use musaic_app::ops::database::{Counts, CreatedSnapshot, DbInfo, RestoreInfo, SnapshotEntry};
-use musaic_app::ops::settings::{AcoustidPrompt, SettingsRecord, UiPrefs};
+use musaic_app::ops::settings::{SettingsRecord, UiPrefs};
 use serde_json::{Map, Value, json};
 
 /// `GET` / `PATCH /api/settings`: the settings in their reported order.
 pub fn settings(s: &SettingsRecord) -> Value {
     Value::Object(s.iter().map(|(k, v)| (k.to_owned(), v.clone())).collect())
-}
-
-/// `GET /api/prompts/acoustid`: `{"dismissed": bool}`.
-pub fn acoustid_prompt(p: AcoustidPrompt) -> Value {
-    json!({ "dismissed": p.dismissed })
 }
 
 /// `GET /api/ui-prefs`: `{"theme": "light"|"dark"|null, "tile_columns": 3..7|null}`

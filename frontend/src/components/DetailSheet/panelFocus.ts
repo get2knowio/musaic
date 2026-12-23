@@ -5,8 +5,9 @@
  *  - Opening an album from the keyboard moves focus to the panel heading;
  *    a mouse click leaves focus where it is. The list asks with
  *    `requestPanelFocus(id)`; the panel showing `id` takes the request.
- *  - Closing returns focus to the album's tile, or to `<main>` when the
- *    tile is not rendered (filtered out, or the user is leaving the page).
+ *  - Closing returns focus to the album's tile; to the list region
+ *    (`data-library-list`) when the tile is not rendered (filtered out,
+ *    removed); and to `<main>` when there is no list (another page).
  */
 
 let pending: string | null = null;
@@ -49,8 +50,16 @@ export function focusMain(): void {
   main.focus({ preventScroll: true });
 }
 
+/** Focus the list itself, e.g. when the open album's tile is about to go. */
+export function focusAlbumListOrMain(): void {
+  const list = document.querySelector<HTMLElement>("[data-library-list]");
+  if (list) list.focus({ preventScroll: true });
+  else focusMain();
+}
+
 export function focusAlbumTileOrMain(albumId: string): void {
   const tile = findAlbumTile(albumId);
-  if (tile) tile.focus();
+  const list = tile ?? document.querySelector<HTMLElement>("[data-library-list]");
+  if (list) list.focus({ preventScroll: !tile });
   else focusMain();
 }

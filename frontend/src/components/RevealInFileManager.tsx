@@ -15,9 +15,11 @@ export type RevealTarget = { kind: "album"; albumId: string } | { kind: "trash" 
 interface Props {
   target: RevealTarget;
   className?: string;
+  /** Id of the text saying what showing the folder does. */
+  describedBy?: string;
 }
 
-export default function RevealInFileManager({ target, className = "" }: Props) {
+export default function RevealInFileManager({ target, className = "", describedBy }: Props) {
   const [busy, setBusy] = useState(false);
   if (!canRevealInFileManager()) return null;
   const label = revealLabel();
@@ -38,6 +40,7 @@ export default function RevealInFileManager({ target, className = "" }: Props) {
       type="button"
       onClick={onClick}
       disabled={busy}
+      aria-describedby={describedBy}
       title={target.kind === "album" ? `${label}: this album's folder` : `${label}: the app's trash folder`}
       className={`text-xs text-fg-4 hover:text-fg-2 transition disabled:opacity-60 inline-flex items-center gap-1 whitespace-nowrap ${className}`}
     >

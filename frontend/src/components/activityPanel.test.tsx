@@ -48,6 +48,7 @@ import {
   requestScanFollow,
   resetScanActivity,
 } from "@/lib/scanActivity";
+import { resetScanSession } from "@/lib/scanSession";
 import { resetStreamHealth } from "@/lib/streamHealth";
 import { makeJob } from "@/test/fixtures";
 import { MockEventSource } from "@/test/setup";
@@ -149,6 +150,7 @@ const stateOf = (id: string) => card(id).querySelector("[data-activity-state]")!
 beforeEach(() => {
   resetActivityPanel();
   resetScanActivity();
+  resetScanSession();
   resetBulkRuns();
   resetStreamHealth();
 });
@@ -323,8 +325,11 @@ describe("honest states", () => {
   });
 
   it("a scan whose connection broke is not reported as finished or failed", async () => {
-    stubFetch();
+    const calls = stubFetch();
     renderApp("/review");
+    // The app's first read of the scan's state answers before the loss.
+    await waitFor(() => expect(calls.some((c) => c.url === "/api/scan/status")).toBe(true));
+    await act(() => new Promise<void>((r) => setTimeout(r, 10)));
     act(() => {
       noteScanStarting();
       noteScanEvent({ type: "start", library_dir: "/m", total: 10, cached_count: 0, force: false });

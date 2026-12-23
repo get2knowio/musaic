@@ -21,7 +21,7 @@ const NOW: &str = "2026-01-01T00:00:00Z";
 fn scanned() -> (App, common::Scratch, Vec<String>) {
     let (app, s) = common::app_quiet_pool(|b| b);
     common::configure(&app, &s);
-    let albums = app.ops().scan().subscribe(false).unwrap().count();
+    let albums = common::scan(&app, false).count();
     assert!(albums > 2);
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while app.gate().snapshot() != (0, false) {

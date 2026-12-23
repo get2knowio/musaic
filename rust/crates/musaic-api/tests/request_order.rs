@@ -84,12 +84,7 @@ async fn apply_keeps_payload_key_order() {
     )
     .await;
     assert_eq!(r.status, 200);
-    assert!(
-        call(&app, "GET", "/api/scan/stream", None)
-            .await
-            .text()
-            .contains("event: done")
-    );
+    assert!(common::scan(&app).await.text().contains("event: done"));
     assert!(st.bus().wait_background_idle(Duration::from_secs(30)));
     let albums = call(&app, "GET", "/api/albums", None).await.json();
     let id = albums["albums"]
@@ -226,12 +221,7 @@ async fn track_tags_put_reads_body_order() {
         Some(&json!({"library_dir": Sandbox::s(&sb.lib)})),
     )
     .await;
-    assert!(
-        call(&app, "GET", "/api/scan/stream", None)
-            .await
-            .text()
-            .contains("event: done")
-    );
+    assert!(common::scan(&app).await.text().contains("event: done"));
     let albums = call(&app, "GET", "/api/albums", None).await.json();
     let id = albums["albums"]
         .as_array()

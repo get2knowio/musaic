@@ -244,41 +244,6 @@
       "status": 405
     },
     {
-      "allow": "GET",
-      "body": "{\"detail\":\"Method Not Allowed\"}",
-      "method": "POST",
-      "path": "/api/scan/stream",
-      "status": 405
-    },
-    {
-      "allow": "GET",
-      "body": "{\"detail\":\"Method Not Allowed\"}",
-      "method": "PUT",
-      "path": "/api/scan/stream",
-      "status": 405
-    },
-    {
-      "allow": "GET",
-      "body": "{\"detail\":\"Method Not Allowed\"}",
-      "method": "PATCH",
-      "path": "/api/scan/stream",
-      "status": 405
-    },
-    {
-      "allow": "GET",
-      "body": "{\"detail\":\"Method Not Allowed\"}",
-      "method": "DELETE",
-      "path": "/api/scan/stream",
-      "status": 405
-    },
-    {
-      "allow": "GET",
-      "body": "",
-      "method": "HEAD",
-      "path": "/api/scan/stream",
-      "status": 405
-    },
-    {
       "allow": null,
       "body": "{\"detail\":\"Not Found\"}",
       "method": "GET",
@@ -1913,13 +1878,6 @@
         "GET"
       ],
       "path": "/api/fingerprint-pool/stream",
-      "type": "APIRoute"
-    },
-    {
-      "methods": [
-        "GET"
-      ],
-      "path": "/api/scan/stream",
       "type": "APIRoute"
     },
     {

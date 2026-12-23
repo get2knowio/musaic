@@ -22,9 +22,15 @@ vi.mock("sonner", () => ({
 }));
 
 import LibraryPage from "@/pages/Library";
-import { requestScanOnNextLoad } from "@/hooks/useScanStream";
+import { resetScanSession } from "@/lib/scanSession";
 import { markFirstScan } from "@/lib/firstScan";
-import { resetScanActivity } from "@/lib/scanActivity";
+import {
+  getScanActivity,
+  isScanActive,
+  noteScanEvent,
+  noteScanStarting,
+  resetScanActivity,
+} from "@/lib/scanActivity";
 import { MockEventSource } from "@/test/setup";
 import { makeAlbum } from "@/test/fixtures";
 import type { Album, AppConfig, CheckSweepStatus, Finding } from "@/lib/types";
@@ -51,7 +57,7 @@ beforeEach(() => {
   serverDir = PICKED;
   sessionStorage.clear();
   resetScanActivity();
-  requestScanOnNextLoad();
+  resetScanSession();
   MockEventSource.instances.length = 0;
   vi.stubGlobal(
     "fetch",
@@ -63,7 +69,7 @@ beforeEach(() => {
       if (String(url).startsWith("/api/albums?") || url === "/api/albums") {
         return json({ albums: serverAlbums, count: serverAlbums.length, library_dir: serverDir, scanned_at: null });
       }
-      if (String(url).startsWith("/api/scan/rescan")) return json({ status: "started" });
+      if (url === "/api/scan/start") return json({ status: "running", total: 0, scanned: 0, error: null });
       return json({ detail: "not found" }, 404);
     }),
   );
@@ -109,7 +115,6 @@ function client(config: AppConfig, opts: { findings?: Finding[]; sweep?: CheckSw
   qc.setQueryData(["findings"], opts.findings ?? []);
   qc.setQueryData(["albums-snapshot"], serverAlbums);
   qc.setQueryData(["settings"], { acoustid_api_key_set: false });
-  qc.setQueryData(["acoustid-prompt"], { dismissed: false });
   if (opts.sweep) qc.setQueryData(["check-sweep-status"], opts.sweep);
   return qc;
 }
@@ -128,11 +133,21 @@ function renderLibrary(qc: QueryClient) {
 }
 
 const field = () => screen.queryByRole("textbox", { name: "Library directory path" });
-const scanStream = async () => {
-  await waitFor(() => expect(MockEventSource.last?.url).toContain("/api/scan/stream"));
+/** The follow stream the page reads once a scan is known to run. */
+const followed = async () => {
+  await waitFor(() => expect(MockEventSource.last?.url).toBe("/api/scan/follow"));
   return MockEventSource.last!;
 };
-const report = () => screen.queryByRole("status", { name: "First scan" });
+/** A scan already running, as the app's opening leaves it. */
+const scanStream = async () => {
+  if (!isScanActive(getScanActivity().phase)) act(() => noteScanStarting());
+  return followed();
+};
+const starts = () => calls.filter((c) => c.url === "/api/scan/start" && c.method === "POST");
+const report = () => {
+  const region = screen.queryByRole("group", { name: "Scan status" });
+  return region?.textContent ? region : null;
+};
 
 describe("choosing the folder", () => {
   it("desktop: Choose music folder… is the primary action; a typed path is a link away and still saves", async () => {
@@ -148,7 +163,8 @@ describe("choosing the folder", () => {
     const save = screen.getByRole("button", { name: "Save" });
     expect(save.className).not.toContain("bg-accent");
     fireEvent.click(save);
-    await scanStream();
+    await followed();
+    expect(starts()).toHaveLength(1);
     expect(calls.find((c) => c.url === "/api/config" && c.method === "POST")?.body).toEqual({ library_dir: PICKED });
     expect(calls.some((c) => c.url === "/__musaic/dialog/folder")).toBe(false);
   });
@@ -160,27 +176,60 @@ describe("choosing the folder", () => {
     expect(screen.queryByRole("button", { name: "Enter a path manually" })).toBeNull();
     expect(screen.getByRole("button", { name: "Save" }).className).toContain("bg-accent");
   });
+
+  it("asks one question and says what the folder should hold and that scanning only reads", () => {
+    for (const native of [true, false]) {
+      if (native) desktop();
+      else delete (window as { __musaicDesktop?: unknown }).__musaicDesktop;
+      const view = renderLibrary(client({ library_dir: null, exists: false } as AppConfig));
+      expect(screen.getByRole("heading", { name: "Where's your music?" })).toBeInTheDocument();
+      const text = document.body.textContent;
+      expect(text).toContain("Each album is a folder of FLAC files, anywhere inside the folder you choose.");
+      expect(text).toContain("Scanning only reads your files. It never changes, moves or deletes them.");
+      const primary = screen.getAllByRole("button").filter((b) => b.className.split(" ").includes("bg-accent"));
+      expect(primary).toHaveLength(1);
+      view.unmount();
+    }
+  });
+
+  it("scans the chosen folder although the page still reads the last scan of the old one", async () => {
+    desktop();
+    act(() => noteScanStarting());
+    renderLibrary(client({ library_dir: null, exists: false } as AppConfig));
+    fireEvent.click(screen.getByRole("button", { name: "Choose music folder…" }));
+    await waitFor(() => expect(starts()).toHaveLength(1));
+  });
+
+  it("from first launch to the end of the first scan, names no AcoustID, mode or assistant", async () => {
+    desktop();
+    serverAlbums = [makeAlbum({ id: "a1" })];
+    const qc = client({ library_dir: null, exists: false } as AppConfig);
+    renderLibrary(qc);
+    const unmentioned = () => expect(document.body.textContent).not.toMatch(/acoustid|assistant|\bmode\b/i);
+    unmentioned();
+    fireEvent.click(screen.getByRole("button", { name: "Choose music folder…" }));
+    const stream = await followed();
+    unmentioned();
+    act(() => stream.emit("done", { count: 1, scanned_at: "2026-01-01T00:00:00Z" }));
+    await waitFor(() => expect(report()).toHaveTextContent("First scan complete"));
+    unmentioned();
+    expect(screen.queryByRole("region", { name: "Improve matching" })).toBeNull();
+  });
 });
 
 describe("after the first scan", () => {
   const configured = { library_dir: PICKED, exists: true } as AppConfig;
 
-  it("reports the album count and that checks are running; the AcoustID suggestion stays secondary", async () => {
+  it("reports the album count and that checks are running", async () => {
     serverAlbums = [makeAlbum({ id: "a1" }), makeAlbum({ id: "a2" })];
     markFirstScan();
     renderLibrary(client(configured, { sweep: sweep("running") }));
-    act(() => {
-      void scanStream().then((s) => s.emit("done", { count: 2, scanned_at: "2026-01-01T00:00:00Z" }));
-    });
+    const stream = await scanStream();
+    act(() => stream.emit("done", { count: 2, scanned_at: "2026-01-01T00:00:00Z" }));
     await waitFor(() => expect(report()).not.toBeNull());
-    expect(report()).toHaveTextContent("Scan complete: 2 albums in your library.");
+    expect(report()).toHaveTextContent("First scan complete: 2 albums in your library.");
     expect(report()).toHaveTextContent("Checks are running");
-    expect(within(report()!).queryByRole("button", { name: "Review findings" })).toBeNull();
-
-    const prompt = screen.getByRole("region", { name: "Improve matching" });
-    expect(within(prompt).getByRole("button", { name: "Add a key in Settings" }).className).not.toContain(
-      "bg-accent",
-    );
+    expect(within(report()!).queryByRole("link", { name: "Review findings" })).toBeNull();
   });
 
   it("offers Review findings once checks found something", async () => {
@@ -189,9 +238,9 @@ describe("after the first scan", () => {
     renderLibrary(client(configured, { sweep: sweep("idle"), findings: [finding(1), finding(2)] }));
     const stream = await scanStream();
     act(() => stream.emit("done", { count: 1, scanned_at: "2026-01-01T00:00:00Z" }));
-    await waitFor(() => expect(report()).toHaveTextContent("Scan complete: 1 album in your library."));
+    await waitFor(() => expect(report()).toHaveTextContent("First scan complete: 1 album in your library."));
     expect(report()).toHaveTextContent("Checks found 2 items to review.");
-    fireEvent.click(within(report()!).getByRole("button", { name: "Review findings" }));
+    fireEvent.click(within(report()!).getByRole("link", { name: "Review findings" }));
     expect(screen.getByText("REVIEW PAGE")).toBeInTheDocument();
     expect(sessionStorage.getItem("mm.library.firstScan")).toBeNull();
   });
@@ -204,11 +253,11 @@ describe("after the first scan", () => {
     await waitFor(() => expect(report()).not.toBeNull());
     expect(report()).toHaveTextContent("Scan cancelled. Nothing was saved.");
     expect(report()).not.toHaveTextContent(/complete/);
-    expect(within(report()!).queryByRole("button", { name: "Review findings" })).toBeNull();
+    expect(within(report()!).queryByRole("link", { name: "Review findings" })).toBeNull();
     // An empty list after a cancel is not "no FLAC albums".
     expect(screen.queryByText("No FLAC albums in this folder")).toBeNull();
     fireEvent.click(within(report()!).getByRole("button", { name: "Scan again" }));
-    await waitFor(() => expect(calls.some((c) => c.url.startsWith("/api/scan/rescan"))).toBe(true));
+    await waitFor(() => expect(starts()).toHaveLength(1));
   });
 
   it("an aborted scan says why and what the library still shows", async () => {
@@ -219,7 +268,7 @@ describe("after the first scan", () => {
     act(() => stream.emit("aborted", { detail: "Too many albums vanished at once" }));
     await waitFor(() => expect(report()).not.toBeNull());
     expect(report()).toHaveTextContent(
-      "Scan stopped without saving. Too many albums vanished at once. The library still shows its previous scan (3 albums).",
+      "Scan stopped without saving. Too many albums vanished at once. No album was marked missing. The library still shows its previous scan (3 albums).",
     );
   });
 
@@ -235,13 +284,13 @@ describe("after the first scan", () => {
     expect(sessionStorage.getItem("mm.library.firstScan")).toBeNull();
   });
 
-  it("only follows a newly chosen folder", async () => {
+  it("applies to every scan of the session", async () => {
     serverAlbums = [makeAlbum({ id: "a1" })];
     renderLibrary(client(configured));
     const stream = await scanStream();
     act(() => stream.emit("done", { count: 1, scanned_at: "2026-01-01T00:00:00Z" }));
-    await waitFor(() => expect(document.querySelectorAll("[data-album-id]").length).toBe(1));
-    expect(report()).toBeNull();
+    await waitFor(() => expect(report()).toHaveTextContent("Scan complete: 1 album in your library."));
+    expect(report()).not.toHaveTextContent("First scan");
   });
 });
 
@@ -270,11 +319,52 @@ describe("a folder with no FLAC albums", () => {
   });
 });
 
+describe("an album list that could not be read", () => {
+  it("is not called a folder with no FLAC albums", async () => {
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    let failed = 0;
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      if (!String(url).startsWith("/api/albums")) return answer(url as string, init);
+      failed++;
+      return json({ detail: "database is locked" }, 500);
+    });
+    act(() => {
+      noteScanStarting();
+      noteScanEvent({ type: "done", count: 3, marked_missing_count: 0, scanned_at: "2026-01-01T00:00:00Z" } as never);
+    });
+    renderLibrary(client({ library_dir: PICKED, exists: true } as AppConfig));
+    await waitFor(() => expect(failed).toBeGreaterThan(0));
+    await act(async () => {});
+    expect(screen.queryByText("No FLAC albums in this folder")).toBeNull();
+  });
+});
+
 describe("an unavailable folder", () => {
-  it("leads with Try again; Change folder… is separate and secondary (desktop)", () => {
+  const away = { library_dir: "/Volumes/Music", exists: false } as AppConfig;
+  let here: boolean;
+  let scanStatus: string;
+
+  beforeEach(() => {
+    here = false;
+    scanStatus = "idle";
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      if (url === "/api/config" && !init?.method) {
+        calls.push({ url: String(url), method: "GET", body: undefined });
+        return json({ library_dir: "/Volumes/Music", exists: here });
+      }
+      if (url === "/api/scan/status") return json({ status: scanStatus, total: 0, scanned: 0, error: null });
+      return answer(url as string, init);
+    });
+  });
+
+  it("says where, that nothing is lost, leads with Check again; Change folder… is secondary (desktop)", () => {
     desktop();
-    renderLibrary(client({ library_dir: "/Volumes/Music", exists: false } as AppConfig));
-    const retry = screen.getByRole("button", { name: "Try again" });
+    renderLibrary(client(away));
+    expect(screen.getByRole("heading", { name: "Can't reach your music folder" })).toBeInTheDocument();
+    expect(screen.getByText("/Volumes/Music")).toBeInTheDocument();
+    expect(document.body.textContent).toMatch(/albums, tags and findings are kept/);
+    const retry = screen.getByRole("button", { name: "Check again" });
     const change = screen.getByRole("button", { name: "Change folder…" });
     expect(retry.className).toContain("bg-accent");
     expect(change.className).not.toContain("bg-accent");
@@ -283,5 +373,29 @@ describe("an unavailable folder", () => {
     // A typed path still works.
     fireEvent.click(screen.getByRole("button", { name: "Enter a path manually" }));
     expect((field() as HTMLInputElement).value).toBe("/Volumes/Music");
+  });
+
+  const checkAgain = async () => {
+    const asked = calls.filter((c) => c.url === "/api/config").length;
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    await waitFor(() => expect(calls.filter((c) => c.url === "/api/config").length).toBeGreaterThan(asked));
+    await act(() => new Promise<void>((r) => setTimeout(r, 20)));
+  };
+
+  it("Check again starts nothing while away, then one scan once it is back", async () => {
+    renderLibrary(client(away));
+    await checkAgain();
+    expect(starts()).toHaveLength(0);
+    here = true;
+    await checkAgain();
+    await waitFor(() => expect(starts()).toHaveLength(1));
+  });
+
+  it("Check again starts nothing when a scan already ran", async () => {
+    scanStatus = "done";
+    here = true;
+    renderLibrary(client(away));
+    await checkAgain();
+    expect(starts()).toHaveLength(0);
   });
 });

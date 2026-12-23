@@ -15,6 +15,7 @@ import { useGlobalShortcuts } from "@/hooks/useGlobalShortcuts";
 import { useSyncUiPrefs } from "@/hooks/useUiPrefs";
 import { useTrackLibraryUrl } from "@/hooks/useRememberedLibraryUrl";
 import { useScanFollower } from "@/hooks/useScanFollower";
+import { useStartupScan } from "@/hooks/useStartupScan";
 import { useActivityLinks } from "@/hooks/useActivityLinks";
 import ActivityPanel from "@/components/ActivityPanel";
 import KeyboardShortcutsDialog from "@/components/KeyboardShortcutsDialog";
@@ -60,8 +61,11 @@ export default function App() {
   useCommandHost();
 
   // The Activity panel's scan record while Library is not reading the scan
-  // stream (a rescan started elsewhere, a scan left running).
+  // stream (a scan left running, one started while another page is open).
   useScanFollower();
+
+  // The scan of the app opening, whatever page it opens on.
+  useStartupScan();
 
   // `?activity=…` links open the Activity panel over the current page.
   useActivityLinks();

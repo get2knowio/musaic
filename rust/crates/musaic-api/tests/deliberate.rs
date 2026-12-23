@@ -810,7 +810,7 @@ async fn restore_refused_while_a_check_runs() {
     let app = router(st.clone());
     let norm = Norm::new(&sb);
     configure(&app, &sb).await;
-    let scan = call(&app, "GET", "/api/scan/stream", None).await;
+    let scan = common::scan(&app).await;
     assert!(scan.text().contains("event: done"));
     let lock = rusqlite::Connection::open(st.db_path()).unwrap();
     lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
@@ -860,7 +860,7 @@ async fn work_refused_while_a_restore_runs() {
     let app = router(st.clone());
     let mut norm = Norm::new(&sb);
     configure(&app, &sb).await;
-    let scan = call(&app, "GET", "/api/scan/stream", None).await;
+    let scan = common::scan(&app).await;
     assert!(scan.text().contains("event: done"));
     let albums = call(&app, "GET", "/api/albums", None).await.json();
     for a in albums["albums"].as_array().unwrap() {
@@ -880,10 +880,8 @@ async fn work_refused_while_a_restore_runs() {
     assert_eq!(st.gate().snapshot(), (0, true));
 
     let refused_labels = [
-        "scan stream first",
         "run track-gaps",
         "apply genre",
-        "scan stream again (new incremental scan)",
         // A dry run is refused too.
         "apply dry run",
     ];
@@ -891,6 +889,9 @@ async fn work_refused_while_a_restore_runs() {
         let got = send(&app, request(case(&g, l), &norm, None)).await;
         assert_eq!(rec(&got, &norm), refused(409, WORK_REFUSED), "{l}");
     }
+    // Starting a scan is refused.
+    let got = call(&app, "POST", "/api/scan/start", None).await;
+    assert_eq!(rec(&got, &norm), refused(409, WORK_REFUSED), "scan start");
     // A configured rescan has no cases.json recording (the Python app answered
     // "scan started", musaic/api/library.py); refused here all the same.
     let got = call(&app, "POST", "/api/scan/rescan", None).await;
@@ -963,7 +964,7 @@ async fn guards_release_on_panic_and_disconnect() {
     let r = call(&app, "POST", "/api/db/snapshots/library-x.db/restore", None).await;
     assert_eq!(r.status, 500);
     assert_eq!(st.gate().snapshot(), (0, false));
-    let scan = call(&app, "GET", "/api/scan/stream", None).await;
+    let scan = common::scan(&app).await;
     assert!(scan.text().contains("event: done"));
     eventually("scan guard released", || st.gate().snapshot() == (0, false)).await;
 
@@ -1140,7 +1141,6 @@ fn gate_probe(method: &str, path: &str, lib: &str) -> Option<Request<Body>> {
         ("GET", "/api/albums/{album_id}/resolution") => {
             json_req(format!("/api/albums/{album}/resolution"), None)
         }
-        ("GET", "/api/scan/stream") => json_req(path.into(), None),
         ("GET", "/api/albums") => json_req("/api/albums?refresh=true".into(), None),
         _ => return None,
     };
@@ -1148,13 +1148,9 @@ fn gate_probe(method: &str, path: &str, lib: &str) -> Option<Request<Body>> {
 }
 
 /// GET routes that write and are gated: the resolution (it can
-/// store fingerprints and an anchor), a scan start, and a refresh of the
-/// album list (it drops the snapshot; probed with `refresh=true`).
-const GATED_GETS: [&str; 3] = [
-    "/api/albums/{album_id}/resolution",
-    "/api/scan/stream",
-    "/api/albums",
-];
+/// store fingerprints and an anchor) and a refresh of the album list (it drops
+/// the snapshot; probed with `refresh=true`).
+const GATED_GETS: [&str; 2] = ["/api/albums/{album_id}/resolution", "/api/albums"];
 
 /// GET routes that wait on the database file lock during a restore instead
 /// of being refused (they read the whole file).
@@ -1274,9 +1270,9 @@ async fn every_writing_route_is_refused_during_a_restore() {
         "writing routes with no gate probe (add one to gate_probe and gate the route):\n{}",
         missing.join("\n")
     );
-    // 67 Python app routes, no stub; of those, 34 non-GET + 3 gated GETs (the
+    // 66 Python app routes, no stub; of those, 34 non-GET + 2 gated GETs (the
     // duplicate-tracks canonical lookup is a read: probed as not refused).
-    assert_eq!(probed, 37);
+    assert_eq!(probed, 36);
     assert_eq!(st.gate().snapshot(), (0, true), "no guard leaked");
     hold.release();
     let r = restore.await.unwrap();
@@ -1347,7 +1343,7 @@ async fn reruns_skipped_during_a_restore_run_once_after_it() {
     let st = held_restore_state(&sb, &hold, true);
     let app = router(st.clone());
     configure(&app, &sb).await;
-    let scan = call(&app, "GET", "/api/scan/stream", None).await;
+    let scan = common::scan(&app).await;
     assert!(scan.text().contains("event: done"));
     assert!(st.bus().wait_background_idle(Duration::from_secs(30)));
     let albums = call(&app, "GET", "/api/albums", None).await.json();

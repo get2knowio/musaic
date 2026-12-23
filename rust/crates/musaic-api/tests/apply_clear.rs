@@ -132,12 +132,7 @@ async fn clear_previews_then_removes() {
     )
     .await;
     assert_eq!(r.status, 200);
-    assert!(
-        call(&app, "GET", "/api/scan/stream", None)
-            .await
-            .text()
-            .contains("event: done")
-    );
+    assert!(common::scan(&app).await.text().contains("event: done"));
     assert!(st.bus().wait_background_idle(Duration::from_secs(30)));
     let album = |albums: &Value| {
         albums["albums"]

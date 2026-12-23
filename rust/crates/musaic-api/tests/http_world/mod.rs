@@ -167,7 +167,7 @@ impl World {
             )
             .await;
         assert_eq!(r.status, 200, "{}", r.text());
-        let r = self.get("/api/scan/stream").await;
+        let r = common::scan(&self.app).await;
         assert_eq!(r.status, 200);
         assert!(r.text().contains("event: done"), "{}", r.text());
         // The stream's `done` precedes the scan thread's last steps (pool

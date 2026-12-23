@@ -46,7 +46,7 @@ fn checked_after(
     let (app, s) = common::app_quiet_pool(more);
     let lib = common::configure(&app, &s);
     prepare(&lib);
-    app.ops().scan().subscribe(false).unwrap().count();
+    common::scan(&app, false).count();
     eventually("the work guard released", || {
         app.gate().snapshot() == (0, false)
     });

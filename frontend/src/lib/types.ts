@@ -57,7 +57,7 @@ export interface Album {
   // computed children (fingerprints, MB anchor, track tags) survive
   // until the user explicitly removes it via DELETE /api/albums/{id}.
   missing_since?: string | null;
-  // SSE-stream-only field — populated when Album arrives via /api/scan/stream
+  // SSE-stream-only field: populated when Album arrives on a scan stream
   _status?: "fresh" | "cached";
 }
 
@@ -170,6 +170,10 @@ export interface TrackResolution {
 }
 
 export interface AlbumResolution {
+  /** A catalog request failed during the lookup that answered this. */
+  incomplete?: boolean;
+  /** Matching by audio was tried and did not finish. */
+  audio_incomplete?: boolean;
   album_id: string;
   anchor: FieldFact | null;
   /** "cache" | "dir-search" | "fingerprint-vote" | "ai" | "user" | "none" */
@@ -185,7 +189,7 @@ export interface AlbumResolution {
   notes: string[];
 }
 
-// SSE events emitted by /api/scan/stream
+// SSE events of a scan, as /api/scan/follow sends them
 export type ScanEvent =
   | { type: "start"; library_dir: string; total: number; cached_count: number; force: boolean }
   | { type: "album"; album: Album }

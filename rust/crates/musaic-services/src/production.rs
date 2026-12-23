@@ -241,11 +241,10 @@ impl musaic_checks::resolution::ResolutionSource for ChecksResolution {
         album_id: &str,
     ) -> Result<musaic_checks::Resolution, String> {
         let lib = (self.library_dir)();
-        let (r, failed) =
-            (self.parts)().resolve_checked(conn, lib.as_deref(), album_id, "", false)?;
-        let mut res = musaic_checks::Resolution::from_python_json(&r.to_dict())
+        let r = (self.parts)().resolve_checked(conn, lib.as_deref(), album_id, "", false)?;
+        let mut res = musaic_checks::Resolution::from_python_json(&r.resolution.to_dict())
             .ok_or_else(|| "resolution is not an object".to_string())?;
-        res.network_failed = failed;
+        res.network_failed = r.incomplete;
         Ok(res)
     }
 }

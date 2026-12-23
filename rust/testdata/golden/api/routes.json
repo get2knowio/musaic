@@ -473,15 +473,6 @@
     {
       "has_body": false,
       "method": "GET",
-      "path": "/api/scan/stream",
-      "path_params": [],
-      "query_params": [
-        "force"
-      ]
-    },
-    {
-      "has_body": false,
-      "method": "GET",
       "path": "/api/settings",
       "path_params": [],
       "query_params": []

@@ -28,7 +28,7 @@ async fn quick_fix_all_does_not_pause_between_findings() {
     )
     .await;
     assert_eq!(r.status, 200);
-    let scan = call(&app, "GET", "/api/scan/stream", None).await;
+    let scan = common::scan(&app).await;
     assert!(scan.text().contains("event: done"));
     // The check with the most open findings (offline, each fix fails or
     // falls through to the AI queue quickly).

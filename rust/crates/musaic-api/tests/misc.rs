@@ -42,7 +42,7 @@ async fn configured(sb: &Sandbox, st: AppState) -> axum::Router {
     )
     .await;
     assert_eq!(r.status, 200);
-    let scan = call(&app, "GET", "/api/scan/stream", None).await;
+    let scan = common::scan(&app).await;
     assert!(scan.text().contains("event: done"));
     app
 }

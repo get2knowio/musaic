@@ -2085,7 +2085,7 @@ fn scan_start_follows_a_running_scan_and_a_wrong_root_is_not_found() {
             }))
     });
     common::configure(&app, &scratch);
-    assert!(app.ops().scan().subscribe(false).unwrap().count() > 2);
+    assert!(common::scan(&app, false).count() > 2);
     let w = AgentWorld {
         app,
         scratch,

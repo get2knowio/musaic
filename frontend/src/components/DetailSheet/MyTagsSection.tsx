@@ -1,3 +1,5 @@
+import { useId } from "react";
+import { ACTION_EFFECTS } from "@/lib/actionEffects";
 import { Plus, Settings as SettingsIcon, Tag as TagIcon, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
@@ -129,6 +131,8 @@ export default function MyTagsSection({ albumId, tracks }: MyTagsSectionProps) {
   // Settings rather than letting them hit a "+" that does nothing.
   const vocabularyEmpty = vocabQuery.isSuccess && vocabulary.length === 0;
 
+  const effectId = useId();
+
   return (
     <Section id="my-tags" title="My Tags" meta={meta}>
       <div
@@ -136,8 +140,12 @@ export default function MyTagsSection({ albumId, tracks }: MyTagsSectionProps) {
         tabIndex={-1}
         role="group"
         aria-label="My Tags"
+        aria-describedby={effectId}
         className="px-4 py-3 space-y-2.5 outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
       >
+        <p id={effectId} className="text-xs text-fg-3 leading-relaxed">
+          {ACTION_EFFECTS["my-tags"].statement}
+        </p>
         {/* Album-level chips */}
         <div className="flex flex-wrap items-center gap-1.5">
           {albumTags.length === 0 && partialTags.length === 0 && !vocabularyEmpty && (

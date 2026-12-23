@@ -1,8 +1,7 @@
 /**
- * The fingerprinting status line in Settings, and when the one-time
- * "add an AcoustID key" prompt is due. Both are plain functions of what the
+ * The fingerprinting status line in Settings: a plain function of what the
  * API already reports (the settings' "key is set" flag and the
- * fingerprint-pool status); neither ever sees a key value.
+ * fingerprint-pool status). It never sees a key value.
  */
 import type { FingerprintPoolStatus } from "@/lib/types";
 
@@ -68,17 +67,4 @@ export function fingerprintStatusLine(
 
 function progress(pool: FingerprintPoolStatus): string {
   return pool.total > 0 ? `${pool.completed} of ${pool.total}` : `${pool.completed} so far`;
-}
-
-/**
- * The prompt shows after a scan has completed, while no key is set and it
- * has not been dismissed. Anything still unknown (undefined) hides it, so it
- * never flashes up for someone who already has a key or dismissed it.
- */
-export function shouldShowAcoustidPrompt(input: {
-  scannedAt: string | null | undefined;
-  keySet: boolean | undefined;
-  dismissed: boolean | undefined;
-}): boolean {
-  return !!input.scannedAt && input.keySet === false && input.dismissed === false;
 }

@@ -8,6 +8,13 @@
 //! case and JSON location, with the reason) or `RULES` (a rule with the
 //! exact number of responses it touches). An unlisted difference, or a
 //! listed one that does not occur, fails the test.
+//!
+//! Deliberate change in the recorded requests: the four "scan stream" cases
+//! were recorded from `GET /api/scan/stream`, which started a scan when a
+//! client connected. That route is retired, so no GET starts a scan. The
+//! refusals are asked of `POST /api/scan/start` and the scans are read from
+//! `GET /api/scan/follow` after that start (`"after"` in the request); the
+//! recorded answers are unchanged.
 
 mod common;
 
@@ -282,6 +289,21 @@ fn rules() -> Vec<Rule> {
             },
         },
         Rule {
+            why: "deliberate change: a resolution whose MusicBrainz request failed says \
+              \"incomplete\": true, so the UI never reports an unreachable catalog as \
+              no match (the recorded lookup is offline)",
+            count: 1,
+            applies: |c| {
+                c["request"]["path"]
+                    .as_str()
+                    .is_some_and(|p| p.ends_with("/resolution"))
+                    && c["response"]["status"] == 200
+            },
+            apply: |r| {
+                r["json"]["incomplete"] = json!(true);
+            },
+        },
+        Rule {
             why: "Musaic has no built-in model, so check descriptions, the unanchored trace \
               note and unanchored tags-out-of-sync summaries are shown without AI wording \
               (tests/common/ai_wording.rs)",
@@ -508,6 +530,11 @@ async fn replay(clock: Option<Arc<ScriptedClock>>) -> Vec<String> {
         }
         if let Some(c) = &clock {
             c.before(label);
+        }
+        if let Some(after) = req.get("after").and_then(Value::as_str) {
+            let (m, p) = after.split_once(' ').unwrap();
+            let first = call(&app, m, p, None).await;
+            assert_eq!(first.status, 200, "{label}: {after}: {}", first.text());
         }
         let got = if let Some(files) = req.get("files").and_then(Value::as_object) {
             let (name, f) = files.iter().next().unwrap();
