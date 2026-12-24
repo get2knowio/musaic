@@ -76,46 +76,72 @@ pub(crate) fn preview_request(map: &Value) -> Result<PreviewRequest, ApiError> {
             Value::Null,
         )])),
     };
-    let (release_id, save) = match map.get("sources") {
-        None | Some(Value::Null) => (text("release_id")?.ok_or_else(|| missing("sources"))?, None),
-        Some(sources) => source_of(sources)?,
+    let named = match map.get("sources") {
+        None | Some(Value::Null) => Sources {
+            release_id: text("release_id")?.ok_or_else(|| missing("sources"))?,
+            ..Sources::default()
+        },
+        Some(sources) => sources_of(sources)?,
     };
     Ok(PreviewRequest {
-        release_id,
+        release_id: named.release_id,
+        stored_match: named.stored_match,
+        supplied_cover: named.supplied_cover,
+        file_names: named.file_names,
         unticked: texts(map, "unticked")?.unwrap_or_default(),
         ticked: texts(map, "ticked")?.unwrap_or_default(),
         kinds: texts(map, "kinds")?,
         staged_art: text("staged_art")?,
         derived_from: text("derived_from")?,
-        save,
+        save: named.save,
     })
 }
 
-/// The one source that can be named so far: an edition's release, or an
-/// earlier save.
-fn source_of(sources: &Value) -> Result<(String, Option<String>), ApiError> {
-    let one = sources.as_array().and_then(|a| match a.as_slice() {
-        [source] => Some(source),
-        _ => None,
-    });
-    let text = |name: &str| {
-        one.and_then(|s| s.get(name))
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    };
-    let named = match text("kind").as_deref() {
-        Some("edition") => text("release_id").map(|r| (r, None)),
-        Some("save") => text("save_id").map(|s| (String::new(), Some(s))),
-        _ => None,
-    };
-    named.ok_or_else(|| {
+#[derive(Default)]
+struct Sources {
+    release_id: String,
+    stored_match: bool,
+    supplied_cover: bool,
+    file_names: bool,
+    save: Option<String>,
+}
+
+/// The named sources: one edition at most; an earlier save stands alone.
+fn sources_of(sources: &Value) -> Result<Sources, ApiError> {
+    let wrong = || {
         unprocessable(vec![err(
             "value_error",
             vec![json!("body"), json!("sources")],
-            "Value error, name one source: an edition or a save",
+            "Value error, name the sources: one edition, stored_match, supplied_cover, \
+             file_names, or a save alone",
             Value::Null,
         )])
-    })
+    };
+    let all = sources
+        .as_array()
+        .filter(|a| !a.is_empty())
+        .ok_or_else(wrong)?;
+    let mut out = Sources::default();
+    for source in all {
+        let text = |name: &str| {
+            source
+                .get(name)
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        match text("kind").as_deref() {
+            Some("edition") if out.release_id.is_empty() => {
+                out.release_id = text("release_id").ok_or_else(wrong)?;
+            }
+            Some("stored_match") => out.stored_match = true,
+            Some("supplied_cover") => out.supplied_cover = true,
+            Some("file_names") => out.file_names = true,
+            Some("save") if all.len() == 1 => out.save = Some(text("save_id").ok_or_else(wrong)?),
+            _ => return Err(wrong()),
+        }
+    }
+    Ok(out)
 }
 
 pub async fn preview(
@@ -167,7 +193,7 @@ async fn art_source(st: &AppState, request: Request) -> Result<CoverSource, ApiE
         return match read_part(mp, "cover", limit).await {
             Ok((_, bytes)) => Ok(CoverSource::Bytes(bytes)),
             Err(PartError::Missing) => Err(missing("cover")),
-            Err(PartError::TooLarge { .. }) => Err(too_large(limit)),
+            Err(PartError::TooLarge) => Err(too_large(limit)),
             Err(PartError::Failed(e)) => Err(e),
         };
     }

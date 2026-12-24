@@ -159,19 +159,19 @@ cargo run -p musaic-cli -- catalog --check
 
 ### Failing tests first
 
-- [ ] T065 [US1] `components/AlbumChangesDialog/approve.test.tsx` (new): four groups with counts, the sentence that a catalog backup cannot undo changes to music files, and the note that a full-size cover is fetched on approval; Enter in a field, choosing an edition and ticking do not approve; Approve is unavailable, with its reason, when blocked (FR-001 to FR-004, FR-007).
-- [ ] T066 [US4] Same file: a double click and a repeated Enter send one request; a retry of a lost answer reuses the key; a changed selection makes a new one (FR-016, FR-017).
-- [ ] T067 [P] [US1] `components/AlbumChangesDialog/outcome.test.tsx` (new): running, each outcome with its reason, partly saved with the outstanding preview, unfinished; closing and reopening shows the same save; the save's own events do not mark its dialog out of date; `Stale` names what changed and keeps no tick on a changed value; each change of state is announced once (FR-020, FR-037, FR-038; N29).
-- [ ] T068 [P] [US6] `components/activityPanel.test.tsx`, `lib/albumSave.test.ts` (new), `hooks/useLibraryEventsStream.test.tsx`: the section lists album, time, overall result and each change's; it survives a reload; it updates from `AlbumSaveChanged` alone; an unresolved save can be opened and dismissed; saves older than 90 days are not expected (SC-007; FR-036, FR-038, FR-039).
+- [X] T065 [US1] `components/AlbumChangesDialog/approve.test.tsx` (new): four groups with counts, the sentence that a catalog backup cannot undo changes to music files, and the note that a full-size cover is fetched on approval; Enter in a field, choosing an edition and ticking do not approve; Approve is unavailable, with its reason, when blocked (FR-001 to FR-004, FR-007).
+- [X] T066 [US4] Same file: a double click and a repeated Enter send one request; a retry of a lost answer reuses the key; a changed selection makes a new one (FR-016, FR-017).
+- [X] T067 [P] [US1] `components/AlbumChangesDialog/outcome.test.tsx` (new): running, each outcome with its reason, partly saved with the outstanding preview, unfinished; closing and reopening shows the same save; the save's own events do not mark its dialog out of date; `Stale` names what changed and keeps no tick on a changed value; each change of state is announced once (FR-020, FR-037, FR-038; N29).
+- [X] T068 [P] [US6] `components/activityPanel.test.tsx`, `lib/albumSave.test.ts` (new), `hooks/useLibraryEventsStream.test.tsx`: the section lists album, time, overall result and each change's; it survives a reload; it updates from `AlbumSaveChanged` alone; an unresolved save can be opened and dismissed; saves older than 90 days are not expected (SC-007; FR-036, FR-038, FR-039).
 
 ### Implementation
 
-- [ ] T069 [US1] Rename `components/EditionsDialog/` to `components/AlbumChangesDialog/` and update its importers (`pages/Review.tsx`, `pages/Library.tsx`, `test/editions.ts`, its tests). Change the spec 013 assertion that no control writes to "none but Approve" (N28).
-- [ ] T070 [P] [US1] `lib/albumSave.ts` (wording, counts, reasons), `lib/types.ts`, `lib/api.ts`, `hooks/useAlbumSaves.ts` (new; key `["album-saves"]`, `staleTime: Infinity`).
-- [ ] T071 [US6] `hooks/useLibraryEventsStream.ts`: `AlbumSaveChanged` → `["album-saves"]`, and the same key on resync; no mutation handler invalidates.
-- [ ] T072 [US1] Approve and the outcome in `components/AlbumChangesDialog/{index,Preview,Approve,Outcome}.tsx`.
-- [ ] T073 [US6] "Album saves" in `components/ActivityPanel.tsx`, with its states in `lib/activityModel.ts`.
-- [ ] T074 Checkpoint: Gate green; result in `specs/014-approve-one-album/evidence/checks.md`.
+- [X] T069 [US1] Rename `components/EditionsDialog/` to `components/AlbumChangesDialog/` and update its importers (`pages/Review.tsx`, `pages/Library.tsx`, `test/editions.ts`, its tests). Change the spec 013 assertion that no control writes to "none but Approve" (N28).
+- [X] T070 [P] [US1] `lib/albumSave.ts` (wording, counts, reasons), `lib/types.ts`, `lib/api.ts`, `hooks/useAlbumSaves.ts` (new; key `["album-saves"]`, `staleTime: Infinity`).
+- [X] T071 [US6] `hooks/useLibraryEventsStream.ts`: `AlbumSaveChanged` → `["album-saves"]`, and the same key on resync; no mutation handler invalidates.
+- [X] T072 [US1] Approve and the outcome in `components/AlbumChangesDialog/{index,Preview,Approve,Outcome}.tsx`.
+- [X] T073 [US6] "Album saves" in `components/ActivityPanel.tsx`, with its states in `lib/activityModel.ts`.
+- [X] T074 Checkpoint: Gate green; result in `specs/014-approve-one-album/evidence/checks.md`.
 
 ## Phase 7: Slice 6 - Other sources (US7; FR-027)
 
@@ -181,17 +181,17 @@ cargo run -p musaic-cli -- catalog --check
 
 ### Failing tests first
 
-- [ ] T075 [US7] `musaic-services/tests/change_plan.rs`: each source gives exact old and new values; edition change ids are unchanged from spec 013; one value from two sources is one change, two values are a conflict; genre from the stored match starts unticked in both modes (N11, N12).
-- [ ] T076 [P] [US7] `musaic-app/tests/ops_editions.rs`: `stored_match` with nothing memoized answers that a lookup is needed and contacts nobody; a cover from a file or a link is staged, not written; `file_names` equals `derive_plan` without its folder rename (FR-027; N13, N18).
-- [ ] T077 [P] [US7] `musaic-app/tests/ops_album_saves.rs`: approve once from each source; the binding refuses when that source's evidence changed (FR-009, FR-027).
-- [ ] T078 [P] [US7] `components/AlbumChangesDialog/sources.test.tsx` (new), `components/filenameResolvePreviewGate.test.tsx`, `components/FindingFixButton.test.tsx`, `pages/albumPanel.test.tsx`: every control of FR-026 opens the dialog with its source and sends no writing request.
+- [X] T075 [US7] `musaic-services/tests/change_plan.rs`: each source gives exact old and new values; edition change ids are unchanged from spec 013; one value from two sources is one change, two values are a conflict; genre from the stored match starts unticked in both modes (N11, N12).
+- [X] T076 [P] [US7] `musaic-app/tests/ops_editions.rs`: `stored_match` with nothing memoized answers that a lookup is needed and contacts nobody; a cover from a file or a link is staged, not written; `file_names` equals `derive_plan` without its folder rename (FR-027; N13, N18).
+- [X] T077 [P] [US7] `musaic-app/tests/ops_album_saves.rs`: approve once from each source; the binding refuses when that source's evidence changed (FR-009, FR-027).
+- [X] T078 [P] [US7] `components/AlbumChangesDialog/sources.test.tsx` (new), `components/filenameResolvePreviewGate.test.tsx`, `components/FindingFixButton.test.tsx`, `pages/albumPanel.test.tsx`: every control of FR-026 opens the dialog with its source and sends no writing request.
 
 ### Implementation
 
-- [ ] T079 [US7] Sources in `musaic-services/src/change_plan.rs` and `musaic-app/src/ops/editions.rs`; the request in `musaic-api/src/routes/editions.rs`, with the spec 013 form read as one edition; the row in `docs/operations.md`.
-- [ ] T080 [US7] Stage a cover from a link through `check_public_url` as an uploaded one is staged, in `musaic-app/src/ops/editions.rs`.
-- [ ] T081 [US7] Open the dialog from `components/DetailSheet/{index,CorrectionsDiff,CoverUploadDialog,AlbumHero}.tsx`, `components/DetailSheet/corrections.ts`, `components/FindingFixButton.tsx`, `components/FilenameMismatchResolveDialog.tsx`, `lib/{findingActions,fixConsequences,actionEffects,suggestions}.ts`. An assistant's finished result opens its own decision in Review (N12).
-- [ ] T082 Checkpoint: Gate green; result in `specs/014-approve-one-album/evidence/checks.md`.
+- [X] T079 [US7] Sources in `musaic-services/src/change_plan.rs` and `musaic-app/src/ops/editions.rs`; the request in `musaic-api/src/routes/editions.rs`, with the spec 013 form read as one edition; the row in `docs/operations.md`.
+- [X] T080 [US7] Stage a cover from a link through `check_public_url` as an uploaded one is staged, in `musaic-app/src/ops/editions.rs`.
+- [X] T081 [US7] Open the dialog from `components/DetailSheet/{index,CorrectionsDiff,CoverUploadDialog,AlbumHero}.tsx`, `components/DetailSheet/corrections.ts`, `components/FindingFixButton.tsx`, `components/FilenameMismatchResolveDialog.tsx`, `lib/{findingActions,fixConsequences,actionEffects,suggestions}.ts`. An assistant's finished result opens its own decision in Review (N12).
+- [X] T082 Checkpoint: Gate green; result in `specs/014-approve-one-album/evidence/checks.md`.
 
 ## Phase 8: Slice 7 - Withdraw the shortcuts, document, verify (US7; FR-026, FR-028)
 
@@ -201,41 +201,41 @@ cargo run -p musaic-cli -- catalog --check
 
 ### Failing tests first
 
-- [ ] T083 [US7] `musaic-api/tests/deliberate.rs` and `musaic-api/tests/inventory.rs`: `apply/stream` and `cover/upload` are not routed; the one-finding fix refuses tags out of sync, track gaps and no cover art, and still serves unidentified albums and research requests; the filename apply refuses track names and still renames the folder (SC-008; FR-026, FR-028; N16 to N19).
-- [ ] T084 [P] [US7] `musaic-app/tests/ops_fixes.rs`: duplicates, artist sort, multi-disc conversion, removal, the collector's own tags, the agent's apply and undo, and the bulk fix behave as before (FR-028).
-- [ ] T085 [P] [US7] `frontend/src/test/noDirectWrites.test.ts` (new): no source file names a withdrawn route or its client function (SC-008).
+- [X] T083 [US7] `musaic-api/tests/deliberate.rs` and `musaic-api/tests/inventory.rs`: `apply/stream` and `cover/upload` are not routed; the one-finding fix refuses tags out of sync, track gaps and no cover art, and still serves unidentified albums and research requests; the filename apply refuses track names and still renames the folder (SC-008; FR-026, FR-028; N16 to N19).
+- [X] T084 [P] [US7] `musaic-app/tests/ops_fixes.rs`: duplicates, artist sort, multi-disc conversion, removal, the collector's own tags, the agent's apply and undo, and the bulk fix behave as before (FR-028).
+- [X] T085 [P] [US7] `frontend/src/test/noDirectWrites.test.ts` (new): no source file names a withdrawn route or its client function (SC-008).
 
 ### Implementation
 
-- [ ] T086 [US7] Remove the two routes from `musaic-api/src/lib.rs`, `musaic-api/src/starlette_routing.rs` and `musaic-api/src/routes/`; narrow `fixes.fix` and the filename apply in `musaic-app/src/ops/fixes.rs`. Keep the services the bulk fix, the agent, undo and research use.
-- [ ] T087 [US7] Move the tests that drove a removed route to the operation or service they exercised: `musaic-api/tests/{apply_clear,capture_replay,cover_download_http,deliberate,editions_reads_only,genre_hint,golden_apply,misc,multi_disc_convert_http,request_order,sse_socket,stream_equivalence,fix_name_search_anchor,check_fixes_http,golden_check_fixes,quick_fix_no_pause}.rs`. Drop only the recorded wire shapes of removed routes from `rust/testdata/golden/api/{cases,deliberate,route_order,routes,wired}.json`, saying why in the same change.
-- [ ] T088 [US7] Remove `hooks/useApplyStream.ts`, `lib/applyRegistry.ts`, `components/DetailSheet/ApplyProgress.tsx` and the client functions in `lib/api.ts` that no longer have a caller, with their tests.
-- [ ] T089 [US7] `docs/operations.md`: remove the two rows and correct every total (→ 124 rows, 120 naming an operation, 8 streamed), the notes on the apply run and the album_saves group.
+- [X] T086 [US7] Remove the two routes from `musaic-api/src/lib.rs`, `musaic-api/src/starlette_routing.rs` and `musaic-api/src/routes/`; narrow `fixes.fix` and the filename apply in `musaic-app/src/ops/fixes.rs`. Keep the services the bulk fix, the agent, undo and research use.
+- [X] T087 [US7] Move the tests that drove a removed route to the operation or service they exercised: `musaic-api/tests/{apply_clear,capture_replay,cover_download_http,deliberate,editions_reads_only,genre_hint,golden_apply,misc,multi_disc_convert_http,request_order,sse_socket,stream_equivalence,fix_name_search_anchor,check_fixes_http,golden_check_fixes,quick_fix_no_pause}.rs`. Drop only the recorded wire shapes of removed routes from `rust/testdata/golden/api/{cases,deliberate,route_order,routes,wired}.json`, saying why in the same change.
+- [X] T088 [US7] Remove `hooks/useApplyStream.ts`, `lib/applyRegistry.ts`, `components/DetailSheet/ApplyProgress.tsx` and the client functions in `lib/api.ts` that no longer have a caller, with their tests.
+- [X] T089 [US7] `docs/operations.md`: remove the two rows and correct every total (→ 124 rows, 120 naming an operation, 8 streamed), the notes on the apply run and the album_saves group.
 
 ### Documentation
 
-- [ ] T090 [P] `CLAUDE.md`: crate map (schema v25, album saves in `musaic-services` and `musaic-app`), rule 1 (`AlbumSaveChanged`; the exact entry), rule 5 (`["album-saves"]`), rule 6 (the scan holds unfinished saves; the chosen mark in a merge), the fixture list.
-- [ ] T091 [P] `docs/desktop.md`: `album-saves/` among the data locations, quitting during a save, what the next start does.
-- [ ] T092 [P] `CHANGELOG.md`, Unreleased: approval, recovery, Activity, the mode, the collector's choice, the withdrawn direct controls and routes.
-- [ ] T093 [P] `scripts/mac-checks/60-spec-014-album-save.sh`, in the form of `50-spec-013-edition-preview.sh`: VoiceOver on Approve, outcome and Activity; Tab and Option+Tab; an input method's Enter does not approve; force quit during a save and reopen; a case-only rename on a case-insensitive volume; enlarged text at both sizes. `scripts/validate_on_mac.sh --list` shows them.
+- [X] T090 [P] `CLAUDE.md`: crate map (schema v25, album saves in `musaic-services` and `musaic-app`), rule 1 (`AlbumSaveChanged`; the exact entry), rule 5 (`["album-saves"]`), rule 6 (the scan holds unfinished saves; the chosen mark in a merge), the fixture list.
+- [X] T091 [P] `docs/desktop.md`: `album-saves/` among the data locations, quitting during a save, what the next start does.
+- [X] T092 [P] `CHANGELOG.md`, Unreleased: approval, recovery, Activity, the mode, the collector's choice, the withdrawn direct controls and routes.
+- [X] T093 [P] `scripts/mac-checks/60-spec-014-album-save.sh`, in the form of `50-spec-013-edition-preview.sh`: VoiceOver on Approve, outcome and Activity; Tab and Option+Tab; an input method's Enter does not approve; force quit during a save and reopen; a case-only rename on a case-insensitive volume; enlarged text at both sizes. `scripts/validate_on_mac.sh --list` shows them.
 
 ### Real-app verification
 
 On generated data with offline or replayed answers (`musaic-api/tests/editions_fixture.rs`, `--network replay`). Record each in `specs/014-approve-one-album/evidence/checks.md` with screenshots beside it.
 
-- [ ] T094 Keyboard only at 1280 × 860 and 720 × 480: open a preview, untick, approve, read the outcome, open and dismiss it in Activity; focus is always visible and returns to where it was (SC-009).
-- [ ] T095 The same sizes with text at 200%: nothing cut off, no sideways page scroll, Approve and Close reachable (SC-009).
-- [ ] T096 Announced status: approval, progress end, partly saved, out of date and mode change are each announced once, read from the live regions (SC-009; FR-038).
-- [ ] T097 Quickstart steps 1 to 5: approve, stale, twice, interrupted, Manual with a restart (SC-001 to SC-006).
-- [ ] T098 Time a twelve-track tag save on a local disk: first visible progress within one second, finished within ten. Record the numbers and the machine; no test asserts them (SC-010; N31).
+- [X] T094 Keyboard only at 1280 × 860 and 720 × 480: open a preview, untick, approve, read the outcome, open and dismiss it in Activity; focus is always visible and returns to where it was (SC-009).
+- [X] T095 The same sizes with text at 200%: nothing cut off, no sideways page scroll, Approve and Close reachable (SC-009).
+- [X] T096 Announced status: approval, progress end, partly saved, out of date and mode change are each announced once, read from the live regions (SC-009; FR-038).
+- [X] T097 Quickstart steps 1 to 5: approve, stale, twice, interrupted, Manual with a restart (SC-001 to SC-006).
+- [X] T098 Time a twelve-track tag save on a local disk: first visible progress within one second, finished within ten. Record the numbers and the machine; no test asserts them (SC-010; N31).
 
 ### Follow-ups and close
 
-- [ ] T099 [P] File an issue in `get2knowio/musaic`: undo of a desktop save from Activity (the record keeps what each file held before).
-- [ ] T100 [P] File an issue: moving the bulk fix to exact writes.
-- [ ] T101 [P] File an issue: whether a lookup should stop storing a match without approval.
-- [ ] T102 [P] File an issue: approving several albums at once.
-- [ ] T103 Checkpoint: the Gate and `cargo test -p musaic-desktop --test boot -- --ignored --nocapture` on the final commit. Complete `specs/014-approve-one-album/evidence/checks.md` with one line per FR and SC naming its test or check, the numbers of the issues filed, and what only a Mac can confirm.
+- [X] T099 [P] File an issue in `get2knowio/musaic`: undo of a desktop save from Activity (the record keeps what each file held before). Filed as #454.
+- [X] T100 [P] File an issue: moving the bulk fix to exact writes. Filed as #455.
+- [X] T101 [P] File an issue: whether a lookup should stop storing a match without approval. Filed as #456.
+- [X] T102 [P] File an issue: approving several albums at once. Filed as #457.
+- [X] T103 Checkpoint: the Gate and `cargo test -p musaic-desktop --test boot -- --ignored --nocapture` on the final commit. Complete `specs/014-approve-one-album/evidence/checks.md` with one line per FR and SC naming its test or check, the numbers of the issues filed, and what only a Mac can confirm.
 - [ ] T104 Close issue #445 through the pull request (`Closes #445` in its body). Issue #446 stays open.
 
 ## Dependencies

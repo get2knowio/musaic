@@ -1,27 +1,17 @@
 /**
- * Manual cover art: upload, paste or URL. Opened from the hero's Cover
- * control; titled "Add cover" or "Replace cover" by whether the album has
- * one.
- *
- * Three input modes share one Apply button:
- *
- *   - file picker / drag-drop  → multipart POST /api/albums/{id}/cover/upload
- *   - paste from clipboard     → same as above (pulled from a paste event)
- *   - paste image URL          → JSON POST /api/albums/{id}/apply/stream
- *                                with `cover_url` (server downloads + embeds)
- *
- * Both paths funnel through `services.apply.apply_album_changes_iter`
- * server-side, so the on-disk result is identical: every FLAC re-embedded
- * + cover.jpg sidecar + thumb invalidated + post-scan checks rerun.
+ * The collector's own cover: a file, a pasted image or an address. Opened from
+ * the hero's Cover control; titled "Add cover" or "Replace cover" by whether
+ * the album has one. The image is held and shown in the album's changes
+ * dialog; only its Approve writes.
  */
-import { ACTION_EFFECTS } from "@/lib/actionEffects";
 import { useEffect, useId, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useReturnFocus } from "./useReturnFocus";
 import { Image as ImageIcon, Link as LinkIcon, Loader2, Upload, X } from "lucide-react";
 import { toast } from "sonner";
 
-import { postSse } from "@/lib/sse";
+import { stageEditionCover } from "@/lib/api";
+import { openAlbumChanges } from "@/lib/albumChanges";
 import type { Album } from "@/lib/types";
 
 interface Props {
@@ -118,52 +108,22 @@ export default function CoverUploadDialog({ album, open, onClose }: Props) {
     if (file) acceptFile(file);
   };
 
-  const onApply = async () => {
+  const onPreview = async () => {
     if (source.kind === "empty" || submitting) return;
+    const given = source.kind === "file" ? source.file : { url: source.url.trim() };
+    if (!(given instanceof File) && !given.url) {
+      toast.error("Paste an image URL or pick a file");
+      return;
+    }
     setSubmitting(true);
-
     try {
-      let coverChanged = false;
-      const handlers: Record<string, (data: unknown) => void> = {
-        cover_downloaded: () => { coverChanged = true; },
-        error: (data) => {
-          throw new Error((data as { detail: string }).detail);
-        },
-      };
-
-      if (source.kind === "file") {
-        const form = new FormData();
-        form.append("cover", source.file, source.file.name);
-        await postSse(
-          `/api/albums/${encodeURIComponent(album.id)}/cover/upload`,
-          form,
-          handlers,
-        );
-      } else {
-        const url = source.url.trim();
-        if (!url) {
-          toast.error("Paste an image URL or pick a file");
-          setSubmitting(false);
-          return;
-        }
-        await postSse(
-          `/api/albums/${encodeURIComponent(album.id)}/apply/stream`,
-          { cover_url: url, suggestions: {}, track_suggestions: {} },
-          handlers,
-        );
-      }
-
-      if (coverChanged) {
-        toast.success("Cover updated", { duration: 2500 });
-        // Cache invalidation is handled by the App-level
-        // useLibraryEventsStream subscriber — services/apply
-        // publishes AlbumCoverChanged + AlbumTagsChanged.
-      } else {
-        toast.warning("Apply finished but no cover change was reported");
-      }
+      // Held for the preview only: nothing is written to the album.
+      const art = await stageEditionCover(album.id, given);
       onClose();
+      // After this dialog has given focus back.
+      setTimeout(() => openAlbumChanges(album.id, { kind: "supplied_cover", art }), 0);
     } catch (err) {
-      toast.error((err as Error).message || "Cover upload failed");
+      toast.error((err as Error).message || "The image could not be used");
     } finally {
       setSubmitting(false);
     }
@@ -293,7 +253,7 @@ export default function CoverUploadDialog({ album, open, onClose }: Props) {
 
           <div className="flex items-center justify-end gap-2 px-4 min-h-12 py-2 border-t border-line bg-panel-2 rounded-b-lg">
             <p id={effectId} className="mr-auto text-xs text-fg-3 leading-snug">
-              {ACTION_EFFECTS.artwork.statement}
+              You see what would change before anything is written.
             </p>
             <button
               onClick={onClose}
@@ -303,15 +263,15 @@ export default function CoverUploadDialog({ album, open, onClose }: Props) {
               Cancel
             </button>
             <button
-              onClick={onApply}
+              onClick={onPreview}
               aria-describedby={effectId}
               disabled={source.kind === "empty" || submitting}
               className="h-8 px-3 rounded bg-accent text-accent-fg font-medium text-sm hover:opacity-90 transition disabled:opacity-50 inline-flex items-center gap-1.5 shrink-0"
             >
               {submitting ? (
-                <><Loader2 className="w-3.5 h-3.5 spin" /> Applying…</>
+                <><Loader2 className="w-3.5 h-3.5 spin" /> Reading…</>
               ) : (
-                <><Upload className="w-3.5 h-3.5" /> Apply cover</>
+                <><Upload className="w-3.5 h-3.5" /> Preview cover…</>
               )}
             </button>
           </div>

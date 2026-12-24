@@ -13,8 +13,9 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use musaic_commands::auth::hex_encode;
-use musaic_fsops::plan::{TargetFile, Templates, render_targets};
+use musaic_fsops::plan::{TargetFile, Templates, derive_plan, render_targets};
 use musaic_resolve::compare::{Art, Edition, Reading, compare};
+use musaic_resolve::{AlbumResolution, FieldFact};
 use musaic_scan::flacmeta::{self, FlacMeta};
 use musaic_tags::apply::proposed_filename_with;
 use musaic_tags::is_cover_sidecar_name;
@@ -80,6 +81,8 @@ pub enum Group {
 pub enum Reason {
     RenameCollision(String),
     ValueDisagrees,
+    /// Two sources propose different values; neither is chosen.
+    SourcesDisagree,
     ArtUnavailable(String),
     NotRequested(String),
     FolderRenameSeparate,
@@ -275,11 +278,36 @@ pub struct ChangePlan {
     pub touched: BTreeSet<String>,
 }
 
+/// The sources of values besides an edition (spec 014, D8). One request may
+/// name several; a value two of them propose alike is one change, and two
+/// values for one field of one file are a conflict.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Others<'a> {
+    /// The corrections of the stored match, as the resolver holds them.
+    pub stored: Option<&'a AlbumResolution>,
+    /// The staged image as the cover, with no edition behind it.
+    pub supplied_cover: bool,
+    /// Track file names from the naming template.
+    pub file_names: bool,
+}
+
+impl Others<'_> {
+    pub fn is_empty(&self) -> bool {
+        self.stored.is_none() && !self.supplied_cover && !self.file_names
+    }
+}
+
+const STORED: &str = "stored_match";
+const SUPPLIED: &str = "supplied_cover";
+const NAMES: &str = "file_names";
+
 /// What one album's plan is asked for.
 #[derive(Debug, Clone, Copy)]
 pub struct PlanRequest<'a> {
     pub album_id: &'a str,
+    /// The chosen edition; empty when the values come from `others` alone.
     pub release_id: &'a str,
+    pub others: Others<'a>,
     /// Every held edition: a reading is relative to the others.
     pub editions: &'a [Edition],
     pub unticked: &'a BTreeSet<String>,
@@ -527,9 +555,10 @@ fn approval(
     })
 }
 
-fn change_id(request: &PlanRequest<'_>, kind: &str, file: &str, field: &str) -> String {
+/// `from` is the release, or the name of another source (N11).
+fn change_id(album_id: &str, from: &str, kind: &str, file: &str, field: &str) -> String {
     let mut h = Sha256::new();
-    for part in [request.album_id, request.release_id, kind, file, field] {
+    for part in [album_id, from, kind, file, field] {
         h.update((part.len() as u64).to_be_bytes());
         h.update(part.as_bytes());
     }
@@ -567,7 +596,13 @@ fn row_of(
         ChangeKind::File => "file",
     };
     Change {
-        id: change_id(request, code, file.unwrap_or(""), field.unwrap_or("")),
+        id: change_id(
+            request.album_id,
+            request.release_id,
+            code,
+            file.unwrap_or(""),
+            field.unwrap_or(""),
+        ),
         kind,
         group: Group::Verified,
         reason: None,
@@ -585,6 +620,21 @@ fn row_of(
         inseparable: None,
         ticked: true,
     }
+}
+
+/// A row whose values come from `from` rather than the chosen edition.
+fn row_from(
+    request: &PlanRequest<'_>,
+    from: &str,
+    kind: ChangeKind,
+    file: Option<&str>,
+    field: Option<&str>,
+) -> Change {
+    let request = PlanRequest {
+        release_id: from,
+        ..*request
+    };
+    row_of(&request, kind, file, field)
 }
 
 /// Make a row a conflict or left out: it writes nothing. A conflict still goes
@@ -718,6 +768,8 @@ struct Candidates {
     changes: Vec<Change>,
     /// Change id -> the rename it carries.
     renames: BTreeMap<String, (String, String)>,
+    /// Offered, but ticked only when the collector ticks it (genre, N12).
+    off: BTreeSet<String>,
 }
 
 fn candidates(
@@ -875,22 +927,13 @@ fn candidates(
             c.certainty = certainty;
             c.requires = needs.clone();
             if field == "tracknumber" {
-                let file_disc = by_name.get(name).and_then(|m| {
-                    flacmeta::file_disc(m.values("discnumber"), m.values("tracknumber"))
-                });
-                let target =
-                    proposed_filename_with(name, &new, file_disc, &|t, d| numbering.number(t, d));
-                if let Some(target) = target.filter(|t| t != name) {
-                    c.marks.push(Mark::Rename);
-                    c.effects
-                        .push(effect(EffectKind::Rename, name, Some(&target)));
-                    if f.my_tags {
-                        c.effects
-                            .push(effect(EffectKind::TagsSidecar, TAGS_SIDECAR, None));
-                    }
-                    c.inseparable = Some("number_names_the_file");
-                    renames.insert(c.id.clone(), (name.to_string(), target));
-                }
+                number_rename(
+                    f,
+                    &mut c,
+                    by_name.get(name).copied(),
+                    &numbering,
+                    &mut renames,
+                );
             }
             if disagrees {
                 renames.remove(&c.id);
@@ -905,7 +948,7 @@ fn candidates(
     changes.extend(cover_change(
         f,
         request,
-        edition,
+        Some(edition),
         &metas,
         &needs,
         source,
@@ -952,13 +995,268 @@ fn candidates(
         c.new = Some(expected.clone());
         changes.push(left_out(c, Reason::FolderRenameSeparate));
     }
-    Ok(Candidates { changes, renames })
+    Ok(Candidates {
+        changes,
+        renames,
+        off: BTreeSet::new(),
+    })
+}
+
+/// The rename a new track number brings to a file with a numeric prefix.
+fn number_rename(
+    f: &Facts,
+    c: &mut Change,
+    meta: Option<&FlacMeta>,
+    numbering: &Numbering,
+    renames: &mut BTreeMap<String, (String, String)>,
+) {
+    let (Some(name), Some(new)) = (c.file.clone(), c.new.clone()) else {
+        return;
+    };
+    let file_disc =
+        meta.and_then(|m| flacmeta::file_disc(m.values("discnumber"), m.values("tracknumber")));
+    let target = proposed_filename_with(&name, &new, file_disc, &|t, d| numbering.number(t, d));
+    if let Some(target) = target.filter(|t| *t != name) {
+        c.marks.push(Mark::Rename);
+        c.effects
+            .push(effect(EffectKind::Rename, &name, Some(&target)));
+        if f.my_tags {
+            c.effects
+                .push(effect(EffectKind::TagsSidecar, TAGS_SIDECAR, None));
+        }
+        c.inseparable = Some("number_names_the_file");
+        renames.insert(c.id.clone(), (name, target));
+    }
+}
+
+/// The corrections of the stored match against the files' own tags. No match
+/// change (it is stored already) and no cover (a cover is supplied).
+fn stored_changes(
+    conn: &Connection,
+    f: &Facts,
+    request: &PlanRequest<'_>,
+    stored: &AlbumResolution,
+    metas: &[(String, FlacMeta)],
+    out: &mut Candidates,
+) {
+    let value = |fact: &Option<FieldFact>| {
+        fact.as_ref()
+            .filter(|v| !v.value.trim().is_empty())
+            .map(|v| (v.value.trim().to_string(), v.confidence))
+    };
+    let certainty = |confidence: f64| {
+        if confidence >= 0.9 {
+            Certainty::Likely
+        } else {
+            Certainty::Unknown
+        }
+    };
+    let shown = |m: &FlacMeta, key: &str| -> Option<String> {
+        let all: Vec<&str> = m.values(key).collect();
+        (!all.is_empty()).then(|| all.join("; "))
+    };
+    let album = [
+        ("title", &stored.canonical_title),
+        ("album_artist", &stored.canonical_album_artist),
+        ("album_artist_sort", &stored.canonical_album_artist_sort),
+        ("year", &stored.canonical_year),
+        ("genre", &stored.canonical_genre),
+    ];
+    for (field, fact) in album {
+        let Some((new, confidence)) = value(fact) else {
+            continue;
+        };
+        let changed: Vec<FileValue> = metas
+            .iter()
+            .filter(|(_, m)| differs(field, m.values(vorbis(field)).next(), &new))
+            .map(|(name, m)| FileValue {
+                file: name.clone(),
+                old: shown(m, vorbis(field)),
+            })
+            .collect();
+        if changed.is_empty() {
+            continue;
+        }
+        let mut c = row_from(request, STORED, ChangeKind::Tag, None, Some(field));
+        c.old = changed.iter().find_map(|v| v.old.clone());
+        c.new = Some(new);
+        if c.old.is_some() {
+            c.marks.push(Mark::Overwrite);
+        }
+        c.effects = changed
+            .iter()
+            .map(|v| effect(EffectKind::Tags, &v.file, None))
+            .collect();
+        c.files = changed;
+        c.source = Source::StoredMatch;
+        c.certainty = certainty(confidence);
+        if field == "genre" {
+            out.off.insert(c.id.clone());
+        }
+        out.changes.push(c);
+    }
+    let numbering = Numbering::for_album(conn, request.album_id, &f.dir);
+    for track in &stored.tracks {
+        let Some((name, meta)) = metas.iter().find(|(n, _)| *n == track.filename) else {
+            continue;
+        };
+        for (field, fact) in [
+            ("tracknumber", &track.canonical_tracknumber),
+            ("title", &track.canonical_title),
+            ("artist", &track.canonical_artist),
+        ] {
+            let Some((new, confidence)) = value(fact) else {
+                continue;
+            };
+            if !differs(field, meta.values(field).next(), &new) {
+                continue;
+            }
+            let mut c = row_from(request, STORED, ChangeKind::Tag, Some(name), Some(field));
+            c.old = shown(meta, field);
+            if c.old.is_some() {
+                c.marks.push(Mark::Overwrite);
+            }
+            c.new = Some(new);
+            c.effects.push(effect(EffectKind::Tags, name, None));
+            c.source = Source::StoredMatch;
+            c.certainty = certainty(confidence);
+            if field == "tracknumber" {
+                number_rename(f, &mut c, Some(meta), &numbering, &mut out.renames);
+            }
+            out.changes.push(c);
+        }
+    }
+}
+
+/// Track file names as the naming template gives them now. The folder's
+/// rename stays separate.
+fn name_changes(
+    conn: &Connection,
+    f: &Facts,
+    request: &PlanRequest<'_>,
+    out: &mut Candidates,
+) -> Result<(), OpError> {
+    let Some(derived) = derive_plan(conn, request.album_id)? else {
+        return Ok(());
+    };
+    if derived.error.is_some() || derived.album_missing {
+        return Err(OpError::Conflict {
+            message: "The file names cannot be worked out from the naming template now.".into(),
+            details: None,
+        });
+    }
+    for r in derived.renames {
+        let mut c = row_from(request, NAMES, ChangeKind::File, Some(&r.filename), None);
+        // A new number renames the file already.
+        if let Some((_, to)) = out.renames.values().find(|(from, _)| *from == r.filename) {
+            if *to != r.expected {
+                c.old = Some(r.filename.clone());
+                c.new = Some(r.expected.clone());
+                set_aside(&mut c, Group::Conflict, Reason::SourcesDisagree);
+                out.changes.push(c);
+            }
+            continue;
+        }
+        c.old = Some(r.filename.clone());
+        c.new = Some(r.expected.clone());
+        c.source = Source::Files;
+        c.certainty = Certainty::Verified;
+        c.marks.push(Mark::Rename);
+        c.effects
+            .push(effect(EffectKind::Rename, &r.filename, Some(&r.expected)));
+        if f.my_tags {
+            c.effects
+                .push(effect(EffectKind::TagsSidecar, TAGS_SIDECAR, None));
+        }
+        out.renames.insert(c.id.clone(), (r.filename, r.expected));
+        merge(&mut out.changes, c);
+    }
+    Ok(())
+}
+
+/// Add one source's row to the others': the same value is the same change,
+/// another value for the same field of the same file makes a conflict, and a
+/// row that was only left out gives way.
+fn merge(into: &mut Vec<Change>, c: Change) {
+    let same = |e: &&mut Change| e.kind == c.kind && e.file == c.file && e.field == c.field;
+    let Some(e) = into.iter_mut().find(same) else {
+        into.push(c);
+        return;
+    };
+    if c.group == Group::Excluded {
+        return;
+    }
+    if e.group == Group::Excluded {
+        *e = c;
+    } else if e.new != c.new {
+        set_aside(e, Group::Conflict, Reason::SourcesDisagree);
+    }
+}
+
+/// The chosen edition's rows and every other source's, merged.
+fn all_candidates(
+    conn: &Connection,
+    f: &Facts,
+    request: &PlanRequest<'_>,
+    chosen: Option<usize>,
+) -> Result<Candidates, OpError> {
+    let mut out = match chosen {
+        Some(chosen) => candidates(conn, f, request, chosen)?,
+        None => Candidates {
+            changes: Vec::new(),
+            renames: BTreeMap::new(),
+            off: BTreeSet::new(),
+        },
+    };
+    if request.others.is_empty() {
+        return Ok(out);
+    }
+    let names: Vec<String> = disk_tracks(&f.row.album.path)
+        .into_iter()
+        .map(|d| d.file)
+        .collect();
+    let metas = read_metas(&f.dir, &names);
+    if names.is_empty() || metas.len() != names.len() {
+        return Err(unreadable());
+    }
+    if let Some(stored) = request.others.stored {
+        let mut more = Candidates {
+            changes: Vec::new(),
+            renames: BTreeMap::new(),
+            off: BTreeSet::new(),
+        };
+        stored_changes(conn, f, request, stored, &metas, &mut more);
+        for c in more.changes {
+            merge(&mut out.changes, c);
+        }
+        out.renames.extend(more.renames);
+        out.off.extend(more.off);
+    }
+    if request.others.supplied_cover
+        && let Some(c) = cover_change(
+            f,
+            request,
+            None,
+            &metas,
+            &[],
+            Source::Collector,
+            Certainty::Verified,
+        )
+    {
+        let mut c = c;
+        c.id = change_id(request.album_id, SUPPLIED, "cover", "", "");
+        merge(&mut out.changes, c);
+    }
+    if request.others.file_names {
+        name_changes(conn, f, request, &mut out)?;
+    }
+    Ok(out)
 }
 
 fn cover_change(
     f: &Facts,
     request: &PlanRequest<'_>,
-    edition: &Edition,
+    edition: Option<&Edition>,
     metas: &[(String, FlacMeta)],
     needs: &[String],
     source: Source,
@@ -974,7 +1272,7 @@ fn cover_change(
         .map(|e| e.name.clone())
         .collect();
     let mut c = row_of(request, ChangeKind::Cover, None, None);
-    let (new, refused) = match (request.staged, &edition.art) {
+    let (new, refused) = match (request.staged, edition.map(|e| (e, &e.art))) {
         (Some(s), _) => {
             c.source = Source::Collector;
             c.certainty = Certainty::Verified;
@@ -988,7 +1286,8 @@ fn cover_change(
                 None,
             )
         }
-        (None, Art::Held { mime, .. }) => {
+        (None, None) => return None,
+        (None, Some((edition, Art::Held { mime, .. }))) => {
             c.source = source;
             c.certainty = certainty;
             c.requires = needs.to_vec();
@@ -1002,8 +1301,8 @@ fn cover_change(
                 None,
             )
         }
-        (None, Art::None) => (None, Some((Group::Excluded, Reason::NoArtwork))),
-        (None, Art::Unknown { reason }) => {
+        (None, Some((_, Art::None))) => (None, Some((Group::Excluded, Reason::NoArtwork))),
+        (None, Some((_, Art::Unknown { reason }))) => {
             c.requires = needs.to_vec();
             let why = reason.clone().unwrap_or_else(|| "not_asked".into());
             (None, Some((Group::Conflict, Reason::ArtUnavailable(why))))
@@ -1095,19 +1394,41 @@ fn collisions(f: &Facts, changes: &mut [Change], renames: &BTreeMap<String, (Str
     }
 }
 
+/// What the values came from: the release, and what each other source held.
+fn evidence_of(request: &PlanRequest<'_>) -> String {
+    let mut out = request.release_id.to_string();
+    if let Some(stored) = request.others.stored {
+        let mut parts = Parts::default();
+        parts.add(stored.to_dict().to_string());
+        out.push_str(&format!("+{STORED}:{}", parts.hex()));
+    }
+    if request.others.supplied_cover {
+        out.push_str(&format!("+{SUPPLIED}"));
+    }
+    if request.others.file_names {
+        out.push_str(&format!("+{NAMES}"));
+    }
+    out
+}
+
 fn plan_one(
     conn: &Connection,
     library_dir: &str,
     request: &PlanRequest<'_>,
 ) -> Result<ChangePlan, OpError> {
     let f = facts(conn, library_dir, request.album_id)?;
-    let chosen = request
-        .editions
-        .iter()
-        .position(|e| e.release_id == request.release_id)
-        .ok_or_else(|| OpError::Gone {
-            message: "That edition is no longer held. Look up the editions again.".into(),
-        })?;
+    let chosen = if request.release_id.is_empty() && !request.others.is_empty() {
+        None
+    } else {
+        let at = request
+            .editions
+            .iter()
+            .position(|e| e.release_id == request.release_id)
+            .ok_or_else(|| OpError::Gone {
+                message: "That edition is no longer held. Look up the editions again.".into(),
+            })?;
+        Some(at)
+    };
     let mut plan = ChangePlan {
         album_id: request.album_id.to_string(),
         release_id: request.release_id.to_string(),
@@ -1129,7 +1450,11 @@ fn plan_one(
         plan.blocked = Some(Blocked::AlbumMissing);
         return Ok(plan);
     }
-    let Candidates { changes, renames } = candidates(conn, &f, request, chosen)?;
+    let Candidates {
+        changes,
+        renames,
+        off,
+    } = all_candidates(conn, &f, request, chosen)?;
     let ids: BTreeSet<String> = changes.iter().map(|c| c.id.clone()).collect();
     let match_id = changes
         .iter()
@@ -1173,6 +1498,7 @@ fn plan_one(
         }
         // In Manual a change also needs what it needs to be named.
         if !request.selects(&c.id)
+            || (request.only.is_none() && off.contains(&c.id))
             || (request.only.is_some()
                 && c.requires
                     .iter()
@@ -1186,12 +1512,13 @@ fn plan_one(
     plan.effects = effects_of(&plan.changes);
     if plan.changes.iter().any(|c| c.ticked) {
         plan.touched = touched(&f, &plan.changes);
+        let source = evidence_of(request);
         let from = Evidence {
             album_id: request.album_id,
-            source: request.release_id,
+            source: &source,
             held_revision: request.held_revision,
             staged: request.staged,
-            art: Some(&request.editions[chosen].art),
+            art: chosen.map(|i| &request.editions[i].art),
         };
         plan.approval = Some(approval(conn, &f, &from, &plan)?);
     } else {
@@ -1228,7 +1555,7 @@ pub struct SaveRequest<'a> {
 pub fn release_of(record: &SaveRecord) -> Option<&str> {
     record.sources.iter().find_map(|s| match s {
         SourceRef::Edition { release_id } => Some(release_id.as_str()),
-        SourceRef::Save { .. } => None,
+        _ => None,
     })
 }
 

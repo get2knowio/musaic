@@ -4,10 +4,11 @@
  * One table so the inbox row and the album inspector use the same words, and
  * so a label can be checked against what the action does. The four checks
  * with their own dialog open a review first, so their label names the thing
- * reviewed and ends in an ellipsis. The rest run `POST .../fix`
- * (`musaic-services/src/check_fixes.rs`) after a hint dialog: the resolver
- * (MusicBrainz, and the Cover Art Archive for covers) runs first, and what
- * it cannot settle becomes a research request for the user's assistant.
+ * reviewed and ends in an ellipsis. No cover art, tags out of sync and track
+ * gaps open the album's changes dialog, where only Approve writes.
+ * Unidentified album runs `POST .../fix` (`musaic-services/src/check_fixes.rs`)
+ * after a hint dialog: the resolver runs first, and what it cannot settle
+ * becomes a research request for the user's assistant.
  */
 
 export interface FixActionCopy {
@@ -39,12 +40,12 @@ const DIALOG_ACTIONS: Record<string, FixActionCopy> = {
 const RESEARCH_TAIL =
   "Anything it can't settle is sent to your assistant for research. Add a hint to help.";
 
-/** Checks fixed by `/fix`, the four research-capable ones. Each label and
- *  tooltip says what is applied; nothing is until the dialog's review. */
+/** The four research-capable checks. Each label and tooltip says what
+ *  happens; nothing is written before the review. */
 const FIX_ACTIONS: Record<string, FixActionCopy> = {
   "no-cover-art": {
     label: "Find cover art…",
-    title: `Embeds a cover found on MusicBrainz or the Cover Art Archive and writes the cover file. ${RESEARCH_TAIL}`,
+    title: "Shows the covers that can be chosen; nothing is written until you approve. An assistant can be asked instead.",
   },
   "unidentified-album": {
     label: "Identify album…",
@@ -52,11 +53,11 @@ const FIX_ACTIONS: Record<string, FixActionCopy> = {
   },
   "tags-out-of-sync": {
     label: "Fill missing tags…",
-    title: `Writes the album, sort and track tags MusicBrainz settles. ${RESEARCH_TAIL}`,
+    title: "Shows what the stored match would change; nothing is written until you approve. An assistant can be asked instead.",
   },
   "track-gaps": {
     label: "Fix track numbers…",
-    title: `Writes track numbers and renames files whose names include them. ${RESEARCH_TAIL}`,
+    title: "Shows the track numbers and file names that would change; nothing is written until you approve. An assistant can be asked instead.",
   },
 };
 

@@ -217,12 +217,15 @@ const surfaces: { name: string; ui: () => ReactNode; jobs?: Job[]; act?: () => v
   ...["no-cover-art", "unidentified-album", "tags-out-of-sync", "track-gaps"].map((check) => ({
     name: `Finding button, ${check}`,
     ui: () => <FindingFixButton finding={finding(check)} fixKind="ai-job" />,
-    shows: "sent to your assistant for research",
+    shows: check === "unidentified-album" ? "sent to your assistant for research" : "until you approve",
   })),
   ...["no-cover-art", "unidentified-album"].map((check) => ({
     name: `Finding button, ${check}, hint dialog open`,
     ui: () => <FindingFixButton finding={finding(check)} fixKind="ai-job" />,
-    act: () => fireEvent.click(screen.getByRole("button")),
+    act: () =>
+      fireEvent.click(
+        screen.getByRole("button", { name: check === "no-cover-art" ? "Ask an assistant…" : "Identify album…" }),
+      ),
     shows: "Your hint",
   })),
   ...(["queued", "running"] as const).map((status) => ({

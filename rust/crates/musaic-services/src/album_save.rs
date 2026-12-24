@@ -19,6 +19,7 @@ use musaic_commands::auth::random_hex;
 use musaic_events::{Bus, Event as BusEvent};
 use musaic_fsops::rename::{move_in_place, temp_names};
 use musaic_net::{CoverArtClient, CoverError, CoverImage};
+use musaic_resolve::AlbumResolution;
 use musaic_resolve::compare::Edition;
 use musaic_scan::TrackOrder;
 use musaic_tags::apply::write_exact;
@@ -32,8 +33,8 @@ use crate::album_save_record::{
 use crate::album_write::{CoverFrom, Op, PlannedStep, Refused, WriteList, write_list};
 use crate::approval::{Parts, add_file, content_fingerprint, files_digest};
 use crate::change_plan::{
-    Approval, Blocked, ChangeKind, ChangePlan, Group, Kind, PlanRequest, SaveRequest, derive,
-    derive_save, library_digest, release_of,
+    Approval, Blocked, ChangeKind, ChangePlan, Group, Kind, Others, PlanRequest, SaveRequest,
+    derive, derive_save, library_digest, release_of,
 };
 use crate::editions::StagedArt;
 use crate::error::{Details, OpError, Subject};
@@ -92,8 +93,13 @@ pub struct SaveEnv<'a> {
 pub struct ApproveRequest {
     pub album_id: String,
     pub request_key: String,
+    /// Empty when no edition is a source.
     pub release_id: String,
     pub editions: Vec<Edition>,
+    /// The other sources ([`Others`]).
+    pub stored: Option<Arc<AlbumResolution>>,
+    pub supplied_cover: bool,
+    pub file_names: bool,
     pub held_revision: u64,
     pub unticked: BTreeSet<String>,
     /// Manual mode's ticks ([`PlanRequest::only`]).
@@ -121,16 +127,28 @@ impl ApproveRequest {
         ] {
             parts.add(p);
         }
+        for source in other_sources(self) {
+            parts.add(format!("{source:?}"));
+        }
         if let Some(save) = &self.save {
             parts.add(save);
         }
         parts.hex()
     }
 
+    fn others(&self) -> Others<'_> {
+        Others {
+            stored: self.stored.as_deref(),
+            supplied_cover: self.supplied_cover,
+            file_names: self.file_names,
+        }
+    }
+
     fn plan_request(&self) -> PlanRequest<'_> {
         PlanRequest {
             album_id: &self.album_id,
             release_id: &self.release_id,
+            others: self.others(),
             editions: &self.editions,
             unticked: &self.unticked,
             only: self.only.as_ref(),
@@ -227,6 +245,15 @@ pub fn begin(env: &mut SaveEnv<'_>, request: &ApproveRequest) -> Result<Begun, O
     }
     // The plan as it derives now, and the work its match belongs to.
     let (plan, group_id, staged, sources) = match &request.save {
+        None if request.release_id.is_empty() && !request.others().is_empty() => {
+            let plan = derive(env.conn, lib, &[request.plan_request()])?.remove(0);
+            (
+                plan,
+                String::new(),
+                request.staged.clone(),
+                other_sources(request),
+            )
+        }
         None => {
             let chosen = request
                 .editions
@@ -244,9 +271,10 @@ pub fn begin(env: &mut SaveEnv<'_>, request: &ApproveRequest) -> Result<Begun, O
                     })
                 })?;
             let plan = derive(env.conn, lib, &[request.plan_request()])?.remove(0);
-            let sources = vec![SourceRef::Edition {
+            let mut sources = vec![SourceRef::Edition {
                 release_id: request.release_id.clone(),
             }];
+            sources.extend(other_sources(request));
             (
                 plan,
                 chosen.group_id.clone(),
@@ -383,6 +411,7 @@ pub fn begin(env: &mut SaveEnv<'_>, request: &ApproveRequest) -> Result<Begun, O
         rename: None,
         state: SaveState::Running,
         dismissed_at: None,
+        warnings: Vec::new(),
         finished_at: None,
     };
     let album_fields = plan
@@ -414,6 +443,18 @@ pub fn begin(env: &mut SaveEnv<'_>, request: &ApproveRequest) -> Result<Begun, O
         staged,
         album_fields,
     })))
+}
+
+/// The sources of an approval besides an edition, for its record.
+fn other_sources(request: &ApproveRequest) -> Vec<SourceRef> {
+    [
+        request.stored.is_some().then_some(SourceRef::StoredMatch),
+        request.supplied_cover.then_some(SourceRef::SuppliedCover),
+        request.file_names.then_some(SourceRef::FileNames),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// The picture an earlier save fetched and kept, to save again as it is.
@@ -794,6 +835,10 @@ impl Run<'_, '_> {
             .flatten();
         let written = write_exact(&path, &tags, picture);
         self.wrote_files = true;
+        if let Ok(warnings) = &written {
+            let named = warnings.iter().map(|w| format!("{file}: {w}"));
+            self.p.record.warnings.extend(named);
+        }
         self.stop(StopAt::AfterWriteBeforeRecord)?;
         let failure = written.as_ref().err().map(io_reason);
         match flac(&path) {

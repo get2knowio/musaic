@@ -19,6 +19,8 @@ use musaic_app::{App, AppBuilder};
 use musaic_events::{Event, Subscriber, Topic};
 use musaic_resolve::compare::{Art, Reading};
 use musaic_scan::py_resolve;
+use musaic_services::change_plan::ChangeKind;
+use musaic_services::error::Details;
 use musaic_services::production::Network;
 
 struct World {
@@ -622,5 +624,137 @@ fn a_preview_in_manual_ticks_only_what_the_request_names() {
     assert!(
         matches!(both, Err(OpError::InvalidInput { .. })),
         "{both:?}"
+    );
+}
+
+// ---------- T076: the other sources (spec 014) ----------
+
+#[test]
+fn the_stored_match_is_never_looked_up_by_a_preview() {
+    let w = world();
+    let request = PreviewRequest {
+        stored_match: true,
+        ..PreviewRequest::default()
+    };
+    let asked = w.stub.sent().len();
+    let refused = w.app.ops().editions().preview(&w.night, &request);
+    assert!(
+        matches!(
+            refused,
+            Err(OpError::Conflict {
+                details: Some(Details::LookupNeeded),
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(w.stub.sent().len(), asked, "nobody was asked");
+
+    // After a lookup the corrections are held, and the preview asks no one.
+    answer_listing(&w.stub);
+    for _ in 0..2 {
+        when_free(|| w.app.ops().library().resolution(&w.night, false, ""));
+        settle(&w.app);
+    }
+    let asked = w.stub.sent().len();
+    let plan = w.app.ops().editions().preview(&w.night, &request).unwrap();
+    assert!(!plan.changes.is_empty(), "{plan:#?}");
+    assert!(plan.release_id.is_empty());
+    assert_eq!(w.stub.sent().len(), asked);
+}
+
+#[test]
+fn a_supplied_cover_and_the_file_names_are_previewed_and_nothing_is_written() {
+    let w = world();
+    let folder = w.lib.join(NIGHT_DIR);
+    let listing = || {
+        let mut v: Vec<(String, Vec<u8>)> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|e| {
+                let p = e.unwrap().path();
+                (
+                    p.file_name().unwrap().to_string_lossy().into_owned(),
+                    std::fs::read(&p).unwrap(),
+                )
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    let before = listing();
+    let ops = w.app.ops();
+    let editions = ops.editions();
+
+    let cover = PreviewRequest {
+        supplied_cover: true,
+        ..PreviewRequest::default()
+    };
+    assert!(matches!(
+        editions.preview(&w.night, &cover),
+        Err(OpError::InvalidInput { .. })
+    ));
+    // From a link, under the rule every remote image obeys.
+    assert!(matches!(
+        editions.stage_cover(&w.night, CoverSource::Url("http://127.0.0.1/x.jpg".into())),
+        Err(OpError::InvalidInput { .. })
+    ));
+    let staged = editions
+        .stage_cover(&w.night, CoverSource::Bytes(ART_BLUE.to_vec()))
+        .unwrap();
+    let plan = editions
+        .preview(
+            &w.night,
+            &PreviewRequest {
+                staged_art: Some(staged.token),
+                ..cover
+            },
+        )
+        .unwrap();
+    assert_eq!(plan.changes.len(), 1);
+    assert_eq!(plan.changes[0].kind, ChangeKind::Cover);
+
+    let names = editions
+        .preview(
+            &w.night,
+            &PreviewRequest {
+                file_names: true,
+                ..PreviewRequest::default()
+            },
+        )
+        .unwrap();
+    let derived = musaic_fsops::plan::derive_plan(&conn(&w), &w.night)
+        .unwrap()
+        .unwrap();
+    let expected: Vec<(String, String)> = derived
+        .renames
+        .iter()
+        .map(|r| (r.filename.clone(), r.expected.clone()))
+        .collect();
+    let shown: Vec<(String, String)> = names
+        .changes
+        .iter()
+        .map(|c| (c.old.clone().unwrap(), c.new.clone().unwrap()))
+        .collect();
+    assert_eq!(shown, expected, "the folder rename stays separate");
+    assert_eq!(listing(), before);
+}
+
+#[test]
+fn a_preview_names_a_source() {
+    let w = world();
+    assert!(matches!(
+        w.app
+            .ops()
+            .editions()
+            .preview(&w.night, &PreviewRequest::default()),
+        Err(OpError::InvalidInput { .. })
+    ));
+}
+
+/// The resolver's own release listing, which the editions stub does not hold.
+fn answer_listing(stub: &Stub) {
+    stub.answer(
+        &musaic_net::MusicBrainzClient::<musaic_net::ReplayTransport>::browse_request(NIGHT_GROUP),
+        json_response(&serde_json::json!({"releases": night_releases()})),
     );
 }

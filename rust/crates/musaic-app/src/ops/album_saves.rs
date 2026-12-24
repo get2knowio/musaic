@@ -94,7 +94,15 @@ impl AlbumSaves<'_> {
                 message: "name the ticked changes or the unticked ones, not both".into(),
             });
         }
+        preview.check_sources()?;
         let library = library_ops::configured_library(self.app.library_dir())?;
+        // Read before the database gate is taken. Not held any more: said
+        // below, after a repeat of an accepted request is answered.
+        let stored = if preview.stored_match {
+            self.app.ops().library().stored_resolution(album_id)?
+        } else {
+            None
+        };
         let store = &self.app.0.saves;
         // Held until the record exists, so two requests at once make one
         // save.
@@ -113,6 +121,9 @@ impl AlbumSaves<'_> {
             album_id: album_id.to_string(),
             request_key: request.request_key.clone(),
             release_id: preview.release_id.clone(),
+            stored: stored.map(std::sync::Arc::new),
+            supplied_cover: preview.supplied_cover,
+            file_names: preview.file_names,
             editions: held
                 .editions
                 .into_iter()
@@ -120,7 +131,8 @@ impl AlbumSaves<'_> {
                 .collect(),
             held_revision: held.revision,
             unticked: preview.unticked.iter().cloned().collect(),
-            only: (manual || (preview.save.is_some() && !preview.ticked.is_empty()))
+            only: preview
+                .selects_only(manual)
                 .then(|| preview.ticked.iter().cloned().collect()),
             kinds,
             // A staged image no longer held leaves a preview that cannot be
@@ -135,6 +147,11 @@ impl AlbumSaves<'_> {
                 save: self.view(record),
                 repeated: true,
             });
+        }
+        if preview.stored_match && asked.stored.is_none() {
+            return Err(OpError::conflict(Details::Stale {
+                changed: vec!["evidence".into()],
+            }));
         }
         let guard = self.app.gate().begin(WorkKind::AlbumSave)?;
         if let Some(open) = store.open_save(album_id)

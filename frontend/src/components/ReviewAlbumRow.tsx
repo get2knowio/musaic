@@ -114,6 +114,7 @@ export function ReviewAlbumRow({
         fixKind={fixKind}
         siblings={ctx.siblings.get(finding.check_id)}
         viewAlbumId={ctx.viewAlbumId}
+        askResearch={false}
       />
     );
   };

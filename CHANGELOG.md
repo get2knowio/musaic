@@ -15,6 +15,17 @@ Security.
 
 ### Added
 
+- **Approve an album's changes.** The preview now has an **Approve** button that writes
+  exactly the ticked changes, after checking that the files, the album and your settings are
+  still what you reviewed; if anything moved, nothing is written and you are told what. The
+  outcome lists what was saved, what was not and why. Saves appear in **Activity**, and one
+  interrupted by a quit or a crash is checked against the files at the next start, with only
+  the changes still outstanding offered again.
+- **Cleanup mode** in Settings: in **Assisted** the safe changes start ticked, in **Manual**
+  nothing is ticked and "Fix all" is not offered.
+- The edition you approve is remembered as your choice, and a later lookup does not replace
+  it.
+
 - **Compare editions** of an album, from its row in Review or its panel: "Which edition do you
   own?" sets the editions MusicBrainz knows beside your files (release dates, track counts,
   titles, lengths, artwork and what is missing), and shows exactly what choosing one would
@@ -32,6 +43,13 @@ Security.
   extension route and detect an installed extension.
 
 ### Changed
+
+- **Fixing one album goes through the preview.** The album panel's corrections, "Use
+  MusicBrainz cover", an uploaded or linked cover, renaming files to your template, and the
+  Review buttons for missing covers, unsynced tags and track gaps open the changes dialog;
+  nothing is written until you approve. The research request for your assistant is offered
+  beside them.
+- A finished research result is decided in Review; the album panel shows it and links there.
 
 - **Review is one row per album**, with what is open on it in words and one next action;
   open a row for every finding and research result. A finding about several albums has a row
@@ -75,6 +93,11 @@ Security.
   panel opens in Review. A link to something that no longer exists says so and offers a reset.
 - A failed research request shows its whole error and hint, and can be reached and followed by
   keyboard.
+
+### Removed
+
+- Writing to one album without a preview: the one-album apply and cover upload requests are
+  gone, and the filename dialog renames only the folder.
 
 ### Fixed
 

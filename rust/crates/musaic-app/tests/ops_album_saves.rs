@@ -17,13 +17,13 @@ use std::time::{Duration, Instant, SystemTime};
 use fixture::*;
 use musaic_app::ops::OpError;
 use musaic_app::ops::album_saves::{Approve, Approved, SaveView};
-use musaic_app::ops::editions::PreviewRequest;
+use musaic_app::ops::editions::{CoverSource, PreviewRequest};
 use musaic_app::{App, AppBuilder};
 use musaic_events::{Event, Subscriber, Topic};
 use musaic_net::{Request, Response, Transport, TransportError};
 use musaic_scan::py_resolve;
 use musaic_services::album_save::StopAt;
-use musaic_services::album_save_record::{Outcome, SaveState};
+use musaic_services::album_save_record::{Outcome, SaveState, SourceRef};
 use musaic_services::change_plan::{Change, ChangeKind, ChangePlan};
 use musaic_services::error::Details;
 use musaic_services::production::Network;
@@ -751,16 +751,15 @@ fn every_writer_of_the_album_is_refused_while_a_save_runs() {
         "track tags",
         ops.tags().add_album_tag(&w.night, "mine", None),
     );
-    let finding = w.finding("tags-out-of-sync");
-    busy_album("fix", ops.fixes().fix("tags-out-of-sync", finding, ""));
     let finding = w.finding("filename-mismatch");
     let entry = musaic_fsops::rename::PlanEntry {
-        old: file(0),
-        new: "01 - Other.flac".into(),
+        old: NIGHT_DIR.into(),
+        new: "Other folder".into(),
     };
     busy_album(
-        "filename fix",
-        ops.fixes().apply_filename_rename(finding, &[entry], None),
+        "folder rename",
+        ops.fixes()
+            .apply_filename_rename(finding, &[], Some(&entry)),
     );
     let finding = w.finding("duplicate-tracks");
     busy_album(
@@ -1249,4 +1248,93 @@ fn a_scan_leaves_the_albums_of_unfinished_work_alone_until_it_is_accounted_for()
     settle(&w.app);
     assert_ne!(w.artist_of(&w.night), "marker", "the hold ends");
     assert_eq!(w.artist_of(&w.tides), "marker", "the conversion's stays");
+}
+
+// ---------- T077: approving each of the other sources ----------
+
+#[test]
+fn a_supplied_cover_is_saved_once_approved() {
+    let w = world();
+    let staged = w
+        .app
+        .ops()
+        .editions()
+        .stage_cover(&w.night, CoverSource::Bytes(ART_BLUE.to_vec()))
+        .unwrap();
+    let request = PreviewRequest {
+        supplied_cover: true,
+        staged_art: Some(staged.token),
+        ..PreviewRequest::default()
+    };
+    let view = w.save(&request);
+    assert_eq!(view.record.state, SaveState::Confirmed);
+    assert_eq!(
+        std::fs::read(w.night_dir().join("cover.jpg")).unwrap(),
+        ART_BLUE
+    );
+    assert_eq!(view.record.sources, [SourceRef::SuppliedCover]);
+}
+
+#[test]
+fn file_names_are_saved_once_approved_and_the_folder_keeps_its_name() {
+    let w = world();
+    let request = PreviewRequest {
+        file_names: true,
+        ..PreviewRequest::default()
+    };
+    let plan = w.preview(&request);
+    let view = w.save(&request);
+    assert_eq!(view.record.state, SaveState::Confirmed);
+    for c in &plan.changes {
+        assert!(w.night_dir().join(c.new.as_ref().unwrap()).is_file());
+    }
+    assert!(w.night_dir().is_dir());
+    assert_eq!(view.record.sources, [SourceRef::FileNames]);
+}
+
+#[test]
+fn the_stored_match_is_saved_and_a_changed_one_is_refused() {
+    let w = world_of(&[night_drive(), tides()], |b| b.subscribers(true));
+    let request = PreviewRequest {
+        stored_match: true,
+        ..PreviewRequest::default()
+    };
+    answer_listing(&w.net.stub);
+    look_up_match(&w.app, &w.night);
+    let approve = w.approval("request-0002", &request);
+
+    // What is held for the album is no longer what was shown.
+    w.app.bus().publish(&Event::AlbumTagsChanged {
+        album_id: w.night.clone(),
+        fields: vec!["genre".into()],
+    });
+    settle(&w.app);
+    let refused = w.try_approve(&approve);
+    assert!(
+        matches!(&refused, Err(OpError::Conflict { details: Some(Details::Stale { changed }), .. })
+            if changed == &["evidence".to_string()]),
+        "{refused:?}"
+    );
+
+    look_up_match(&w.app, &w.night);
+    let view = w.save(&request);
+    assert_eq!(view.record.state, SaveState::Confirmed);
+    assert_eq!(view.record.sources, [SourceRef::StoredMatch]);
+}
+
+/// The resolver's own release listing, which the editions stub does not hold.
+fn answer_listing(stub: &Stub) {
+    stub.answer(
+        &musaic_net::MusicBrainzClient::<musaic_net::ReplayTransport>::browse_request(NIGHT_GROUP),
+        json_response(&serde_json::json!({"releases": night_releases()})),
+    );
+}
+
+/// The first lookup of an album stores its match, which drops what it just
+/// resolved; the next one is held.
+fn look_up_match(app: &App, id: &str) {
+    for _ in 0..2 {
+        when_free(|| app.ops().library().resolution(id, false, ""));
+        settle(app);
+    }
 }

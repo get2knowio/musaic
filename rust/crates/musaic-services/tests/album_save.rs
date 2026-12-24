@@ -131,6 +131,7 @@ impl World {
                 &[PlanRequest {
                     album_id: &self.album,
                     release_id: NIGHT_ORIGINAL,
+                    others: Default::default(),
                     editions: &self.editions,
                     unticked: &none,
                     only,
@@ -155,6 +156,9 @@ impl World {
             album_id: self.album.clone(),
             request_key: "request-0001".into(),
             release_id: NIGHT_ORIGINAL.into(),
+            stored: None,
+            supplied_cover: false,
+            file_names: false,
             editions: self.editions.clone(),
             held_revision: 1,
             unticked: none,
@@ -475,6 +479,7 @@ fn a_supplied_cover_is_saved_as_supplied() {
         &[PlanRequest {
             album_id: &w.album,
             release_id: NIGHT_ORIGINAL,
+            others: Default::default(),
             editions: &w.editions,
             unticked: &request.unticked,
             only: None,
@@ -654,4 +659,48 @@ fn a_target_that_is_another_file_keeps_the_track_under_its_name() {
     );
     assert!(w.dir.join(old).exists());
     assert_eq!(std::fs::read(&target).unwrap(), b"someone else's");
+}
+
+/// Drops the PADDING blocks, so that any longer tag rewrites the file.
+fn strip_padding(path: &std::path::Path) {
+    let data = std::fs::read(path).unwrap();
+    let (mut at, mut blocks) = (4, Vec::<(u8, &[u8])>::new());
+    loop {
+        let head = data[at];
+        let len = u32::from_be_bytes([0, data[at + 1], data[at + 2], data[at + 3]]) as usize;
+        if head & 0x7f != 1 {
+            blocks.push((head & 0x7f, &data[at + 4..at + 4 + len]));
+        }
+        at += 4 + len;
+        if head & 0x80 != 0 {
+            break;
+        }
+    }
+    let mut out = data[..4].to_vec();
+    for (i, (kind, body)) in blocks.iter().enumerate() {
+        out.push(kind | if i + 1 == blocks.len() { 0x80 } else { 0 });
+        out.extend_from_slice(&(body.len() as u32).to_be_bytes()[1..]);
+        out.extend_from_slice(body);
+    }
+    out.extend_from_slice(&data[at..]);
+    std::fs::write(path, out).unwrap();
+}
+
+/// What a rewritten file could not keep is part of the save, not only of the
+/// log.
+#[test]
+fn a_hard_link_a_rewrite_cannot_keep_is_reported() {
+    let mut w = world();
+    let name = file(0);
+    strip_padding(&w.dir.join(&name));
+    std::fs::hard_link(w.dir.join(&name), w.records.with_file_name("linked.flac")).unwrap();
+    let request = w.approve(None);
+    let record = w.save(&request);
+    assert_eq!(record.state.code(), "confirmed");
+    assert!(
+        record.warnings.iter().any(|x| x.contains(&name)),
+        "{:?}",
+        record.warnings
+    );
+    assert!(w.on_disk(&record.save_id)["warnings"].is_array());
 }

@@ -35,7 +35,7 @@ if [ -f "$ROOT/specs/013-edition-compare-preview/quickstart.md" ]; then
    Enter, then press Enter again. Nothing is looked up: no \"Looking up…\" and
    no offline message until Look up editions is pressed."
 
-  manual spec-013-cover "A cover dropped and pasted is shown, not written" \
+  manual spec-013-cover "A cover dropped and pasted is shown, not written yet" \
 "   In the packaged window, drop an image file on \"Artwork of your own\", then
    copy an image and paste there. Each is shown as supplied by you. The album's
    folder is unchanged."

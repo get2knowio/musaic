@@ -79,6 +79,9 @@ pub enum Details {
     AlbumBusy { unfinished: Option<String> },
     /// The save belongs to another library.
     OtherLibrary,
+    /// The stored match's corrections are not held: the album has to be
+    /// looked up first. A preview never does that itself.
+    LookupNeeded,
 }
 
 /// An operation's failure. Every variant carries `message`, a plain sentence

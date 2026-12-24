@@ -3,7 +3,8 @@
     "python_git_sha": "6902c2324d401dc4845811a3fcb8289764382b8d",
     "starting_state": "fresh config dir, fresh copy of fixtures/library at <LIB>, SPA dir <WORK>/frontend, no lifespan, network off, no AcoustID key; library never configured",
     "tool": "tools.gen_api_golden --deliberate",
-    "uploads": "cover: b'\\0' * size; restore: b'x' * size (see DELIBERATE_UPLOADS)"
+    "uploads": "cover: b'\\0' * size; restore: b'x' * size (see DELIBERATE_UPLOADS)",
+    "removed_routes": "Spec 014 withdrew POST /api/albums/{album_id}/apply/stream and /cover/upload; their recorded requests are no longer replayed."
   },
   "cases": [
     {
@@ -229,78 +230,6 @@
           "detail": "No library directory configured"
         },
         "status": 409
-      }
-    },
-    {
-      "label": "cover just over the Python app's limit",
-      "request": {
-        "files": {
-          "cover": {
-            "content_type": "image/png",
-            "filename": "c.png",
-            "sha256": "0765445211e5f3faf9378e5dd89603fe38c13f5863158906ece6fd1369631087",
-            "size": 26214401
-          }
-        },
-        "method": "POST",
-        "path": "/api/albums/abc/cover/upload"
-      },
-      "response": {
-        "headers": {
-          "content-type": "application/json"
-        },
-        "json": {
-          "detail": "Cover too large (26214401 bytes). Max accepted is 25 MB."
-        },
-        "status": 413
-      }
-    },
-    {
-      "label": "cover over the body cap",
-      "request": {
-        "files": {
-          "cover": {
-            "content_type": "image/png",
-            "filename": "c.png",
-            "sha256": "e0b8ca8ebb429245a152b4c7337d8a8d8206adb080e86410314763b26b268619",
-            "size": 27262977
-          }
-        },
-        "method": "POST",
-        "path": "/api/albums/abc/cover/upload"
-      },
-      "response": {
-        "headers": {
-          "content-type": "application/json"
-        },
-        "json": {
-          "detail": "Cover too large (27262977 bytes). Max accepted is 25 MB."
-        },
-        "status": 413
-      }
-    },
-    {
-      "label": "cover over the body cap not an image",
-      "request": {
-        "files": {
-          "cover": {
-            "content_type": "text/plain",
-            "filename": "c.png",
-            "sha256": "e0b8ca8ebb429245a152b4c7337d8a8d8206adb080e86410314763b26b268619",
-            "size": 27262977
-          }
-        },
-        "method": "POST",
-        "path": "/api/albums/abc/cover/upload"
-      },
-      "response": {
-        "headers": {
-          "content-type": "application/json"
-        },
-        "json": {
-          "detail": "Unsupported file type 'text/plain' — please upload an image"
-        },
-        "status": 400
       }
     },
     {

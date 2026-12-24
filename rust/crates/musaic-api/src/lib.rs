@@ -60,8 +60,8 @@ pub use state::{
 pub use work::WorkSnapshot;
 
 use routes::{
-    agent, album_saves, analyze, apply, checks, editions, fixes, jobs, library, preview, review,
-    settings, system, tags,
+    agent, album_saves, analyze, checks, editions, fixes, jobs, library, preview, review, settings,
+    system, tags,
 };
 
 /// Python app routes registered as `501 Not Implemented` (method, path in the
@@ -600,10 +600,6 @@ fn routes() -> (Router<AppState>, Vec<RouteRow>) {
             get(checks::duplicate_canonical),
         )
         .route(
-            "/api/albums/{album_id}/apply/stream",
-            post(apply::apply_stream),
-        )
-        .route(
             "/api/albums/{album_id}/analyze/stream",
             post(analyze::analyze_stream),
         )
@@ -636,11 +632,6 @@ fn routes() -> (Router<AppState>, Vec<RouteRow>) {
             post(editions::stage_cover).no_body_limit(),
         )
         .route(routes::editions::COVER_ROUTE, get(editions::cover))
-        .route(
-            "/api/albums/{album_id}/cover/upload",
-            // Capped in the handler (AppState::cover_body_limit).
-            post(apply::upload_cover).no_body_limit(),
-        )
         .route(
             "/api/albums/{album_id}/tags",
             get(tags::get_album_tags)

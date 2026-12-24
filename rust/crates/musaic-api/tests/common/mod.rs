@@ -436,3 +436,29 @@ pub fn files(dir: &Path, out: &mut BTreeMap<PathBuf, (Vec<u8>, std::time::System
         }
     }
 }
+
+/// An apply through `ops().apply()` (no route streams it), answered as the
+/// SSE frames it renders.
+pub fn apply(
+    st: &AppState,
+    id: &str,
+    changes: musaic_app::ops::apply::ApplyChanges,
+) -> Result<String, musaic_app::ops::OpError> {
+    let mut out = String::new();
+    st.ops().apply().apply_changes(id, &changes, &mut |e| {
+        out.push_str(&musaic_api::render::apply::frame(&e));
+        musaic_app::ops::Listening::Yes
+    })?;
+    Ok(out)
+}
+
+/// Album-level fields to set, as an apply request.
+pub fn set_fields(fields: &[(&str, &str)]) -> musaic_app::ops::apply::ApplyChanges {
+    musaic_app::ops::apply::ApplyChanges {
+        suggestions: fields
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        ..Default::default()
+    }
+}

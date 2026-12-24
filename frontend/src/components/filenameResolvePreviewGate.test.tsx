@@ -11,6 +11,7 @@ vi.mock("sonner", () => ({
   toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn(), warning: vi.fn() }),
 }));
 
+import { getAlbumChanges, resetAlbumChanges } from "@/lib/albumChanges";
 import FilenameMismatchResolveDialog from "@/components/FilenameMismatchResolveDialog";
 import type { Finding } from "@/lib/types";
 
@@ -87,36 +88,34 @@ function wrap(ui: React.ReactElement) {
   return render(<QueryClientProvider client={qc}>{ui}</QueryClientProvider>);
 }
 
-const renameButton = () => screen.getByRole("button", { name: /^Rename|^Loading|^Renaming/ });
+const previewButton = () => screen.getByRole("button", { name: /^Preview file renames|^Loading/ });
+const folderButton = () => screen.queryByRole("button", { name: /^Rename folder|^Renaming/ });
 const failure = () => json({ detail: "boom" }, 500);
 
 describe("filename Resolve dialog preview gate", () => {
-  it("a stored plan plus a failed preview cannot issue a rename; a successful retry uses the new names", async () => {
+  beforeEach(() => resetAlbumChanges());
+  const dir = { old: "old dir", new: "New dir" };
+
+  it("a stored plan plus a failed preview offers nothing; a successful retry offers both", async () => {
     const stored = finding(11, [entry("old.flac", "STORED.flac")]);
     // The query retries once by itself, so the failure is queued twice.
-    answer(previewKey(11), failure, failure, () => json(plan([entry("old.flac", "FRESH.flac")])));
-    answer(applyKey(11), () => json({ ok: true, renamed: 1, errors: [], message: "Renamed 1 file" }));
-    const onClose = vi.fn();
-    wrap(<FilenameMismatchResolveDialog finding={stored} open onClose={onClose} />);
+    answer(previewKey(11), failure, failure, () =>
+      json({ ...plan([entry("old.flac", "FRESH.flac")]), dir_rename: dir }),
+    );
+    wrap(<FilenameMismatchResolveDialog finding={stored} open onClose={() => {}} />);
 
     await screen.findByText("Couldn't verify the current filenames", undefined, { timeout: SLOW });
-    expect(renameButton()).toBeDisabled();
+    expect(previewButton()).toBeDisabled();
+    expect(folderButton()).toBeNull();
     expect(screen.queryByText("STORED.flac")).toBeNull();
-    fireEvent.click(renameButton());
-    expect(applies()).toEqual([]);
 
     fireEvent.click(screen.getByRole("button", { name: "Retry preview" }));
-    const rename = await screen.findByRole("button", { name: "Rename 1 file" });
-    expect(rename).toBeEnabled();
-    expect(screen.queryByText("Couldn't verify the current filenames")).toBeNull();
-    fireEvent.click(rename);
-    await waitFor(() => expect(onClose).toHaveBeenCalled());
-    expect(applies()).toEqual([
-      { key: applyKey(11), body: { plan: [{ old: "old.flac", new: "FRESH.flac" }], dir_rename: null } },
-    ]);
+    await waitFor(() => expect(previewButton()).toBeEnabled());
+    expect(folderButton()).toBeEnabled();
+    expect(applies()).toEqual([]);
   });
 
-  it("keeps Rename disabled while a retry is in flight, and does not offer a second one", async () => {
+  it("offers nothing while a retry is in flight", async () => {
     let release: (r: Response) => void = () => {};
     const slow = new Promise<Response>((res) => { release = res; });
     answer(previewKey(11), failure, failure, () => slow);
@@ -125,77 +124,49 @@ describe("filename Resolve dialog preview gate", () => {
     await screen.findByText("Couldn't verify the current filenames", undefined, { timeout: SLOW });
     fireEvent.click(screen.getByRole("button", { name: "Retry preview" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Retry preview" })).toBeNull());
-    expect(renameButton()).toBeDisabled();
-    expect(applies()).toEqual([]);
+    expect(previewButton()).toBeDisabled();
 
     release(json(plan([entry("a.flac", "b.flac")])));
-    expect(await screen.findByRole("button", { name: "Rename 1 file" })).toBeEnabled();
+    await waitFor(() => expect(previewButton()).toBeEnabled());
   });
 
-  it("after a partial rename keeps the outcome, disables Rename, and Refresh preview offers what remains", async () => {
-    answer(
-      previewKey(11),
-      () => json(plan([entry("1.flac", "A.flac"), entry("2.flac", "B.flac")])),
-      () => json(plan([entry("2.flac", "B.flac")])),
-    );
-    answer(applyKey(11), () => json({
-      ok: false, renamed: 1, errors: ["x"], message: "m", user_message: "2.flac is in use.",
-    }));
-    wrap(<FilenameMismatchResolveDialog finding={finding(11)} open onClose={() => {}} />);
-
-    fireEvent.click(await screen.findByRole("button", { name: "Rename 2 files" }));
-    const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("2.flac is in use.");
-    expect(alert).toHaveTextContent("Refresh preview");
-    expect(alert).not.toHaveTextContent("Run the check again");
-    expect(renameButton()).toBeDisabled();
-
-    fireEvent.click(screen.getByRole("button", { name: "Refresh preview" }));
-    expect(await screen.findByRole("button", { name: "Rename 1 file" })).toBeEnabled();
-  });
-
-  it("after a partial rename a failed refresh keeps Rename disabled", async () => {
-    answer(previewKey(11), () => json(plan([entry("1.flac", "A.flac")])), failure, failure);
+  it("after a failed folder rename offers nothing until the plan is read again", async () => {
+    answer(previewKey(11), () => json({ ...plan([]), dir_rename: dir }), failure, failure);
     answer(applyKey(11), () => json({ ok: false, renamed: 0, errors: ["x"], message: "m" }));
     wrap(<FilenameMismatchResolveDialog finding={finding(11)} open onClose={() => {}} />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Rename 1 file" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Rename folder" }));
     await screen.findByRole("alert");
+    expect(folderButton()).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Refresh preview" }));
     await screen.findByText("Couldn't verify the current filenames", undefined, { timeout: SLOW });
-    expect(renameButton()).toBeDisabled();
-    fireEvent.click(renameButton());
+    expect(folderButton()).toBeNull();
     expect(applies()).toHaveLength(1);
   });
 
-  it("switching findings never sends the previous finding's plan", async () => {
+  it("switching findings never offers the previous finding's plan", async () => {
     let release: (r: Response) => void = () => {};
     const slow = new Promise<Response>((res) => { release = res; });
     const one = finding(11, [entry("stored.flac", "STORED.flac")]);
     const two = finding(12);
     answer(previewKey(11), () => json(plan([entry("1.flac", "A.flac")])));
     answer(previewKey(12), () => slow);
-    answer(applyKey(11), () => json({ ok: true, renamed: 1, errors: [], message: "ok" }));
-    answer(applyKey(12), () => json({ ok: true, renamed: 1, errors: [], message: "ok" }));
     wrap(<FilenameMismatchResolveDialog finding={one} findings={[one, two]} open onClose={() => {}} />);
 
-    const next = await screen.findByRole("button", { name: "Rename 1 file & next" });
+    await waitFor(() => expect(previewButton()).toBeEnabled());
     expect(screen.getByText("Then opens the next finding (2 of 2).")).toBeInTheDocument();
-    fireEvent.click(next);
-    // Finding 12's preview is still loading: Rename is off and nothing leaks over.
+    fireEvent.click(screen.getByRole("button", { name: "Skip →" }));
     await screen.findByText(/2 of 2/);
-    expect(renameButton()).toBeDisabled();
-    expect(screen.queryByText("A.flac")).toBeNull();
-    fireEvent.click(renameButton());
-    expect(applies().map((c) => c.key)).toEqual([applyKey(11)]);
+    expect(previewButton()).toBeDisabled();
+    expect(document.body.textContent).not.toContain("A.flac");
 
     release(json(plan([entry("9.flac", "Z.flac")])));
-    fireEvent.click(await screen.findByRole("button", { name: "Rename 1 file" }));
-    await waitFor(() => expect(applies()).toHaveLength(2));
-    expect(applies()[1]).toEqual({
-      key: applyKey(12),
-      body: { plan: [{ old: "9.flac", new: "Z.flac" }], dir_rename: null },
-    });
+    await waitFor(() => expect(previewButton()).toBeEnabled());
+    fireEvent.click(previewButton());
+    await waitFor(() =>
+      expect(getAlbumChanges()).toEqual({ albumId: "album-12", source: { kind: "file_names" } }),
+    );
+    expect(applies()).toEqual([]);
   });
 
   it("a plan the server could not derive is not renamable", async () => {
@@ -203,7 +174,7 @@ describe("filename Resolve dialog preview gate", () => {
     wrap(<FilenameMismatchResolveDialog finding={finding(11)} open onClose={() => {}} />);
     await screen.findByText("Couldn't verify the current filenames");
     expect(screen.getByText(/disk went away/)).toBeInTheDocument();
-    expect(renameButton()).toBeDisabled();
+    expect(previewButton()).toBeDisabled();
     expect(screen.getByRole("button", { name: "Retry preview" })).toBeInTheDocument();
   });
 });

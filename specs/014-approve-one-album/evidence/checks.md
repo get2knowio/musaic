@@ -91,3 +91,167 @@ Chromium at 720 x 480 and 1280 x 860 with a 20px root font
 - A stop is made by the `StopAt` seam and a reopened record store, or a second
   app on the same config folder; no process was killed.
 - Frontend not touched and not rerun; desktop boot test not rerun.
+
+## Gate after slice 5 (UI)
+
+- Frontend: lint 0 errors (the same warnings as the commit before), both type
+  checks clean, 108 files, 1390 tests, build ok. No Rust changed.
+- Failing first: `approve.test.tsx`, `outcome.test.tsx`, `albumSave.test.ts`,
+  the Activity section's tests and the two stream tests.
+- Keyboard, sizes and announcements: checked in the running app (see "Real-app verification").
+
+## Gate after slice 6 (other sources)
+
+- Rust (`musaic-resolve`, `musaic-services`, `musaic-app`, `musaic-api`): 1160
+  passed plus the fixed preview test; the other 9 failures are baseline ones
+  (running as root). fmt and clippy clean.
+- Frontend: lint 0 errors (38 warnings, as before), type checks clean, 107
+  files, 1374 tests, build ok.
+- Not seen failing first: the slice 6 Rust tests and the source tests of the
+  dialog were written with or after their code.
+- A save records what rewritten files could not keep (seen failing first).
+- The album panel's own corrections are read-only now, and the apply registry
+  and its progress display are gone.
+
+## Gate after slice 7 (shortcuts withdrawn, documentation)
+
+- Rust (`musaic-api`, `musaic-app`, `musaic-services`): 1002 passed, 1 ignored;
+  the 9 failures are baseline ones (running as root), and
+  `unwritable_config_dir_exits_1` was skipped (it hangs as root). fmt and clippy
+  clean. Frontend: lint 0 errors, type checks clean, 108 files, 1382 tests,
+  build ok.
+- Seen failing first: `the_withdrawn_direct_writes_are_refused` (the apply
+  stream answered 200). `noDirectWrites.test.ts` was written after the code was
+  gone and never failed.
+- T084: no new test; the existing tests of those flows pass unchanged except
+  where they drove a withdrawn route.
+- Goldens: `golden/api/{cases,deliberate,route_order,routes}.json` lost the
+  requests of the two removed routes, with the reason in `_meta.removed_routes`.
+  `wired.json` is unchanged; the refused track-gaps fix is a listed difference
+  in `wired_golden.rs`.
+
+## Real-app verification (T094 to T098)
+
+The debug `musaic-api` serving the built UI, scratch config, keys in memory, the
+invented editions fixture (`--network replay`), Chromium driven by Playwright by
+keyboard. The fixture's files have tags and no audio frames. Screenshots are
+beside this file.
+
+Verified:
+
+- Approve at 1280 x 860 and 720 x 480, at 100% and at 200% text (root font size):
+  Look up editions, See the changes, untick, Approve, outcome, Close, Activity.
+  Each control was reached by Tab with a visible focus ring, Approve and Close
+  were in view, no sideways page scroll, focus returned to Compare editions.
+- Files read before and after: the ticked changes were written; the unticked
+  year and title were not.
+- Stale: a track replaced between preview and Approve: "Nothing was written: a
+  file changed.", nothing written, no save record.
+- Twice: the same request again answered with the first save and changed no
+  file time; the same key with another selection answered 409 `key_reused`.
+- Partly saved: one file made immutable (`chattr +i`): 7 of 8 saved, the reason
+  shown, Activity listing it, opened from there and dismissed.
+- Interrupted: renames delayed with `strace` and the server killed with SIGKILL
+  in the middle of the save. The next start marked 14 changes confirmed and the
+  rest interrupted and wrote nothing; the preview of what was outstanding held
+  only the four unwritten files, the cover file and the match, and approving it
+  wrote only those.
+- Manual, set and then restarted: the preview opened unticked, Review offered no
+  "Fix all", and `quick-fix-all` answered 403. A mode change with a preview open
+  cleared the ticks and said so.
+- A migrated shortcut ("Fill missing tags…") opened the changes dialog and wrote
+  nothing.
+- Announcements, read from the live regions: preview ready, saving, saved,
+  partly saved, the refusal and the mode change.
+- Timing (SC-010): a supplied cover written into twelve 30 MB files: accepted
+  after 0.055 s, first change confirmed by 0.081 s, finished in 0.103 s. Four
+  Xeon 2.10 GHz cores, 15 GB, ext4 on a virtual disk, debug build, warm page
+  cache, padded synthetic files.
+
+Found by the pass and fixed, each with a test seen failing first:
+
+- A save's end was announced again by the announcer each time the dialog or
+  Activity closed.
+- With no match held the dialog also said it was working out the changes, and a
+  lookup that found nothing said nothing.
+- The outstanding preview called the earlier approval's values "From your files ·
+  not certain" and its artwork unshowable.
+- The dialog still said a cover of your own "is not written".
+
+Not verified: a screen reader, an input method, the packaged desktop window,
+force quit there, a case-only rename on a case-insensitive volume (all in
+`scripts/mac-checks/60-spec-014-album-save.sh`); live MusicBrainz or Cover Art
+Archive answers; a browser's own zoom; an out-of-date notice raised by an event
+while the dialog was open (covered by `stale.test.tsx`).
+
+## Final gate (T103)
+
+On the final tree, not committed by the session that ran it.
+
+- Rust: 2207 passed, 17 failed, 9 ignored. The 17 are the failures untouched
+  code has when the tests run as root; `unwritable_config_dir_exits_1` was
+  skipped (it hangs as root). fmt, clippy `-D warnings --locked` and
+  `musaic-cli catalog --check` clean.
+- Frontend: lint 0 errors (38 warnings), both type checks clean, 109 files,
+  1386 tests, build ok.
+- Desktop boot test under `xvfb-run`: 2 passed.
+- Issues filed: #454 (undo from Activity), #455 (bulk fix to exact writes),
+  #456 (whether a lookup stores a match), #457 (several albums at once).
+- Only a Mac can confirm: see `scripts/mac-checks/60-spec-014-album-save.sh`.
+
+### Requirements and success criteria
+
+- FR-001: `AlbumChangesDialog/approve.test.tsx`, `musaic-app/tests/ops_album_saves.rs`
+- FR-002: `AlbumChangesDialog/approve.test.tsx`
+- FR-003: `AlbumChangesDialog/approve.test.tsx`
+- FR-004: `AlbumChangesDialog/approve.test.tsx`
+- FR-005: `musaic-services/tests/album_write.rs`, `musaic-app/tests/ops_album_saves.rs`
+- FR-006: `musaic-services/tests/album_write.rs`, `musaic-app/tests/ops_album_saves.rs`
+- FR-007: `musaic-services/tests/album_save.rs`
+- FR-008: `musaic-db/tests/mb_anchor.rs`, `musaic-app/tests/ops_album_saves.rs`
+- FR-009: `musaic-services/tests/change_plan.rs`, `musaic-app/tests/ops_album_saves.rs`
+- FR-010: `musaic-app/tests/ops_album_saves.rs`
+- FR-011: `musaic-app/tests/ops_album_saves.rs`; real-app pass (stale)
+- FR-012: `musaic-app/tests/ops_album_saves.rs`
+- FR-013: `musaic-app/tests/ops_album_saves.rs`
+- FR-014: `musaic-services/tests/album_save.rs`
+- FR-015: `musaic-app/tests/ops_album_saves.rs`
+- FR-016: `musaic-app/tests/ops_album_saves.rs`, `AlbumChangesDialog/approve.test.tsx`; real-app pass (twice)
+- FR-017: `musaic-app/tests/ops_album_saves.rs`, `musaic-api/tests/album_saves_http.rs`
+- FR-018: `musaic-services/tests/album_save.rs`, `musaic-services/tests/album_save_reconcile.rs`
+- FR-019: `musaic-services/tests/album_save.rs`, `musaic-services/tests/album_save_reconcile.rs`
+- FR-020: `musaic-services/tests/album_save.rs`, `AlbumChangesDialog/outcome.test.tsx`
+- FR-021: `musaic-services/tests/album_save_reconcile.rs`
+- FR-022: `musaic-services/tests/album_save_reconcile.rs`; real-app pass (killed)
+- FR-023: `musaic-app/tests/ops_album_saves.rs`
+- FR-024: `musaic-app/tests/ops_album_saves.rs`; real-app pass (killed)
+- FR-025: `musaic-app/tests/ops_album_saves.rs` (the scan holds the album)
+- FR-026: `musaic-api/tests/deliberate.rs`, `frontend/src/test/noDirectWrites.test.ts`
+- FR-027: `musaic-services/tests/change_plan.rs`, `musaic-app/tests/ops_editions.rs`, `AlbumChangesDialog/sources.test.tsx`
+- FR-028: `musaic-api/tests/deliberate.rs`, `musaic-app/tests/ops_fixes.rs`
+- FR-029: `musaic-db/tests/mb_anchor.rs`, `musaic-resolve/tests/anchor_compare_and_set.rs`
+- FR-030: `musaic-app/tests/ops_settings.rs`
+- FR-031: `AlbumChangesDialog/approve.test.tsx`; real-app pass (Assisted)
+- FR-032: `musaic-app/tests/ops_fixes.rs`, `musaic-api/tests/cleanup_mode_http.rs`; real-app pass (Manual)
+- FR-033: `frontend/src/hooks/useCleanupMode.test.tsx`; real-app pass
+- FR-034: `musaic-app/tests/ops_settings.rs`, `musaic-api/tests/cleanup_mode_http.rs`
+- FR-035: `musaic-app/tests/ops_agent.rs`
+- FR-036: `components/activityPanel.test.tsx`
+- FR-037: `AlbumChangesDialog/outcome.test.tsx`
+- FR-038: `AlbumChangesDialog/outcome.test.tsx`, `components/albumSaveAnnouncer.test.tsx`; real-app pass
+- FR-039: `musaic-services/src/album_save_record.rs` (retention)
+- FR-040: `musaic-app/tests/ops_boundary.rs`, `musaic-api/tests/thin_handlers.rs`, `musaic-api/tests/operations_inventory.rs`
+- FR-041: no test of its own: the approval digest and the record compare by `same_file`; the case-only rename on a case-insensitive volume is a Mac check
+- FR-042: the routes take one album; `musaic-api/tests/deliberate.rs` (the direct writes are gone)
+- FR-043: `musaic-db/tests/v25_migration.rs`, `musaic-api/tests/schema_upgrade_copy.rs`, `musaic-db/tests/backup_restore.rs`
+- FR-044: `musaic-services/tests/album_save.rs`
+- SC-001: `musaic-app/tests/ops_album_saves.rs`; real-app pass
+- SC-002: `musaic-app/tests/ops_album_saves.rs`; real-app pass (stale)
+- SC-003: `musaic-app/tests/ops_album_saves.rs`, `musaic-api/tests/album_saves_http.rs`; real-app pass (twice)
+- SC-004: `musaic-services/tests/album_save_reconcile.rs`
+- SC-005: `musaic-app/tests/ops_album_saves.rs`; real-app pass (killed)
+- SC-006: `ops_settings.rs`, `ops_fixes.rs`, `ops_editions.rs`, `useCleanupMode.test.tsx`
+- SC-007: `components/activityPanel.test.tsx`
+- SC-008: `musaic-api/tests/deliberate.rs`, `noDirectWrites.test.ts`
+- SC-009: the dialog tests; real-app pass; a screen reader only on a Mac
+- SC-010: real-app pass (timing)

@@ -61,6 +61,7 @@ impl From<OpError> for ApiError {
 /// the other details are rendered by the routes that carry them.
 fn refusal_keys(details: &Details) -> Map<String, Value> {
     let body = match details {
+        Details::LookupNeeded => json!({"reason": "lookup_needed"}),
         Details::AlbumMissing => json!({"reason": "album_missing"}),
         Details::Stale { changed } => json!({"reason": "stale", "changed": changed}),
         Details::KeyReused => json!({"reason": "key_reused"}),

@@ -51,6 +51,9 @@ fn whole(v: &SaveView) -> Value {
         "steps".into(),
         v.record.steps.iter().map(step).collect::<Vec<_>>().into(),
     );
+    if !v.record.warnings.is_empty() {
+        body.insert("warnings".into(), v.record.warnings.clone().into());
+    }
     Value::Object(body)
 }
 

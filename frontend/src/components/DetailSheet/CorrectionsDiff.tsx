@@ -1,9 +1,8 @@
 /**
- * The one place the album panel shows proposed corrections and lets the
- * user pick which to apply: a row per field (current → proposed) with a
- * checkbox, per-track rows, and a cover row with a preview. The rows come
- * from `useCorrections` (corrections.ts), whichever source proposed them;
- * Apply and Discard are in the panel's footer.
+ * The proposed corrections the album panel shows: a row per field (current →
+ * proposed), per-track rows, and a finished result's cover. Nothing is picked
+ * or written here: the stored match's are picked and approved in the album's
+ * changes dialog, and a finished result is decided in Review.
  */
 import { Loader2, Music, RotateCcw } from "lucide-react";
 
@@ -35,17 +34,12 @@ interface Props {
   /** Right of the title: the source, or a job's confidence. */
   meta?: React.ReactNode;
   rows: CorrectionRow[];
-  isSelected: (key: string) => boolean;
-  isSelectable: (key: string) => boolean;
-  onToggle: (key: string) => void;
   coverPreview: CoverPreviewState | null;
   onRetryCoverPreview: () => void;
   /** Shown instead of rows when the source proposed nothing. */
   emptyMessage?: string;
   /** A job's notes. */
   notes?: string | null;
-  /** While an apply runs, the ticks are frozen. */
-  disabled?: boolean;
 }
 
 export default function CorrectionsDiff({
@@ -53,19 +47,14 @@ export default function CorrectionsDiff({
   title,
   meta,
   rows,
-  isSelected,
-  isSelectable,
-  onToggle,
   coverPreview,
   onRetryCoverPreview,
   emptyMessage,
   notes,
-  disabled = false,
 }: Props) {
   const albumRows = rows.filter((r) => r.kind === "album");
   const trackRows = rows.filter((r) => r.kind === "track");
   const coverRow = rows.find((r) => r.kind === "cover");
-  const selectedCount = rows.filter((r) => isSelected(r.key)).length;
   const headingId = `${CORRECTIONS_ID}-heading`;
 
   return (
@@ -83,7 +72,7 @@ export default function CorrectionsDiff({
         </h3>
         {rows.length > 0 && (
           <span className="mono text-xs text-fg-4 tabular-nums">
-            {selectedCount} of {rows.length} selected
+            {rows.length} proposed
           </span>
         )}
         {meta && <span className="ml-auto mono text-xs text-fg-4 truncate">{meta}</span>}
@@ -102,9 +91,6 @@ export default function CorrectionsDiff({
                 label={ALBUM_FIELD_LABELS[r.field] ?? r.field}
                 current={r.current}
                 proposed={r.proposed}
-                checked={isSelected(r.key)}
-                disabled={disabled}
-                onToggle={() => onToggle(r.key)}
               />
             ))}
           </div>
@@ -126,26 +112,13 @@ export default function CorrectionsDiff({
                   proposed={r.proposed}
                   note={rename && rename !== r.filename ? `renames the file to ${rename}` : undefined}
                   compact
-                  checked={isSelected(r.key)}
-                  disabled={disabled}
-                  onToggle={() => onToggle(r.key)}
                 />
               );
             })}
           </div>
         )}
 
-        {coverRow && (
-          <CoverRow
-            album={album}
-            preview={coverPreview}
-            checked={isSelected(coverRow.key)}
-            selectable={isSelectable(coverRow.key)}
-            disabled={disabled}
-            onToggle={() => onToggle(coverRow.key)}
-            onRetry={onRetryCoverPreview}
-          />
-        )}
+        {coverRow && <CoverRow album={album} preview={coverPreview} onRetry={onRetryCoverPreview} />}
 
         {notes && (
           <p className="text-xs text-fg-3 leading-relaxed">
@@ -160,54 +133,29 @@ export default function CorrectionsDiff({
 function CoverRow({
   album,
   preview,
-  checked,
-  selectable,
-  disabled,
-  onToggle,
   onRetry,
 }: {
   album: Album;
   preview: CoverPreviewState | null;
-  checked: boolean;
-  selectable: boolean;
-  disabled: boolean;
-  onToggle: () => void;
   onRetry: () => void;
 }) {
   const hasCover = album.has_embedded_cover || !!album.cover_file;
   const status = preview?.status ?? "loading";
-  const dim = checked ? "" : "opacity-40";
   return (
     <div className="pt-2 border-t border-line" data-testid="cover-row">
-      <label
-        className={`grid items-center gap-2 ${selectable ? "cursor-pointer" : ""}`}
-        style={{ gridTemplateColumns: "auto auto auto auto 1fr" }}
-      >
-        <input
-          type="checkbox"
-          checked={checked}
-          disabled={!selectable || disabled}
-          onChange={onToggle}
-          className="w-3.5 h-3.5 accent-accent"
-          aria-label="Apply cover correction"
-          title={selectable ? undefined : "A cover can be applied once its preview has loaded."}
-        />
+      <div className="grid items-center gap-2" style={{ gridTemplateColumns: "auto auto auto 1fr" }}>
         <span className="mono text-[10.5px] uppercase tracking-[0.06em] text-fg-4">cover</span>
-        <span className={`w-12 h-12 rounded bg-bg-3 overflow-hidden grid place-items-center text-fg-4 ${dim}`}>
+        <span className="w-12 h-12 rounded bg-bg-3 overflow-hidden grid place-items-center text-fg-4">
           {hasCover ? (
             <img src={coverUrl(album)} alt="current cover" className="w-full h-full object-cover" />
           ) : (
             <Music className="w-4 h-4" aria-label="no cover" />
           )}
         </span>
-        <span className={`text-fg-4 ${dim}`}>→</span>
+        <span className="text-fg-4">→</span>
         <span className="flex items-center gap-2 min-w-0">
           {status === "ok" && preview?.status === "ok" ? (
-            <img
-              src={preview.dataUrl}
-              alt="proposed cover"
-              className={`w-12 h-12 rounded object-cover bg-bg-3 shrink-0 ${dim}`}
-            />
+            <img src={preview.dataUrl} alt="proposed cover" className="w-12 h-12 rounded object-cover bg-bg-3 shrink-0" />
           ) : (
             <span className="w-12 h-12 rounded bg-bg-3 grid place-items-center text-fg-4 shrink-0">
               {status === "loading" ? <Loader2 className="w-4 h-4 spin" /> : <Music className="w-4 h-4" />}
@@ -215,12 +163,12 @@ function CoverRow({
           )}
           <span className="text-xs text-fg-3 min-w-0">{coverStatusText(status)}</span>
         </span>
-      </label>
+      </div>
       {status === "unavailable" && (
         <button
           type="button"
           onClick={onRetry}
-          className="mt-1.5 ml-6 h-7 px-2.5 border border-line rounded text-xs text-fg-2 hover:bg-bg-3 hover:text-fg transition inline-flex items-center gap-1"
+          className="mt-1.5 h-7 px-2.5 border border-line rounded text-xs text-fg-2 hover:bg-bg-3 hover:text-fg transition inline-flex items-center gap-1"
         >
           <RotateCcw className="w-3 h-3" /> Retry preview
         </button>
@@ -236,11 +184,11 @@ function coverStatusText(status: string): string {
     case "loading":
       return "Loading preview…";
     case "none":
-      return "No cover to preview — nothing to apply.";
+      return "No cover to preview.";
     case "missing":
       return "The album's folder is missing; its cover cannot change.";
     default:
-      return "Preview unavailable: the cover could not be fetched. It is applied only after you have seen it.";
+      return "Preview unavailable: the cover could not be fetched.";
   }
 }
 
@@ -250,40 +198,23 @@ function DiffRow({
   proposed,
   note,
   compact = false,
-  checked,
-  disabled,
-  onToggle,
 }: {
   label: string;
   current: string;
   proposed: string;
   note?: string;
   compact?: boolean;
-  checked: boolean;
-  disabled: boolean;
-  onToggle: () => void;
 }) {
   const [curParts, newParts] = diffSegments(current, proposed);
-  // Unticked rows dim their values, not the checkbox or label, so they are
-  // easy to tick again.
-  const dim = checked ? "" : "opacity-40";
   return (
-    <label
-      className={`grid items-baseline gap-2 cursor-pointer ${compact ? "text-xs" : ""}`}
-      style={{ gridTemplateColumns: "auto auto 1fr auto 1fr" }}
+    <div
+      className={`grid items-baseline gap-2 ${compact ? "text-xs" : ""}`}
+      style={{ gridTemplateColumns: "auto 1fr auto 1fr" }}
     >
-      <input
-        type="checkbox"
-        checked={checked}
-        disabled={disabled}
-        onChange={onToggle}
-        className="w-3.5 h-3.5 accent-accent translate-y-[1px]"
-        aria-label={`Apply ${label} correction`}
-      />
-      <span className={`mono text-[10.5px] uppercase tracking-[0.06em] text-fg-4 truncate ${dim}`}>
+      <span className={`mono text-[10.5px] uppercase tracking-[0.06em] text-fg-4 truncate`}>
         {label}
       </span>
-      <span className={`text-fg-3 truncate line-through opacity-70 ${dim}`} title={diffTitle(current, proposed, "current")}>
+      <span className={`text-fg-3 truncate line-through opacity-70`} title={diffTitle(current, proposed, "current")}>
         {current
           ? curParts.map((p, i) =>
               p.changed
@@ -292,8 +223,8 @@ function DiffRow({
             )
           : <em className="not-italic text-fg-4">(empty)</em>}
       </span>
-      <span className={`text-fg-4 ${dim}`}>→</span>
-      <span className={`text-fg truncate font-medium ${dim}`} title={diffTitle(current, proposed, "proposed")}>
+      <span className={`text-fg-4`}>→</span>
+      <span className={`text-fg truncate font-medium`} title={diffTitle(current, proposed, "proposed")}>
         {newParts.map((p, i) =>
           p.changed
             ? <span key={i} className="bg-emerald-500/25 text-emerald-200 rounded-sm px-0.5">{visualize(p.text)}</span>
@@ -301,7 +232,7 @@ function DiffRow({
         )}
         {note && <span className="block text-[11px] text-fg-4 font-normal truncate">{note}</span>}
       </span>
-    </label>
+    </div>
   );
 }
 

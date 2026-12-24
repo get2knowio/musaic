@@ -143,6 +143,9 @@ pub struct AlbumLabel {
 pub enum SourceRef {
     Edition { release_id: String },
     Save { save_id: String },
+    StoredMatch,
+    SuppliedCover,
+    FileNames,
 }
 
 /// A change that was offered and declined (N3).
@@ -216,6 +219,10 @@ pub struct SaveRecord {
     pub state: SaveState,
     pub dismissed_at: Option<String>,
     pub finished_at: Option<String>,
+    /// What rewritten files could not keep (an extended attribute, the owner,
+    /// a hard link), one line each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 impl SaveRecord {
@@ -565,6 +572,7 @@ mod tests {
             rename: None,
             state,
             dismissed_at: None,
+            warnings: Vec::new(),
             finished_at: (state != SaveState::Unfinished).then(|| finished.into()),
         }
     }

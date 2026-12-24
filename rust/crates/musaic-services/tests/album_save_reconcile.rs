@@ -123,6 +123,7 @@ fn world_named(
         &[PlanRequest {
             album_id: &album.id,
             release_id: NIGHT_ORIGINAL,
+            others: Default::default(),
             editions: &editions,
             unticked: &none,
             only: None,
@@ -139,6 +140,9 @@ fn world_named(
         album_id: album.id.clone(),
         request_key: "request-0001".into(),
         release_id: NIGHT_ORIGINAL.into(),
+        stored: None,
+        supplied_cover: false,
+        file_names: false,
         editions,
         held_revision: 1,
         unticked: none,
@@ -214,6 +218,7 @@ impl World {
             &[PlanRequest {
                 album_id: &r.album_id,
                 release_id: &r.release_id,
+                others: Default::default(),
                 editions: &r.editions,
                 unticked: &r.unticked,
                 only: None,

@@ -45,9 +45,9 @@ docs/                    design notes (desktop.md: the shell, packaging, quittin
 | `musaic-resolve` | The metadata resolver rules as pure functions: AcoustID vote, name search acceptance, tracklist alignment, similarity; the comparison of held editions with the files on disk (`compare.rs`) |
 | `musaic-events` | In-process event bus, the post-scan / bulk-run guard flags, the subscriber catalog, the SSE relay core |
 | `musaic-checks` | Health-check framework: `Check` trait, registry of the eight checks, findings runner, post-scan reruns, the inputs digest each completed run records (`inputs.rs`) |
-| `musaic-services` | Synchronous services: the album apply pipeline, library scan, fingerprinting and its pool, the background check sweep, analysis (BPM / ReplayGain), check fixes, library operations, the multi-disc conversion (`multi_disc_convert.rs`; a set kept in several folders: `multi_disc_gather.rs`); the editions looked up this run, held in memory only (`editions.rs`), and the read-only plan of what choosing one would change (`change_plan.rs`) |
+| `musaic-services` | Synchronous services: the album apply pipeline, library scan, fingerprinting and its pool, the background check sweep, analysis (BPM / ReplayGain), check fixes, library operations, the multi-disc conversion (`multi_disc_convert.rs`; a set kept in several folders: `multi_disc_gather.rs`); the editions looked up this run, held in memory only (`editions.rs`), and the read-only plan of what approving would change, from each source (`change_plan.rs`); the one approved write of an album: the approval's digests (`approval.rs`), the exact write list (`album_write.rs`), the save and its recovery (`album_save.rs`) and its record (`album_save_record.rs`) |
 | `musaic-ai` | Deterministic resolver synthesis and the old job's wire shape (`job_to_py`). There is no built-in model, worker or queue: what the resolver cannot settle becomes a research request in `musaic-db::delegated_work`, which an assistant the user added claims over MCP |
-| `musaic-app` | The application object without HTTP: builder, startup and shutdown, bus wiring, the research requests' host (`desktop_research.rs`: enqueue, review groups, the rename re-derivation), process log; the Claude Desktop connection (`agent/claude_desktop.rs`: readiness report, MCP bundle, private temporary file; `agent/skill_archive.rs`: the skill zip); and the **operations surface**, `musaic_app::ops` (one module per group: system, library, scan, settings, database, tags, analyze, apply, checks, fixes, jobs, review, editions), where every user-visible action lives with its guard, validation order, events and follow-up notifications (`docs/operations.md`) |
+| `musaic-app` | The application object without HTTP: builder, startup and shutdown, bus wiring, the research requests' host (`desktop_research.rs`: enqueue, review groups, the rename re-derivation), process log; approved saves and the preview of editions (`ops/album_saves.rs`, `ops/editions.rs`); the Claude Desktop connection (`agent/claude_desktop.rs`: readiness report, MCP bundle, private temporary file; `agent/skill_archive.rs`: the skill zip); and the **operations surface**, `musaic_app::ops` (one module per group: system, library, scan, settings, database, tags, analyze, apply, checks, fixes, jobs, review, editions), where every user-visible action lives with its guard, validation order, events and follow-up notifications (`docs/operations.md`) |
 | `musaic-api` | The HTTP face on axum, an adapter over `musaic_app::ops`: every `/api` route parses its request (`lax`), calls one operation and renders the result (`render/`) and the `OpError` status; also SSE framing, Host/Origin check, launch-cookie gate; and a standalone server binary (`musaic-api`) used for UI development |
 | `musaic-commands` | The agent tool contract, a leaf crate (no db, app, axum or tokio): Claude Desktop's configuration file location, whose `musaic` entry it holds and where its extension is unpacked (`claude_desktop.rs`, shared by the CLI and the app); the 23 typed tools and their schemas, permission kinds and `decide`, error codes, the pairing proofs, the descriptor, the Events catalog and wire types (`events.rs`), the embedded work-delegation skill bundle (`skill.rs`; files under `skills/musaic-work-delegation/`), and the generated catalogs (`docs/agent-tools.{json,md}`, `docs/agent-events.{json,md}`) |
 | `musaic-mcp` | The MCP adapter over the registry, on `rmcp` (pinned `=3.11.0`): stdio, both the 2026-07-28 and 2025-11-25 profiles; Skills, Resources, the prompt and Events (`events/*` as custom requests, `events/stream` as notifications) |
@@ -173,7 +173,8 @@ the synthetic library).
   Runs from any clone; this is what CI runs. `rust/testdata/db/` holds fixture databases:
   `v16-empty.db`, `v16-synthetic-offline.db`, and `v20-jobs.db`, `v22-jobs.db`,
   `v23-jobs.db` (synthetic old job rows in every status and type, made by the ignored
-  generator `musaic-db/tests/make_job_fixtures.rs`; see `rust/testdata/db/README.md`).
+  generator `musaic-db/tests/make_job_fixtures.rs`) and `v24-library.db` (written by a
+  v24 build, for the v25 migration); see `rust/testdata/db/README.md`.
 - **Private tier**: recorded third-party API answers and data derived from a real music
   library are not in this repository. Tests that need them look in
   `$MUSAIC_PRIVATE_TESTDATA` (or `../private-testdata` next to `rust/` when the variable
@@ -211,7 +212,8 @@ the SSE relay). Callers never call those directly.
 - Event types: `rust/crates/musaic-events/src/event.rs` (`AlbumTagsChanged`,
   `AlbumCoverChanged`, `AlbumRenamed`, `AlbumMbAnchorSet`, `TrackFingerprinted`,
   `AlbumDeleted`, `AlbumMarkedMissing`, `LibraryScanCompleted`, `BulkBatchCompleted`,
-  `LibraryScanStopped`, `SettingsChanged`, `ChecksRerunFinished`, `AgentStateChanged`). Only a scan that saved
+  `LibraryScanStopped`, `SettingsChanged`, `ChecksRerunFinished`, `AgentStateChanged`,
+  `AlbumSaveChanged`). Only a scan that saved
   its snapshot publishes `LibraryScanCompleted` (post-scan reruns, fingerprint pool
   kick-off); an aborted, cancelled or failed scan publishes `LibraryScanStopped(reason)`
   and starts nothing.
@@ -226,6 +228,14 @@ the SSE relay). Callers never call those directly.
   nothing. It is a report, never a trigger: no rerun subscriber is registered for it, and
   the catalog skips the check sweep wake and the findings notify for it, so it cannot
   loop (`musaic-events/tests/rerun_finished.rs`).
+- `AlbumSaveChanged(save_id, album_id)` reports that an album save moved on (references
+  only). Like `ChecksRerunFinished` it is a report: no rerun subscriber is registered for
+  it, and the UI's relay carries it (family `saves`). What a save writes is published by
+  the ordinary events (`AlbumTagsChanged`, `AlbumCoverChanged`, `AlbumRenamed`,
+  `AlbumMbAnchorSet`). A save is the one writer of its album while it runs
+  (`WorkGate::album_slot`; every other writer of that album is refused), writes exactly the
+  list the collector approved (`musaic-services/src/album_write.rs`), and nothing before
+  the approval's digests match what is on disk (`approval.rs`).
 - Bus (priorities, background subscribers, isolation): `musaic-events/src/bus.rs`.
 - The subscriber list: `musaic-events/src/catalog.rs` (`CATALOG`, `register_all`); the
   real side effects: `musaic-checks/src/post_scan.rs` and
@@ -334,7 +344,8 @@ same reason of not moving things under the reader, the comparison of editions
 (`["album-editions", id]`) and its preview (`["album-editions-preview", …]`,
 `frontend/src/hooks/useAlbumEditions.ts`) are outside the map: events are passed to
 `frontend/src/lib/editionStale.ts`, which marks the open comparison out of date, and only
-"Refresh" asks again. Opening an
+"Refresh" asks again. `AlbumSaveChanged` refreshes `["album-saves"]`, the saves Activity
+and the changes dialog show (`frontend/src/hooks/useAlbumSaves.ts`). Opening an
 album reads only what is held (`…/resolution/stored`). The UI's only starter of a scan is
 `frontend/src/lib/scanSession.ts`. Mutation
 handlers in the UI do not call `invalidateQueries`. Caches kept fresh this way use
@@ -409,6 +420,13 @@ nothing and nobody is marked Missing from a partial walk.
   `ScanService::set_held`), and only the conversion's resume, which reads the record,
   puts a half-gathered set together. Finishing or abandoning the conversion
   (`multi_disc_gather::abandon`) ends the hold.
+- A scan holds in the same way the albums with a running or unfinished save of the current
+  library (`<config dir>/album-saves/`, one JSON record each, outside the database so a
+  restore does not lose it). What a stopped save did is read back from the files at the next
+  start or when asked (`album_save::reconcile`); a record is never carried out again.
+  Changes left over are previewed and approved like any other.
+- A merge keeps the collector's chosen match (`mb_anchor_chosen`); two different chosen
+  releases clear the release and the mark, and are reported.
 
 New operation that touches an album's files → skip Missing albums.
 

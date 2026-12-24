@@ -176,7 +176,8 @@ async fn a_preview_carries_what_an_approval_needs() {
     assert_eq!(r.json()["approval"], Value::Null);
     for bad in [
         json!({"sources": []}),
-        json!({"sources": [{"kind": "file_names"}]}),
+        json!({"sources": [{"kind": "nowhere"}]}),
+        json!({"sources": [{"kind": "file_names"}, {"kind": "save", "save_id": "s"}]}),
         json!({"sources": "x"}),
         json!({"sources": sources(), "ticked": ["a"], "unticked": ["b"]}),
     ] {

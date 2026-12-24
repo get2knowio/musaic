@@ -10,7 +10,6 @@ import { MemoryRouter } from "react-router-dom";
 import AlbumPanel from "./index";
 import BackupPanel from "@/pages/SettingsBackup";
 import { ACTION_EFFECTS } from "@/lib/actionEffects";
-import { resetApplyRegistryForTests } from "@/lib/applyRegistry";
 import { makeAlbum } from "@/test/fixtures";
 import type { Album, AppConfig } from "@/lib/types";
 
@@ -25,7 +24,6 @@ const track = {
 };
 
 beforeEach(() => {
-  resetApplyRegistryForTests();
   localStorage.clear();
   window.__musaicDesktop = { reveal: true, fileManager: "Finder" };
   vi.stubGlobal(

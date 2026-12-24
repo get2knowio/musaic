@@ -94,8 +94,10 @@ describe("the preview of changes", () => {
     expect(conflicts).toHaveTextContent("The artwork is not available: offline.");
     expect(within(conflicts).queryByRole("checkbox")).toBeNull();
     expect(left).toHaveTextContent("Renaming is a separate step");
-    expect(screen.getByText(/To make a change, leave this/)).toHaveTextContent("Nothing has been written.");
+    expect(screen.getByText(/Only what is ticked is saved/)).toBeInTheDocument();
+    // Nothing writes but Approve.
     expect(screen.queryByRole("button", { name: /apply|save|fix/i })).toBeNull();
+    expect(screen.getByRole("button", { name: "Approve" })).toBeInTheDocument();
   });
 
   it("another edition shows no value of the first while it loads", async () => {

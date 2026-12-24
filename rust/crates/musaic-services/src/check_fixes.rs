@@ -485,7 +485,11 @@ pub enum QuickFixEvent {
 
 // ---------- shared lookups ----------
 
-fn finding_for(conn: &Connection, finding_id: i64, check_id: &str) -> Result<FindingRow, OpError> {
+pub fn finding_for(
+    conn: &Connection,
+    finding_id: i64,
+    check_id: &str,
+) -> Result<FindingRow, OpError> {
     findings::get_finding(conn, finding_id)
         .map_err(db_err)?
         .filter(|f| f.check_id == check_id)

@@ -510,7 +510,7 @@ async fn replay(clock: Option<Arc<ScriptedClock>>) -> Vec<String> {
                 .unwrap()
         }
     };
-    let app = musaic_api::router(state);
+    let app = musaic_api::router(state.clone());
     let mut finding_lists = 0usize;
     let mut reordered: Vec<String> = Vec::new();
     let mut norm = Norm::new(&sb);
@@ -532,6 +532,12 @@ async fn replay(clock: Option<Arc<ScriptedClock>>) -> Vec<String> {
         }
         if let Some(c) = &clock {
             c.before(label);
+        }
+        // The Python app applied a genre over the withdrawn route just
+        // before this read; the operation makes the same change.
+        if label == "album after apply" {
+            let id = path.rsplit('/').next().unwrap().to_owned();
+            common::apply(&state, &id, common::set_fields(&[("genre", "Drone")])).unwrap();
         }
         if let Some(after) = req.get("after").and_then(Value::as_str) {
             let (m, p) = after.split_once(' ').unwrap();
@@ -689,7 +695,7 @@ async fn replay(clock: Option<Arc<ScriptedClock>>) -> Vec<String> {
     first_frames(&app, &norm).await;
     // Every 422 the golden records (cases.json, Python app at 6902c23; the
     // three for retired provider settings went with them, spec 006).
-    assert_eq!(bytes_422, 13, "422 cases compared byte for byte");
+    assert_eq!(bytes_422, 12, "422 cases compared byte for byte");
     for (i, d) in deltas.iter().enumerate() {
         assert!(used[i], "unused delta: {} ({})", d.0, d.2);
     }

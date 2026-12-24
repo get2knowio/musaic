@@ -10,6 +10,7 @@ const toasts = vi.hoisted(() => ({
 vi.mock("sonner", () => ({ toast: toasts }));
 
 import FindingFixButton from "@/components/FindingFixButton";
+import { getAlbumChanges, resetAlbumChanges } from "@/lib/albumChanges";
 import type { Finding, Job } from "@/lib/types";
 import { makeJob } from "@/test/fixtures";
 
@@ -47,6 +48,7 @@ describe("FindingFixButton research-capable fixes", () => {
   beforeEach(() => {
     toasts.error.mockClear();
     toasts.success.mockClear();
+    resetAlbumChanges();
     fixAnswer = { ok: true, message: "done", job_id: null };
     fetchMock = vi.fn(async (url: string) => {
       const body = String(url).startsWith("/api/ai/jobs") ? { jobs: [] } : fixAnswer;
@@ -63,11 +65,33 @@ describe("FindingFixButton research-capable fixes", () => {
 
   // Every research-capable fix offers the hint first, whatever the
   // assistant situation (FR-007); submitting sends the hint with the fix.
+  for (const [check, label, source] of [
+    ["no-cover-art", "Find cover art…", "edition"],
+    ["tags-out-of-sync", "Fill missing tags…", "stored_match"],
+    ["track-gaps", "Fix track numbers…", "stored_match"],
+  ] as const) {
+    it(`${check}: opens the changes dialog and writes nothing`, () => {
+      renderButton(check, "ai-job");
+      fireEvent.click(screen.getByRole("button", { name: label }));
+      expect(getAlbumChanges()).toEqual({ albumId: "album-1", source: { kind: source } });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it(`${check}: research is asked for beside it, never through the fix route`, async () => {
+      renderButton(check, "ai-job");
+      fireEvent.click(screen.getByRole("button", { name: "Ask an assistant…" }));
+      fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+      expect(fetchMock).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "Send to assistant" }));
+      await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+      const urls = fetchMock.mock.calls.map(([u]) => String(u));
+      expect(urls.some((u) => u.startsWith("/api/ai/jobs"))).toBe(true);
+      expect(urls.some((u) => u.endsWith("/fix"))).toBe(false);
+    });
+  }
+
   for (const [check, label] of [
-    ["no-cover-art", "Find cover art…"],
     ["unidentified-album", "Identify album…"],
-    ["tags-out-of-sync", "Fill missing tags…"],
-    ["track-gaps", "Fix track numbers…"],
   ] as const) {
     it(`${check}: offers the hint dialog, then posts the fix with the hint`, async () => {
       fixAnswer = { ok: true, message: "Research requested. You can follow it in Review.", job_id: "g1" };
@@ -161,18 +185,6 @@ describe("FindingFixButton research-capable fixes", () => {
     // A metadata request does not hold a cover finding's button.
     view.rerender(tree("no-cover-art"));
     expect(screen.getByRole("button", { name: "Find cover art…" })).toBeEnabled();
-  });
-
-  it("an empty hint posts the same fix as before, after the review", async () => {
-    renderButton("track-gaps", "ai-job");
-    fireEvent.click(screen.getByRole("button", { name: "Fix track numbers…" }));
-    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-    expect(fetchMock).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Apply corrections" }));
-    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
-    const [url, init] = fetchMock.mock.calls[0]! as [string, RequestInit];
-    expect(url).toContain("/findings/7/fix");
-    expect(init.body).toBeUndefined();
   });
 
   it("offers no one-click fix for a check whose consequences are not described", () => {

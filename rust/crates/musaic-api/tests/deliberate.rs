@@ -176,7 +176,7 @@ async fn every_recorded_route_refuses_a_foreign_host() {
     let app = router(plain_state(&sb));
     let norm = Norm::new(&sb);
     let cases = g["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 124);
+    assert_eq!(cases.len(), 119);
     for c in cases {
         let label = c["label"].as_str().unwrap();
         assert_ne!(
@@ -431,49 +431,16 @@ async fn spa_traversal_variants() {
 
 // ---------------------------------------------------------- upload caps
 
-// Cover uploads, default cap (25 MiB + 1 MiB of body).
-// An image just over the Python app's 25 MiB limit still gets the Python app's own
-// 413; a non-image over the body cap still gets the Python app's 400 (MIME is
-// checked first); an image over the body cap gets a 413 of the same shape
-// whose detail cannot carry the size (the body was not read past the cap).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn cover_upload_cap() {
-    let g = golden("deliberate.json");
-    let sb = Sandbox::new();
-    let app = router(plain_state(&sb));
-    let norm = Norm::new(&sb);
-    assert_eq!(musaic_api::COVER_BODY_LIMIT, 26 * MIB);
-    for l in [
-        "cover just over the Python app's limit",
-        "cover over the body cap not an image",
-    ] {
-        let c = case(&g, l);
-        let got = send(&app, request(c, &norm, None)).await;
-        assert_eq!(rec(&got, &norm), python(c), "{l}");
-    }
-    let c = case(&g, "cover over the body cap");
-    assert_eq!(
-        c["response"]["json"]["detail"],
-        "Cover too large (27262977 bytes). Max accepted is 25 MB."
-    );
-    let got = send(&app, request(c, &norm, None)).await;
-    let delta = refused(
-        413,
-        &format!(
-            "Cover too large (more than {} bytes in the request). Max accepted is 25 MB.",
-            26 * MIB
-        ),
-    );
-    assert_eq!(rec(&got, &norm), delta);
-}
-
-// The cover cap is the AppState's; a test-sized cap gives the
-// same 413 shape, a body under it reaches the Python app's next check.
+// The image a preview takes is capped on the whole body; the cap is the
+// AppState's. Over it: 413. Under it: the album lookup's answer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cover_cap_is_configurable() {
+    assert_eq!(musaic_api::COVER_BODY_LIMIT, 26 * MIB);
     let sb = Sandbox::new();
     let st = AppState::builder(&sb.cfg)
         .secrets(Arc::new(musaic_secrets::MemoryStore::new()))
+        .network(Network::Offline)
+        .fingerprinting(common::no_key_fingerprinting())
         .subscribers(false)
         .auto_snapshot(false)
         .cover_body_limit(4096)
@@ -490,7 +457,7 @@ async fn cover_cap_is_configurable() {
         body.extend_from_slice(format!("\r\n--{b}--\r\n").as_bytes());
         Request::builder()
             .method("POST")
-            .uri("/api/albums/abc/cover/upload")
+            .uri("/api/albums/abc/editions/art")
             .header("content-type", format!("multipart/form-data; boundary={b}"))
             .body(Body::from(body))
             .unwrap()
@@ -500,11 +467,9 @@ async fn cover_cap_is_configurable() {
         (r.status, r.json()),
         (
             413,
-            json!({"detail": "Cover too large (more than 4096 bytes in the request). Max accepted is 25 MB."})
+            json!({"detail": "The image is too large (more than 4096 bytes in the request)"})
         )
     );
-    // Under the cap: the album lookup's 409 (no library configured; the
-    // Python app's "cover unconfigured"-style answer for an apply).
     let r = send(&app, up(1024)).await;
     assert_ne!(r.status, 413);
 }
@@ -839,7 +804,7 @@ async fn restore_refused_while_a_check_runs() {
 }
 
 // While a restore runs, new scans (stream and rescan),
-// check runs, applies and cover uploads are refused with 409; reads are
+// check runs, applies and cover uploads are refused (409); reads are
 // not. A dry-run apply is refused too. The Python app answered each of these requests as
 // recorded in cases.json (after its first scan); afterwards they answer so
 // again here.
@@ -881,12 +846,7 @@ async fn work_refused_while_a_restore_runs() {
     eventually("restore held", || hold.reached() == 1).await;
     assert_eq!(st.gate().snapshot(), (0, true));
 
-    let refused_labels = [
-        "run track-gaps",
-        "apply genre",
-        // A dry run is refused too.
-        "apply dry run",
-    ];
+    let refused_labels = ["run track-gaps"];
     for l in refused_labels {
         let got = send(&app, request(case(&g, l), &norm, None)).await;
         assert_eq!(rec(&got, &norm), refused(409, WORK_REFUSED), "{l}");
@@ -898,22 +858,28 @@ async fn work_refused_while_a_restore_runs() {
     // "scan started", musaic/api/library.py); refused here all the same.
     let got = call(&app, "POST", "/api/scan/rescan", None).await;
     assert_eq!(rec(&got, &norm), refused(409, WORK_REFUSED), "rescan");
+    // Applies and cover uploads have no route; their operations refuse.
     let id = albums["albums"][0]["id"].as_str().unwrap();
-    let b = "bnd";
-    let mut body = format!(
-        "--{b}\r\nContent-Disposition: form-data; name=\"cover\"; filename=\"c\"\r\nContent-Type: image/png\r\n\r\n"
-    )
-    .into_bytes();
-    body.extend_from_slice(b"png");
-    body.extend_from_slice(format!("\r\n--{b}--\r\n").as_bytes());
-    let up = Request::builder()
-        .method("POST")
-        .uri(format!("/api/albums/{id}/cover/upload"))
-        .header("content-type", format!("multipart/form-data; boundary={b}"))
-        .body(Body::from(body))
-        .unwrap();
-    let got = send(&app, up).await;
-    assert_eq!(rec(&got, &norm), refused(409, WORK_REFUSED), "cover upload");
+    for dry_run in [true, false] {
+        let mut changes = common::set_fields(&[("genre", "Gated")]);
+        changes.dry_run = dry_run;
+        assert!(
+            matches!(
+                common::apply(&st, id, changes),
+                Err(musaic_app::ops::OpError::Busy { .. })
+            ),
+            "dry_run={dry_run}"
+        );
+    }
+    let upload = st
+        .ops()
+        .apply()
+        .prepare_upload(id, Some("image/png"), b"png".to_vec())
+        .map(|_| ());
+    assert!(
+        matches!(upload, Err(musaic_app::ops::OpError::Busy { .. })),
+        "{upload:?}"
+    );
     // Another restore is refused too.
     let got = send(&app, request(case(&g, "restore not sqlite"), &norm, None)).await;
     assert_eq!(
@@ -945,8 +911,8 @@ async fn work_refused_while_a_restore_runs() {
 }
 
 // The guards are RAII. A restore whose task panics releases the
-// gate (the request answers 500); an apply whose client goes away holds the
-// gate until the apply ends and then releases it.
+// gate (the request answers 500); a run whose client goes away holds the
+// gate until it ends and then releases it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn guards_release_on_panic_and_disconnect() {
     let sb = Sandbox::new();
@@ -975,22 +941,18 @@ async fn guards_release_on_panic_and_disconnect() {
     let req = common::with_host(
         Request::builder()
             .method("POST")
-            .uri(format!("/api/albums/{id}/apply/stream"))
+            .uri(format!("/api/albums/{id}/analyze/stream"))
             .header("content-type", "application/json")
-            .body(Body::from(
-                json!({"suggestions": {"genre": "Gone"}}).to_string(),
-            ))
+            .body(Body::from(json!({"what": "bpm"}).to_string()))
             .unwrap(),
     );
     let resp = tower::ServiceExt::oneshot(app.clone(), req).await.unwrap();
     assert_eq!(resp.status(), 200);
     drop(resp);
-    eventually("apply guard released", || {
+    eventually("analysis guard released", || {
         st.gate().snapshot() == (0, false)
     })
     .await;
-    let tracks = call(&app, "GET", &format!("/api/albums/{id}"), None).await;
-    assert!(tracks.text().contains("Gone"), "{}", tracks.text());
 }
 
 // ------------------------------------- writing routes during a restore
@@ -1043,16 +1005,6 @@ fn gate_probe(method: &str, path: &str, lib: &str) -> Option<Request<Body>> {
         ("POST", "/api/albums/{album_id}/analyze/stream") => json_req(
             format!("/api/albums/{album}/analyze/stream"),
             Some(json!({"what": "bpm"})),
-        ),
-        ("POST", "/api/albums/{album_id}/apply/stream") => json_req(
-            format!("/api/albums/{album}/apply/stream"),
-            Some(json!({"suggestions": {"genre": "Gated"}})),
-        ),
-        ("POST", "/api/albums/{album_id}/cover/upload") => multipart(
-            format!("/api/albums/{album}/cover/upload"),
-            "cover",
-            "image/png",
-            b"\x89PNG\r\n\x1a\n",
         ),
         ("POST", "/api/albums/{album_id}/mb-anchor/clear") => {
             json_req(format!("/api/albums/{album}/mb-anchor/clear"), None)
@@ -1272,9 +1224,9 @@ async fn every_writing_route_is_refused_during_a_restore() {
         "writing routes with no gate probe (add one to gate_probe and gate the route):\n{}",
         missing.join("\n")
     );
-    // 66 Python app routes, no stub; of those, 34 non-GET + 2 gated GETs (the
+    // 64 Python app routes, no stub; of those, 32 non-GET + 2 gated GETs (the
     // duplicate-tracks canonical lookup is a read: probed as not refused).
-    assert_eq!(probed, 36);
+    assert_eq!(probed, 34);
     assert_eq!(st.gate().snapshot(), (0, true), "no guard leaked");
     hold.release();
     let r = restore.await.unwrap();
@@ -1300,7 +1252,6 @@ async fn busy_409_comes_before_id_and_name_checks() {
     let labels = [
         "config bad dir",
         "resolution unknown",
-        "apply unknown album",
         "settings retention 101",
         "snapshot delete hidden name",
         "snapshot delete missing",
@@ -1403,4 +1354,98 @@ async fn reruns_skipped_during_a_restore_run_once_after_it() {
         "one coalesced sweep, not one per skipped rerun"
     );
     assert!(st.gate().deferred().is_none());
+}
+
+// ------------------------------------- the direct writes spec 014 withdrew
+
+/// The one-album apply stream and the cover upload are not routed; the
+/// one-finding fix refuses the three checks whose values are previewed and
+/// still serves the others; the filename apply renames the folder only.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_withdrawn_direct_writes_are_refused() {
+    let sb = Sandbox::new();
+    let app = router(sb.state_no_lifespan());
+    configure(&app, &sb).await;
+    assert!(common::scan(&app).await.text().contains("event: done"));
+    let albums = call(&app, "GET", "/api/albums", None).await.json();
+    let id = albums["albums"][0]["id"].as_str().unwrap().to_string();
+    let before = flac_bytes(&sb.lib);
+    for path in ["apply/stream", "cover/upload"] {
+        let r = call(
+            &app,
+            "POST",
+            &format!("/api/albums/{id}/{path}"),
+            Some(&json!({"suggestions": {"genre": "Gone"}})),
+        )
+        .await;
+        assert!(matches!(r.status, 404 | 405), "{path}: {}", r.status);
+    }
+    for check in ["tags-out-of-sync", "track-gaps", "no-cover-art"] {
+        let fid = first_finding(&app, check).await;
+        let path = format!("/api/checks/{check}/findings/{fid}/fix");
+        let r = call(&app, "POST", &path, None).await;
+        assert_eq!(r.status, 400, "{check}: {}", r.text());
+        assert!(r.text().contains("Preview changes"), "{}", r.text());
+    }
+    let r = call(
+        &app,
+        "POST",
+        "/api/checks/unidentified-album/findings/999999/fix",
+        None,
+    )
+    .await;
+    assert_eq!(r.status, 404, "{}", r.text());
+    let fid = first_finding(&app, "filename-mismatch").await;
+    let r = call(
+        &app,
+        "POST",
+        &format!("/api/checks/filename-mismatch/findings/{fid}/apply"),
+        Some(&json!({"plan": [{"old": "a.flac", "new": "b.flac"}]})),
+    )
+    .await;
+    assert_eq!(r.status, 400, "{}", r.text());
+    assert!(r.text().contains("folder"), "{}", r.text());
+    // The folder alone is still renamed by this route: here, of no finding.
+    let r = call(
+        &app,
+        "POST",
+        "/api/checks/filename-mismatch/findings/999999/apply",
+        Some(&json!({"plan": [], "dir_rename": {"old": "a", "new": "b"}})),
+    )
+    .await;
+    assert_eq!(r.status, 404, "{}", r.text());
+    assert_eq!(flac_bytes(&sb.lib), before);
+}
+
+/// Run `check` and return the id of one of its open findings.
+async fn first_finding(app: &axum::Router, check: &str) -> i64 {
+    let run = call(
+        app,
+        "POST",
+        &format!("/api/checks/{check}/run"),
+        Some(&json!({"scope": "all"})),
+    )
+    .await;
+    assert_eq!(run.status, 200, "{}", run.text());
+    let path = format!("/api/checks/findings?check_id={check}");
+    let got = call(app, "GET", &path, None).await;
+    let id = got.json()["findings"][0]["id"].as_i64();
+    id.unwrap_or_else(|| panic!("{check}: {}", got.text()))
+}
+
+/// Every file of `dir` with its bytes.
+fn flac_bytes(dir: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                out.insert(p.clone(), std::fs::read(p).unwrap());
+            }
+        }
+    }
+    out
 }

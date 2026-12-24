@@ -71,21 +71,13 @@ describe("finding action labels", () => {
     "Anything it can't settle is sent to your assistant for research. Add a hint to help.";
   // One copy per research-capable check, saying what the action applies.
   const fixLabels: [string, string, string][] = [
-    [
-      "no-cover-art",
-      "Find cover art…",
-      `Embeds a cover found on MusicBrainz or the Cover Art Archive and writes the cover file. ${RESEARCH}`,
-    ],
+    ["no-cover-art", "Find cover art…", "Shows the covers that can be chosen; nothing is written until you approve. An assistant can be asked instead."],
     ["unidentified-album", "Identify album…", `Saves the MusicBrainz match; no file is changed. ${RESEARCH}`],
-    ["tags-out-of-sync", "Fill missing tags…", `Writes the album, sort and track tags MusicBrainz settles. ${RESEARCH}`],
-    [
-      "track-gaps",
-      "Fix track numbers…",
-      `Writes track numbers and renames files whose names include them. ${RESEARCH}`,
-    ],
+    ["tags-out-of-sync", "Fill missing tags…", "Shows what the stored match would change; nothing is written until you approve. An assistant can be asked instead."],
+    ["track-gaps", "Fix track numbers…", "Shows the track numbers and file names that would change; nothing is written until you approve. An assistant can be asked instead."],
   ];
   for (const [check, label, title] of fixLabels) {
-    it(`${check}: "${label}" says what it applies and that and the rest goes to the assistant`, () => {
+    it(`${check}: "${label}" says what it does before anything is written`, () => {
       renderButton(check, "ai-job");
       const btn = screen.getByRole("button", { name: label });
       expect(btn).toBeEnabled();

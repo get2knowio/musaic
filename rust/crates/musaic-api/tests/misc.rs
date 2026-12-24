@@ -4,9 +4,7 @@ mod common;
 
 use std::sync::Arc;
 
-use axum::body::Body;
-use axum::http::Request;
-use common::{Sandbox, call, send};
+use common::{Sandbox, call};
 use musaic_api::{AppState, Network, router};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -181,7 +179,7 @@ async fn settings_never_leak_a_secret() {
     );
 }
 
-// A dry run over HTTP leaves files and album rows unchanged.
+// A dry run leaves files and album rows unchanged.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dry_run_apply_changes_nothing() {
     let sb = Sandbox::new();
@@ -191,15 +189,10 @@ async fn dry_run_apply_changes_nothing() {
     let id = albums["albums"][0]["id"].as_str().unwrap().to_string();
     let before_files = tree_hashes(&sb.lib);
     let before_rows = call(&app, "GET", "/api/albums", None).await.text();
-    let r = call(
-        &app,
-        "POST",
-        &format!("/api/albums/{id}/apply/stream"),
-        Some(&json!({"suggestions": {"genre": "Dry", "title": "Dry"}, "dry_run": true})),
-    )
-    .await;
-    assert_eq!(r.status, 200);
-    assert!(r.text().contains("event: done"), "{}", r.text());
+    let mut dry = common::set_fields(&[("genre", "Dry"), ("title", "Dry")]);
+    dry.dry_run = true;
+    let text = common::apply(&st, &id, dry).expect("a dry run");
+    assert!(text.contains("event: done"), "{text}");
     assert_eq!(tree_hashes(&sb.lib), before_files);
     assert_eq!(
         call(&app, "GET", "/api/albums", None).await.text(),
@@ -213,46 +206,26 @@ async fn dry_run_apply_changes_nothing() {
 async fn cover_upload_validation() {
     let sb = Sandbox::new();
     let st = sb.state_no_lifespan();
-    let app = configured(&sb, st).await;
-    let up = |ct: &str, data: &[u8], album: &str| {
-        let b = "bnd";
-        let mut body = format!(
-            "--{b}\r\nContent-Disposition: form-data; name=\"cover\"; filename=\"c\"\r\nContent-Type: {ct}\r\n\r\n"
-        )
-        .into_bytes();
-        body.extend_from_slice(data);
-        body.extend_from_slice(format!("\r\n--{b}--\r\n").as_bytes());
-        Request::builder()
-            .method("POST")
-            .uri(format!("/api/albums/{album}/cover/upload"))
-            .header("content-type", format!("multipart/form-data; boundary={b}"))
-            .body(Body::from(body))
-            .unwrap()
+    let _app = configured(&sb, st.clone()).await;
+    let up = |ct: &str, data: &[u8]| {
+        let err = st
+            .ops()
+            .apply()
+            .prepare_upload("0000000000000000", Some(ct), data.to_vec())
+            .map(|_| ())
+            .unwrap_err();
+        let shown = musaic_api::http::ApiError::from(err);
+        (shown.status, shown.detail)
     };
-    let r = send(&app, up("text/plain", b"x", "0000000000000000")).await;
-    assert_eq!(r.status, 400);
     assert_eq!(
-        r.json()["detail"],
-        "Unsupported file type 'text/plain' — please upload an image"
+        up("text/plain", b"x"),
+        (
+            400,
+            json!("Unsupported file type 'text/plain' — please upload an image")
+        )
     );
-    let r = send(&app, up("image/png", b"", "0000000000000000")).await;
-    assert_eq!(
-        (r.status, r.json()["detail"].clone()),
-        (400, json!("Empty file"))
-    );
-    let r = send(&app, up("image/png", b"png", "0000000000000000")).await;
-    assert_eq!(r.status, 404);
-    let r = send(
-        &app,
-        Request::builder()
-            .method("POST")
-            .uri("/api/albums/x/cover/upload")
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(r.status, 422);
-    assert_eq!(r.json()["detail"][0]["loc"], json!(["body", "cover"]));
+    assert_eq!(up("image/png", b""), (400, json!("Empty file")));
+    assert_eq!(up("image/png", b"png").0, 404);
 }
 
 // Apply and dry run on a Missing album are
@@ -270,15 +243,16 @@ async fn apply_refuses_a_missing_album() {
         [&id],
     )
     .unwrap();
-    for dry in [true, false] {
-        let r = call(
-            &app,
-            "POST",
-            &format!("/api/albums/{id}/apply/stream"),
-            Some(&json!({"suggestions": {"genre": "X"}, "dry_run": dry})),
-        )
-        .await;
-        assert_eq!(r.status, 409, "dry_run={dry}: {}", r.text());
+    for dry_run in [true, false] {
+        let mut changes = common::set_fields(&[("genre", "X")]);
+        changes.dry_run = dry_run;
+        assert!(
+            matches!(
+                common::apply(&st, &id, changes),
+                Err(musaic_app::ops::OpError::Conflict { .. })
+            ),
+            "dry_run={dry_run}"
+        );
     }
     assert_eq!(
         call(&app, "GET", &format!("/api/albums/{id}/tracks"), None)

@@ -11,7 +11,7 @@ mod common;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use common::{Got, Sandbox, call, no_key_fingerprinting};
+use common::{Sandbox, call, no_key_fingerprinting};
 use musaic_api::{AppState, Network, router};
 use musaic_checks::{Fact, Resolution, ResolutionSource};
 use rusqlite::Connection;
@@ -52,6 +52,7 @@ fn resolution(genre: Option<&str>, year: Option<&str>) -> Resolution {
 
 struct Rig {
     sb: Sandbox,
+    st: AppState,
     app: axum::Router,
     stub: Arc<Stub>,
     ids: Vec<String>,
@@ -92,16 +93,6 @@ impl Rig {
             .iter()
             .find(|f| f["album_id"] == json!(self.ids[i]))
             .map(|f| (f["id"].as_i64().unwrap(), f.clone()))
-    }
-
-    async fn fix(&self, finding: i64) -> Got {
-        call(
-            &self.app,
-            "POST",
-            &format!("/api/checks/{CHECK}/findings/{finding}/fix"),
-            None,
-        )
-        .await
     }
 
     /// Whether any FLAC of album `i` carries a GENRE comment (Vorbis
@@ -152,7 +143,7 @@ async fn rig() -> Rig {
         .checks_resolution(stub.clone())
         .build()
         .unwrap();
-    let app = router(st);
+    let app = router(st.clone());
     let r = call(
         &app,
         "POST",
@@ -171,7 +162,13 @@ async fn rig() -> Rig {
         .map(|a| a["id"].as_str().unwrap().to_string())
         .collect();
     assert_eq!(ids.len(), 4);
-    let rig = Rig { sb, app, stub, ids };
+    let rig = Rig {
+        sb,
+        st,
+        app,
+        stub,
+        ids,
+    };
     {
         let c = rig.conn();
         for (i, id) in rig.ids.iter().enumerate() {
@@ -203,14 +200,11 @@ fn missing(f: &Value) -> Value {
 /// files agree that it is blank.
 async fn blank_files(r: &Rig) {
     for i in [0, 1, 3] {
-        let req = axum::http::Request::post(format!("/api/albums/{}/apply/stream", r.ids[i]))
-            .header("content-type", "application/json")
-            .body(axum::body::Body::from(
-                json!({"clear": ["genre"]}).to_string(),
-            ))
-            .unwrap();
-        let got = common::send(&r.app, common::with_host(req)).await;
-        assert_eq!(got.status, 200, "{}", got.text());
+        let changes = musaic_app::ops::apply::ApplyChanges {
+            clear: vec!["genre".into()],
+            ..Default::default()
+        };
+        common::apply(&r.st, &r.ids[i], changes).expect("an apply");
         assert!(!r.file_has_genre(i), "album {i} still has a GENRE tag");
     }
 }
@@ -264,34 +258,6 @@ async fn an_album_without_an_anchor_has_no_hint() {
     r.run_check().await;
     let (_, f) = r.finding(0).await.expect("a finding");
     assert!(f["detail"].get("genre_available").is_none(), "{f}");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_fix_never_writes_a_genre() {
-    let r = rig().await;
-    blank_files(&r).await;
-    r.run_check().await;
-    for i in [0, 3] {
-        let (id, f) = r.finding(i).await.expect("a finding");
-        assert!(f["detail"]["genre_available"].is_string(), "{f}");
-        let _ = r.fix(id).await;
-        assert_eq!(r.col(i, "genre"), None, "album {i}");
-        assert!(!r.file_has_genre(i), "album {i}: the fix wrote GENRE");
-    }
-    // A genre-only finding has nothing the fix may write.
-    let (id, _) = r.finding(0).await.expect("still open");
-    let body = r.fix(id).await.json();
-    assert_eq!(body["ok"], true, "{body}");
-    assert!(body["job_id"].is_string(), "Unresolved genres go to Review");
-    assert!(!r.file_has_genre(0));
-    // Album 3's year is still written: only the genre is left alone.
-    assert_eq!(r.col(3, "year").as_deref(), Some("1999"));
-    // A genre the user set is untouched too.
-    r.run_check().await;
-    if let Some((id, _)) = r.finding(2).await {
-        let _ = r.fix(id).await;
-    }
-    assert_eq!(r.col(2, "genre").as_deref(), Some("Jazz"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

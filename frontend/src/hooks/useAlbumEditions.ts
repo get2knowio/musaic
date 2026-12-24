@@ -1,6 +1,6 @@
 /**
  * The held editions of one album, the lookup that fills them, and the preview
- * of what choosing one would change. Nothing here writes.
+ * of what saving would change. Nothing here writes.
  *
  * Neither query is in `useLibraryEventsStream`'s invalidation map: an event
  * marks what is shown as out of date (lib/editionStale) and only "Refresh"
@@ -8,7 +8,7 @@
  */
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { getAlbumEditions, lookUpEditions, previewEdition } from "@/lib/api";
+import { getAlbumEditions, lookUpEditions, previewChanges, type PlanSource } from "@/lib/api";
 import type { ChangePlan, HeldEditions } from "@/lib/types";
 
 export const ALBUM_EDITIONS_KEY = (id: string) => ["album-editions", id] as const;
@@ -51,20 +51,20 @@ export function useLookUpEditions(albumId: string) {
   };
 }
 
-export function useEditionPlan(
+/** The preview of what saving from `source` would change. */
+export function useChangePlan(
   albumId: string,
-  release: string | null,
-  selection: { unticked: string[] } | { ticked: string[] },
+  source: PlanSource | null,
+  selection: { unticked?: string[]; ticked?: string[] },
   art: string | null,
   enabled: boolean,
 ) {
   return useQuery<ChangePlan>({
     // All kinds are asked for: the fifth part is for a narrower request.
-    queryKey: ["album-editions-preview", albumId, release, selection, null, art],
-    queryFn: ({ signal }) =>
-      previewEdition(albumId, { release_id: release!, ...selection, staged_art: art }, signal),
-    enabled: enabled && release !== null,
-    // Derived from the files as they were; only a tick, another edition or
+    queryKey: ["album-editions-preview", albumId, source, selection, null, art],
+    queryFn: ({ signal }) => previewChanges(albumId, { source: source!, ...selection, staged_art: art }, signal),
+    enabled: enabled && source !== null,
+    // Derived from the files as they were; only a tick, another source or
     // "Refresh" asks again (above).
     staleTime: Infinity,
     gcTime: 0,

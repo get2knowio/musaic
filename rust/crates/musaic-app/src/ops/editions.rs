@@ -13,9 +13,10 @@ use musaic_services::album_save_record::SaveState;
 use musaic_services::albums::AlbumRow;
 use musaic_services::apply::MAX_COVER_UPLOAD_BYTES;
 use musaic_services::change_plan::{
-    Blocked, ChangePlan, Kind, PlanRequest, SaveRequest, derive, derive_save,
+    Blocked, ChangePlan, Kind, Others, PlanRequest, SaveRequest, derive, derive_save,
 };
 use musaic_services::editions::{LookupRequest, Truncated, disk_tracks, look_up};
+use musaic_services::error::Details;
 use musaic_services::library_ops;
 use musaic_services::settings_patch::CleanupMode;
 use musaic_services::sources::cached_album;
@@ -84,7 +85,15 @@ pub struct StagedCover {
 /// Which changes a preview is asked for.
 #[derive(Debug, Clone, Default)]
 pub struct PreviewRequest {
+    /// The edition the values come from; empty when they come from the other
+    /// sources alone.
     pub release_id: String,
+    /// The corrections of the stored match, as they are held.
+    pub stored_match: bool,
+    /// The staged image as the cover, with no edition behind it.
+    pub supplied_cover: bool,
+    /// Track file names from the naming template.
+    pub file_names: bool,
     /// Change ids the collector unticked; unknown ones are ignored.
     pub unticked: Vec<String>,
     /// Change ids the collector ticked, which only Manual reads; unknown ones
@@ -112,6 +121,30 @@ pub(super) fn kinds_of(request: &PreviewRequest) -> Result<Vec<Kind>, OpError> {
                     .ok_or_else(|| invalid("kinds", format!("{c} is not a kind of change")))
             })
             .collect(),
+    }
+}
+
+impl PreviewRequest {
+    /// Whether a source other than an edition or an earlier save is named.
+    pub(super) fn other_sources(&self) -> bool {
+        self.stored_match || self.supplied_cover || self.file_names
+    }
+
+    /// Whether the ticked changes named are the whole selection: always in
+    /// Manual; else when the sources offer changes that start unticked.
+    pub(super) fn selects_only(&self, manual: bool) -> bool {
+        manual || ((self.save.is_some() || self.other_sources()) && !self.ticked.is_empty())
+    }
+
+    /// Refused when no source is named, or a supplied cover without one.
+    pub(super) fn check_sources(&self) -> Result<(), OpError> {
+        if self.release_id.is_empty() && self.save.is_none() && !self.other_sources() {
+            return Err(invalid("sources", "Name where the values come from."));
+        }
+        if self.supplied_cover && self.staged_art.is_none() {
+            return Err(invalid("staged_art", "Supply the image first."));
+        }
+        Ok(())
     }
 }
 
@@ -289,6 +322,7 @@ impl Editions<'_> {
                 "name the ticked changes or the unticked ones, not both",
             ));
         }
+        request.check_sources()?;
         let library = library_ops::configured_library(self.app.library_dir())?;
         // Opening an album accounts for its interrupted save first; one that
         // cannot be accounted for yet blocks the preview below.
@@ -312,6 +346,12 @@ impl Editions<'_> {
                     })?)
                 }
             };
+        let stored = if request.stored_match {
+            let held = self.app.ops().library().stored_resolution(album_id)?;
+            Some(held.ok_or_else(|| OpError::conflict(Details::LookupNeeded))?)
+        } else {
+            None
+        };
         let unticked: std::collections::BTreeSet<String> =
             request.unticked.iter().cloned().collect();
         let ticked: std::collections::BTreeSet<String> = request.ticked.iter().cloned().collect();
@@ -326,9 +366,14 @@ impl Editions<'_> {
             let plan = PlanRequest {
                 album_id,
                 release_id: &request.release_id,
+                others: Others {
+                    stored: stored.as_ref(),
+                    supplied_cover: request.supplied_cover,
+                    file_names: request.file_names,
+                },
                 editions: &editions,
                 unticked: &unticked,
-                only: manual.then_some(&ticked),
+                only: request.selects_only(manual).then_some(&ticked),
                 kinds: &kinds,
                 staged: staged.as_ref(),
                 held_revision: held.revision,
@@ -354,7 +399,7 @@ impl Editions<'_> {
                             record: &earlier,
                             album_id,
                             unticked: &unticked,
-                            only: (manual || !ticked.is_empty()).then_some(&ticked),
+                            only: request.selects_only(manual).then_some(&ticked),
                             kept_cover: kept.as_ref(),
                         },
                     )?

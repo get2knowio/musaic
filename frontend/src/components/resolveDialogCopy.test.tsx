@@ -15,6 +15,7 @@ vi.mock("sonner", () => ({
 import { toast } from "sonner";
 import DuplicateResolveDialog from "@/components/DuplicateResolveDialog";
 import ArtistSortResolveDialog from "@/components/ArtistSortResolveDialog";
+import { getAlbumChanges, resetAlbumChanges } from "@/lib/albumChanges";
 import FilenameMismatchResolveDialog from "@/components/FilenameMismatchResolveDialog";
 import { makeAlbum } from "@/test/fixtures";
 import type { Finding } from "@/lib/types";
@@ -109,12 +110,12 @@ describe("filename Resolve dialog copy", () => {
   it("describes the outcome and drops the mechanism prose", async () => {
     wrap(<FilenameMismatchResolveDialog finding={finding} open onClose={() => {}} />);
     expect(
-      await screen.findByText("Rename the album folder and 2 files in it to match your templates."),
+      await screen.findByText(/album folder do not match your templates\. Preview the file renames first/),
     ).toBeInTheDocument();
     expect(screen.getByText("Rename files to match your templates")).toBeInTheDocument();
     expect(screen.getByText(/File names:/)).toBeInTheDocument();
     expect(screen.getByText(/Folder name:/)).toBeInTheDocument();
-    expect(screen.getByText("The folder is renamed first, then the files inside it.")).toBeInTheDocument();
+    expect(screen.getByText("Renaming the folder is separate from the file names.")).toBeInTheDocument();
     expect(screen.getByText("Some files would get the same name")).toBeInTheDocument();
     expect(screen.getByText(/Only the names change/)).toBeInTheDocument();
     for (const gone of [/two-pass/, /temp name/, /internal id/, /URL bar/, /Dir template/, /File template/]) {
@@ -122,25 +123,32 @@ describe("filename Resolve dialog copy", () => {
     }
   });
 
-  it("sends the same apply request", async () => {
+  it("renames only the folder here, and previews the file renames", async () => {
     const onClose = vi.fn();
     wrap(<FilenameMismatchResolveDialog finding={finding} open onClose={onClose} />);
-    const apply = await screen.findByRole("button", { name: "Rename folder and 2 files" });
-    fireEvent.click(apply);
+    fireEvent.click(await screen.findByRole("button", { name: "Rename folder" }));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(posts()).toEqual([
       {
         url: "/api/checks/filename-mismatch/findings/11/apply",
         method: "POST",
-        body: {
-          plan: [
-            { old: "1.flac", new: "01 - One.flac" },
-            { old: "2.flac", new: "02 - Two.flac" },
-          ],
-          dir_rename: { old: "artist - album", new: "Artist - Album [FLAC]" },
-        },
+        body: { plan: [], dir_rename: { old: "artist - album", new: "Artist - Album [FLAC]" } },
       },
     ]);
+  });
+
+  it("opens the changes dialog for the file names and writes nothing", async () => {
+    resetAlbumChanges();
+    const onClose = vi.fn();
+    wrap(<FilenameMismatchResolveDialog finding={finding} open onClose={onClose} />);
+    const preview = await screen.findByRole("button", { name: "Preview file renames…" });
+    await waitFor(() => expect(preview).toBeEnabled());
+    fireEvent.click(preview);
+    expect(onClose).toHaveBeenCalled();
+    await waitFor(() =>
+      expect(getAlbumChanges()).toEqual({ albumId: ALBUM_ID, source: { kind: "file_names" } }),
+    );
+    expect(posts()).toEqual([]);
   });
 
   it("says plainly when there is nothing to rename", async () => {
@@ -149,12 +157,13 @@ describe("filename Resolve dialog copy", () => {
     };
     wrap(<FilenameMismatchResolveDialog finding={finding} open onClose={() => {}} />);
     expect(await screen.findByText("Already named correctly")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Nothing to rename" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Preview file renames…" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Rename folder" })).toBeNull();
   });
 
   const applyUrl = "POST /api/checks/filename-mismatch/findings/11/apply";
   const clickRename = async () =>
-    fireEvent.click(await screen.findByRole("button", { name: "Rename folder and 2 files" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Rename folder" }));
 
   it("keeps the dialog open and names the files that were not found", async () => {
     routes[applyUrl] = {

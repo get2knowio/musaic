@@ -330,14 +330,7 @@ async fn a_session_of_comparing_and_previewing_writes_nothing() {
     assert_eq!(*events.lock().unwrap(), Vec::<Event>::new());
 
     // The same comparison does see a write.
-    let r = call(
-        &app,
-        "POST",
-        &format!("/api/albums/{night}/apply/stream"),
-        Some(&json!({"suggestions": {"title": "Changed"}, "track_suggestions": {}})),
-    )
-    .await;
-    assert_eq!(r.status, 200, "{}", r.text());
+    common::apply(&st, &night, common::set_fields(&[("title", "Changed")])).expect("an apply");
     settle(&st, &lib, &keys);
     let applied = state(st.db_path(), &lib, &keys);
     assert!(applied.0 != before.0, "the apply wrote no row");

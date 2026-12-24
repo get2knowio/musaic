@@ -1010,15 +1010,11 @@ async fn mutation_phase(run: &mut Run, st: &AppState) {
             json!({"suggestions": {"genre": "Drone"}, "track_suggestions": {}, "cover_url": null, "dry_run": false}),
         ),
     ] {
-        let got = call(
-            &run.app,
-            "POST",
-            &format!("/api/albums/{target}/apply/stream"),
-            Some(&body),
-        )
-        .await;
-        assert_eq!(got.status, 200, "{file}");
-        let got_ev: Vec<Value> = sse_events(&got.text())
+        let mut changes =
+            common::set_fields(&[("genre", body["suggestions"]["genre"].as_str().unwrap())]);
+        changes.dry_run = body["dry_run"].as_bool().unwrap();
+        let got = common::apply(st, &target, changes).expect(file);
+        let got_ev: Vec<Value> = sse_events(&got)
             .into_iter()
             .map(|(e, d)| json!({"event": e, "data": d}))
             .collect();

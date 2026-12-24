@@ -10,7 +10,7 @@ mod common;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use common::{Sandbox, copy_dir};
+use common::Sandbox;
 use musaic_api::{AppState, Network, router};
 use musaic_events::Event;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -222,50 +222,3 @@ async fn scan_stream_replays_buffer_and_survives_disconnect() {
 
 // An apply whose client disconnects after the
 // first frame still runs to completion; the database row is updated.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn apply_completes_when_the_client_disconnects() {
-    let sb = Sandbox::new();
-    let st = state(&sb);
-    let addr = serve(st.clone()).await;
-    let lib = Sandbox::s(&sb.lib);
-    let mut cfg = Client::open(
-        addr,
-        "POST",
-        "/api/config",
-        Some(&serde_json::json!({"library_dir": lib}).to_string()),
-    )
-    .await;
-    cfg.until("\"exists\":true", 5).await;
-    st.ops().scan().start(false).unwrap();
-    let mut scan = Client::open(addr, "GET", "/api/scan/follow", None).await;
-    scan.until("event: done", 10).await;
-    let conn = rusqlite::Connection::open(st.db_path()).unwrap();
-    let (id, genre): (String, Option<String>) = conn
-        .query_row(
-            "SELECT id, genre FROM albums WHERE dir_name = 'Aurora Fields - First Light [FLAC]'",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
-    assert_ne!(genre.as_deref(), Some("Disconnected"));
-    let body = serde_json::json!({"suggestions": {"genre": "Disconnected"}}).to_string();
-    let mut c = Client::open(
-        addr,
-        "POST",
-        &format!("/api/albums/{id}/apply/stream"),
-        Some(&body),
-    )
-    .await;
-    c.until("event: start", 5).await;
-    drop(c);
-    eventually("apply finished without its client", || {
-        conn.query_row("SELECT genre FROM albums WHERE id = ?1", [&id], |r| {
-            r.get::<_, Option<String>>(0)
-        })
-        .unwrap()
-        .as_deref()
-            == Some("Disconnected")
-    })
-    .await;
-    let _ = copy_dir;
-}

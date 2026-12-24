@@ -116,6 +116,7 @@ fn reason(r: &Reason) -> Value {
     let (code, with, detail) = match r {
         Reason::RenameCollision(with) => ("rename_collision", Some(with), None),
         Reason::ValueDisagrees => ("value_disagrees", None, None),
+        Reason::SourcesDisagree => ("sources_disagree", None, None),
         Reason::ArtUnavailable(why) => ("art_unavailable", None, Some(why)),
         Reason::NotRequested(needed) => ("not_requested", Some(needed), None),
         Reason::FolderRenameSeparate => ("folder_rename_separate", None, None),

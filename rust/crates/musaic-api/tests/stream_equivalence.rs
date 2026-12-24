@@ -23,7 +23,6 @@ use musaic_api::render;
 use musaic_api::{AppState, Fingerprinting, Network, router};
 use musaic_app::ops::Listening;
 use musaic_app::ops::analyze::AnalysisKind;
-use musaic_app::ops::apply::ApplyChanges;
 use musaic_app::ops::fixes::{BulkRun, ConvertEvent};
 use musaic_app::ops::scan::ScanFollow;
 use musaic_events::Event;
@@ -349,46 +348,6 @@ async fn the_analyze_stream_is_the_rendering_of_the_analyze_events() {
     assert_eq!(got.status, 200, "{}", got.text());
     assert_same_frames(
         "analyze",
-        &ops,
-        &a.norm(&[&ida]),
-        &http_frames(&got.text()),
-        &b.norm(&[&idb]),
-    );
-}
-
-// -------------------------------------------------------------------- apply
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_apply_stream_is_the_rendering_of_the_apply_events() {
-    let (a, b) = (World::new(), World::new());
-    a.configure_and_scan().await;
-    b.configure_and_scan().await;
-    let (ida, idb) = (a.first_album_id().await, b.first_album_id().await);
-
-    let mut ops = Vec::new();
-    let changes = ApplyChanges {
-        suggestions: vec![("year".into(), "2020".into())],
-        ..ApplyChanges::default()
-    };
-    a.st.ops()
-        .apply()
-        .apply_changes(
-            &ida,
-            &changes,
-            &mut collect_into(&mut ops, render::apply::frame),
-        )
-        .expect("apply through the operation");
-
-    let got = call(
-        &b.app,
-        "POST",
-        &format!("/api/albums/{idb}/apply/stream"),
-        Some(&json!({"suggestions": {"year": "2020"}})),
-    )
-    .await;
-    assert_eq!(got.status, 200, "{}", got.text());
-    assert_same_frames(
-        "apply",
         &ops,
         &a.norm(&[&ida]),
         &http_frames(&got.text()),

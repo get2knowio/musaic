@@ -6,6 +6,8 @@
 import type { CleanupMode } from "./types";
 import type {
   Album,
+  AlbumSave,
+  Approval,
   AlbumListResponse,
   AlbumResolution,
   AppConfig,
@@ -141,29 +143,73 @@ export function lookUpEditions(id: string, hint?: string): Promise<HeldEditions>
   });
 }
 
-export interface PreviewEditionArgs {
-  release_id: string;
+/** Where a preview's values come from. */
+export type PlanSource =
+  | { kind: "edition"; release_id: string }
+  | { kind: "save"; save_id: string }
+  | { kind: "stored_match" }
+  | { kind: "supplied_cover" }
+  | { kind: "file_names" };
+
+export interface PreviewArgs {
+  source: PlanSource;
   unticked?: readonly string[];
   /** What Manual reads instead of `unticked`. */
   ticked?: readonly string[];
   staged_art?: string | null;
 }
 
-export function previewEdition(
-  id: string,
-  { release_id, unticked, ticked, staged_art }: PreviewEditionArgs,
-  signal?: AbortSignal,
-): Promise<ChangePlan> {
+/** What a preview asks; an approval sends exactly the same. */
+export function previewBody({ source, unticked, ticked, staged_art }: PreviewArgs) {
+  return {
+    ...(source.kind === "edition" ? { release_id: source.release_id } : { sources: [source] }),
+    ...(unticked?.length ? { unticked } : {}),
+    ...(ticked?.length ? { ticked } : {}),
+    ...(staged_art ? { staged_art } : {}),
+  };
+}
+
+export function previewChanges(id: string, args: PreviewArgs, signal?: AbortSignal): Promise<ChangePlan> {
   return request<ChangePlan>(`${editionsPath(id)}/preview`, {
     method: "POST",
-    body: JSON.stringify({
-      release_id,
-      ...(unticked?.length ? { unticked } : {}),
-      ...(ticked?.length ? { ticked } : {}),
-      ...(staged_art ? { staged_art } : {}),
-    }),
+    body: JSON.stringify(previewBody(args)),
     signal,
   });
+}
+
+// --- Album saves (spec 014) ---
+
+const savePath = (saveId: string) => `/api/album-saves/${encodeURIComponent(saveId)}`;
+
+/** Approve what a preview showed. `request_key` makes a repeat the same save. */
+export function approveChanges(
+  albumId: string,
+  args: PreviewArgs & { request_key: string; approval: Approval },
+): Promise<{ save: AlbumSave }> {
+  return request<{ save: AlbumSave }>(`/api/albums/${encodeURIComponent(albumId)}/saves`, {
+    method: "POST",
+    body: JSON.stringify({ request_key: args.request_key, ...previewBody(args), approval: args.approval }),
+  });
+}
+
+export function getCurrentSave(albumId: string, signal?: AbortSignal): Promise<{ save: AlbumSave | null }> {
+  return request(`/api/albums/${encodeURIComponent(albumId)}/saves/current`, { signal });
+}
+
+export function listAlbumSaves(signal?: AbortSignal): Promise<{ saves: AlbumSave[]; revision: number }> {
+  return request("/api/album-saves", { signal });
+}
+
+export function getAlbumSave(saveId: string, signal?: AbortSignal): Promise<{ save: AlbumSave }> {
+  return request(savePath(saveId), { signal });
+}
+
+export function reconcileAlbumSave(saveId: string): Promise<{ save: AlbumSave }> {
+  return request(`${savePath(saveId)}/reconcile`, { method: "POST" });
+}
+
+export function dismissAlbumSave(saveId: string): Promise<{ save: AlbumSave }> {
+  return request(`${savePath(saveId)}/dismiss`, { method: "POST" });
 }
 
 /** Hold an image, from a file or a public address, as a candidate. */

@@ -52,6 +52,7 @@ fn plan(recipe: &Value, only: Option<&[(Option<&str>, &str)]>) -> ChangePlan {
             &[PlanRequest {
                 album_id: &album.id,
                 release_id: NIGHT_ORIGINAL,
+                others: Default::default(),
                 editions: &editions,
                 unticked: &none,
                 only,
