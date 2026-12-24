@@ -54,6 +54,9 @@ export function ReviewAlbumRow({
   onToggle,
   onOpenAt,
   onCompare,
+  selected,
+  onSelect,
+  onResearch,
   ctx,
   position,
   total,
@@ -71,6 +74,10 @@ export function ReviewAlbumRow({
   onOpenAt: (itemKey: string) => void;
   /** Compare the album's editions; the page owns the dialog. */
   onCompare: () => void;
+  selected: boolean;
+  onSelect: () => void;
+  /** Ask an assistant about this album alone; the page owns the dialog. */
+  onResearch: () => void;
   ctx: RowContext;
 }) {
   const itemsId = `review-row-${row.albumId}`;
@@ -131,10 +138,19 @@ export function ReviewAlbumRow({
     >
       <div className={ROW_BOX}>
         <div className="@lg:flex-1 min-w-0 text-sm">
-          <div className="truncate">
-            <Link to={albumFromReviewUrl(row.albumId, named)} data-row-title title={name} className={TITLE}>
-              {name}
-            </Link>
+          <div className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={selected}
+              onChange={onSelect}
+              aria-label={`Select ${name}`}
+              className="shrink-0 accent-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+            />
+            <div className="min-w-0 truncate">
+              <Link to={albumFromReviewUrl(row.albumId, named)} data-row-title title={name} className={TITLE}>
+                {name}
+              </Link>
+            </div>
           </div>
           <div data-row-summary className="text-xs text-fg-3 truncate">
             {summaryText(row.items, ctx.checkLabel)}
@@ -164,12 +180,19 @@ export function ReviewAlbumRow({
           </button>
         </div>
       </div>
-      {expanded && offersComparison(row) && (
+      {expanded && (offersComparison(row) || !row.missing) && (
         // In the opened row only: closed rows keep one height and one action.
-        <div className="border-t border-line px-3 py-2 bg-panel">
-          <button type="button" className={BUTTON} onClick={onCompare}>
-            Compare editions
-          </button>
+        <div className="border-t border-line px-3 py-2 bg-panel flex flex-wrap gap-1.5">
+          {offersComparison(row) && (
+            <button type="button" className={BUTTON} onClick={onCompare}>
+              Compare editions
+            </button>
+          )}
+          {!row.missing && (
+            <button type="button" className={BUTTON} onClick={onResearch}>
+              Research this album
+            </button>
+          )}
         </div>
       )}
       {expanded && (

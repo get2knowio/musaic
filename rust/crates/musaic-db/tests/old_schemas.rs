@@ -375,7 +375,8 @@ fn compare_with_python(v: i64, ours: &Value, used: &mut Used) {
             + 14
             + delegation_schema::objects_v24().count()
             + delegation_schema::V23_OBJECTS.len()
-            + delegation_schema::V24_OBJECTS.len(),
+            + delegation_schema::V24_OBJECTS.len()
+            + delegation_schema::V26_OBJECTS.len(),
         "v{v} sqlite_master length"
     );
     for (o, t) in om.iter().zip(tm) {
@@ -450,7 +451,8 @@ fn compare_with_python(v: i64, ours: &Value, used: &mut Used) {
     for (row, (ty, name, table)) in om[tm.len() + 19..].iter().zip(
         delegation_schema::objects_v24()
             .chain(delegation_schema::V23_OBJECTS)
-            .chain(delegation_schema::V24_OBJECTS),
+            .chain(delegation_schema::V24_OBJECTS)
+            .chain(delegation_schema::V26_OBJECTS),
     ) {
         assert_eq!(
             row.as_array().unwrap()[..3],
@@ -470,6 +472,7 @@ fn compare_with_python(v: i64, ours: &Value, used: &mut Used) {
             && !delegation_schema::V23_OBJECTS
                 .iter()
                 .chain(delegation_schema::V24_OBJECTS)
+                .chain(delegation_schema::V26_OBJECTS)
                 .any(|(ty, name, _)| *ty == "table" && *name == n.as_str())
             && !delegation_schema::OBJECTS
                 .iter()

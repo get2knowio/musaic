@@ -522,6 +522,43 @@ fn finding_for(a: &TagsRow, d: &AlbumDiffs) -> Option<Finding> {
     })
 }
 
+/// What a stored finding's detail leaves to do, as `(settled, unsettled)`:
+/// whether the app has something to propose that the collector can approve,
+/// and whether something is beyond it. It reads what [`finding_for`] wrote. A
+/// missing genre is settled when MusicBrainz offers one, and unsettled
+/// otherwise; a missing album artist, which no album difference can name, is
+/// unsettled.
+pub fn settled_unsettled(detail: &str) -> (bool, bool) {
+    let detail: serde_json::Value = serde_json::from_str(detail).unwrap_or_default();
+    let names = |key: &str| -> Vec<&str> {
+        detail[key]
+            .as_array()
+            .map(|a| a.iter().filter_map(serde_json::Value::as_str).collect())
+            .unwrap_or_default()
+    };
+    let missing = names("missing_core");
+    let beyond = names("ai_fallback_fields");
+    let offered = detail.get("genre_available").is_some();
+    let non_empty = |key: &str| {
+        detail[key].as_array().is_some_and(|a| !a.is_empty())
+            || detail[key].as_object().is_some_and(|o| !o.is_empty())
+    };
+    let mut settled = non_empty("album_diffs")
+        || non_empty("track_diffs")
+        || non_empty("sort_proposals")
+        || offered;
+    let mut unsettled = false;
+    for field in missing {
+        match field {
+            "genre" => unsettled |= !offered,
+            "album_artist" => unsettled = true,
+            _ if beyond.contains(&field) => unsettled = true,
+            _ => settled = true,
+        }
+    }
+    (settled, unsettled)
+}
+
 /// How long a run's result stands without any input changing: the
 /// canonical values come from MusicBrainz, which can change on its own. The
 /// resolver's own anchor refresh window (`CACHE_REFRESH_DAYS`).
@@ -612,5 +649,141 @@ impl Check for TagsOutOfSync {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod settled_tests {
+    use super::*;
+    use crate::resolution::{Fact, Resolution};
+
+    struct Held(Resolution);
+
+    impl ResolutionSource for Held {
+        fn resolve(&self, _: &Connection, _: &str) -> Result<Resolution, String> {
+            Ok(self.0.clone())
+        }
+    }
+
+    fn fact(v: &str) -> Option<Fact> {
+        Some(Fact {
+            value: v.into(),
+            source: "mb".into(),
+        })
+    }
+
+    /// The rows of `needs_research` (`check_fixes.rs`), read back from the
+    /// finding instead of the diffs.
+    #[test]
+    fn the_detail_says_what_the_diffs_say() {
+        let conn = Connection::open_in_memory().unwrap();
+        let full = TagsRow {
+            id: "a".into(),
+            title: Some("T".into()),
+            artist: Some("A".into()),
+            album_artist: Some("A".into()),
+            year: Some("1990".into()),
+            genre: Some("Rock".into()),
+            mb_release_group_mbid: Some("rg".into()),
+            ..TagsRow::default()
+        };
+        let offered = Resolution {
+            anchor: fact("rg"),
+            canonical_year: fact("1990"),
+            ..Resolution::default()
+        };
+        let none = Resolution {
+            anchor: fact("rg"),
+            ..Resolution::default()
+        };
+        let no_year = TagsRow {
+            year: None,
+            ..full.clone()
+        };
+        let no_genre = TagsRow {
+            genre: None,
+            ..full.clone()
+        };
+        let cases = [
+            // name, row, resolution, settled, unsettled
+            (
+                "a year MusicBrainz has",
+                no_year.clone(),
+                offered.clone(),
+                true,
+                false,
+            ),
+            ("a year it has not", no_year, none.clone(), false, true),
+            (
+                "a title that differs",
+                full.clone(),
+                Resolution {
+                    canonical_title: fact("Other"),
+                    ..offered.clone()
+                },
+                true,
+                false,
+            ),
+            (
+                "both",
+                TagsRow {
+                    year: None,
+                    ..full.clone()
+                },
+                Resolution {
+                    canonical_title: fact("Other"),
+                    ..none.clone()
+                },
+                true,
+                true,
+            ),
+            (
+                "a genre with none offered",
+                no_genre.clone(),
+                none.clone(),
+                false,
+                true,
+            ),
+            (
+                "a genre offered",
+                no_genre,
+                Resolution {
+                    canonical_genre: fact("pop"),
+                    ..none.clone()
+                },
+                true,
+                false,
+            ),
+            (
+                "no album artist",
+                TagsRow {
+                    artist: None,
+                    album_artist: None,
+                    ..full.clone()
+                },
+                Resolution {
+                    canonical_album_artist: fact("A"),
+                    ..none.clone()
+                },
+                false,
+                true,
+            ),
+            (
+                "a sort name",
+                TagsRow {
+                    album_artist: Some("The A".into()),
+                    ..full
+                },
+                none,
+                true,
+                false,
+            ),
+        ];
+        for (name, row, resolution, settled, unsettled) in cases {
+            let held = Held(resolution);
+            let finding = check_album(&conn, &held, &row).expect(name);
+            let detail = finding.detail.expect(name).dumps();
+            assert_eq!(settled_unsettled(&detail), (settled, unsettled), "{name}");
+        }
     }
 }

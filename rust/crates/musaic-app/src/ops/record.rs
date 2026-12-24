@@ -5,6 +5,8 @@
 
 use musaic_services::Json;
 
+use crate::App;
+
 /// The text of a string value, `None` for null and for anything that is not a
 /// string.
 fn text<'a>(doc: &'a Json, key: &str) -> Option<&'a str> {
@@ -449,5 +451,39 @@ impl AbandonRecord {
             .and_then(serde_json::Value::as_array)
             .map(|a| a.iter().filter_map(serde_json::Value::as_str).collect())
             .unwrap_or_default()
+    }
+}
+
+/// Marks a batch as held by the run in progress that makes it (a
+/// quick-fix-all, a research confirmation), for as long as the run lasts (a
+/// panic included), so the batch is not "unfinished" while it is still being
+/// made.
+pub(crate) struct HeldBatch<'a> {
+    app: &'a App,
+    id: String,
+}
+
+impl<'a> HeldBatch<'a> {
+    pub(crate) fn new(app: &'a App, id: &str) -> Self {
+        app.0
+            .running_batches
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id.to_string());
+        HeldBatch {
+            app,
+            id: id.to_string(),
+        }
+    }
+}
+
+impl Drop for HeldBatch<'_> {
+    fn drop(&mut self) {
+        self.app
+            .0
+            .running_batches
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.id);
     }
 }

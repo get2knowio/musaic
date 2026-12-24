@@ -129,7 +129,7 @@ fn a_batch_is_listed_read_and_cancelled_leaving_review_alone() {
     let list = jobs.research_batches().unwrap();
     assert_eq!(list.len(), 1);
     let summary = &list[0];
-    assert_eq!(summary.check_id, "unidentified-album");
+    assert_eq!(summary.check_id.as_deref(), Some("unidentified-album"));
     assert_eq!(summary.size, n);
     assert_eq!(
         (summary.counts.queued, summary.counts.awaiting_review),
@@ -359,4 +359,94 @@ fn cancelling_a_card_leaves_a_proposal_awaiting_review() {
         jobs.cancel_research_group(&job.id),
         Err(OpError::Busy { .. })
     ));
+}
+
+#[test]
+fn a_research_all_batch_has_no_check_and_cancelling_it_keeps_the_answers() {
+    use musaic_app::ops::research::{ConfirmEvent, ConfirmRequest, PreviewRequest, Scope};
+    use musaic_commands::PermissionKind;
+    use musaic_db::delegated_work::BatchOrigin;
+    use musaic_db::local_attempts::{self, Attempt, Outcome};
+
+    let (app, _s) = common::app_quiet_pool(|b| b);
+    let lib = _s.tmp.path().join("music");
+    std::fs::create_dir_all(&lib).unwrap();
+    app.ops()
+        .library()
+        .set_library_dir(lib.to_str().unwrap())
+        .unwrap();
+    let lib = app.library_dir().unwrap();
+    let c = conn(&app);
+    c.execute("INSERT OR IGNORE INTO libraries (path) VALUES (?1)", [&lib])
+        .unwrap();
+    for i in 0..10 {
+        let id = format!("a{i}");
+        let dir = std::path::Path::new(&lib).join(&id);
+        std::fs::create_dir_all(&dir).unwrap();
+        c.execute(
+            "INSERT INTO albums (id, library_path, path, title, track_count) \
+             VALUES (?1, ?2, ?3, ?1, 1)",
+            [&id, &lib, dir.to_str().unwrap()],
+        )
+        .unwrap();
+        let attempt = Attempt {
+            album_id: id.clone(),
+            inputs_digest: musaic_services::attempt::attempt_digest(&c, &id)
+                .unwrap()
+                .unwrap(),
+            outcome: Outcome::NoMatch,
+            reason: None,
+            cover_found: None,
+            unmatched_tracks: None,
+            at: 1,
+        };
+        local_attempts::record(&c, &attempt).unwrap();
+    }
+    app.ops()
+        .agent()
+        .create_pairing(
+            "helper",
+            &[PermissionKind::LibraryRead, PermissionKind::ProposalSubmit],
+        )
+        .unwrap();
+    let ops = app.ops();
+    let research = ops.research();
+    let preview = research
+        .preview(&PreviewRequest {
+            scope: Scope::All,
+            offset: 0,
+            limit: None,
+        })
+        .unwrap();
+    let mut running = Vec::new();
+    let result = research
+        .confirm(
+            &ConfirmRequest {
+                preview_id: preview.preview_id,
+                removed: Vec::new(),
+                hint: None,
+            },
+            &mut |event| {
+                if matches!(event, ConfirmEvent::Progress { done: 4, .. }) {
+                    running = app.ops().jobs().research_batches().unwrap();
+                }
+                Listening::Yes
+            },
+        )
+        .unwrap()
+        .unwrap();
+    let batch = result.batch_id.unwrap();
+    assert_eq!(running.len(), 1);
+    assert!(!running[0].unfinished, "it is being made");
+    assert_eq!(running[0].origin, BatchOrigin::ResearchAll);
+    assert_eq!(running[0].check_id, None);
+
+    for id in &batch_ids(&app, &batch)[..3] {
+        set_state(&app, id, "awaiting_review");
+    }
+    let cancelled = app.ops().jobs().cancel_research_batch(&batch).unwrap();
+    assert_eq!(cancelled.cancelled, 7);
+    assert_eq!(cancelled.summary.counts.awaiting_review, 3);
+    assert_eq!(cancelled.summary.counts.cancelled, 7);
+    assert_eq!(cancelled.summary.origin, BatchOrigin::ResearchAll);
 }

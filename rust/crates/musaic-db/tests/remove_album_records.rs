@@ -9,9 +9,10 @@ use musaic_db::{Db, albums};
 use rusqlite::{Connection, types::Value};
 
 /// Removed with the album's row (`ON DELETE CASCADE`).
-const GONE: [&str; 4] = [
+const GONE: [&str; 5] = [
     "album_blocked_mb_release_groups",
     "fingerprint_rejects",
+    "local_attempts",
     "track_fingerprints",
     "track_tags",
 ];

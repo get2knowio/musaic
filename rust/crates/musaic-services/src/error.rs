@@ -79,6 +79,11 @@ pub enum Details {
     AlbumBusy { unfinished: Option<String> },
     /// The save belongs to another library.
     OtherLibrary,
+    /// The library was switched or restored since the preview (spec 015).
+    LibraryChanged,
+    /// The assistants that may take work are not those the preview showed,
+    /// or there is none.
+    AssistantsChanged,
     /// The stored match's corrections are not held: the album has to be
     /// looked up first. A preview never does that itself.
     LookupNeeded,
@@ -186,6 +191,10 @@ impl OpError {
             }
             Details::AlbumBusy { .. } => "An interrupted save of this album is not finished yet.",
             Details::OtherLibrary => "That save belongs to another library.",
+            Details::LibraryChanged => "The library changed since this preview.",
+            Details::AssistantsChanged => {
+                "The assistants that may take work changed since this preview."
+            }
             _ => "The current state does not allow this.",
         };
         OpError::Conflict {

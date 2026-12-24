@@ -80,6 +80,7 @@ fn upgrades_every_legacy_state_grouped_once_and_retains_raw_history() {
     conn.execute_batch(
         "DROP TABLE delegation_events; DROP TABLE delegation_event_state;
          DROP TABLE agent_host_observations; DROP TABLE research_history;
+         DROP TABLE local_attempts;
          ALTER TABLE albums DROP COLUMN mb_anchor_chosen;",
     )
     .unwrap();
@@ -691,7 +692,8 @@ const OTHER_BATCH: &str = "7a1d3b4f-2c3d-4e5f-9a01-123456789abc";
 fn batch(id: &str) -> queue::NewBatch<'_> {
     queue::NewBatch {
         id,
-        check_id: "unidentified-album",
+        origin: queue::BatchOrigin::FixAll,
+        check_id: Some("unidentified-album"),
         started_at: NOW - 5,
     }
 }
@@ -1064,7 +1066,7 @@ fn a_batch_counts_its_items_and_cancel_leaves_review_alone() {
         .unwrap()
         .unwrap();
     let b = queue::batch(c, BATCH).unwrap().unwrap();
-    assert_eq!(b.check_id, "unidentified-album");
+    assert_eq!(b.check_id.as_deref(), Some("unidentified-album"));
     assert_eq!(b.started_at, NOW - 5);
     assert_eq!(b.finished_at, None);
     assert_eq!(b.size(), 4);
@@ -1087,4 +1089,201 @@ fn a_batch_counts_its_items_and_cancel_leaves_review_alone() {
     );
     assert_eq!(queue::batches(c).unwrap().len(), 1);
     assert_eq!(queue::batch_items(c, BATCH).unwrap().len(), 4);
+}
+
+// ---------- research all (spec 015): insert-only enqueue and batch origin ----------
+
+fn research(id: &str) -> queue::NewBatch<'_> {
+    queue::NewBatch {
+        id,
+        origin: queue::BatchOrigin::ResearchAll,
+        check_id: None,
+        started_at: NOW - 5,
+    }
+}
+
+fn epoch(conn: &Connection) -> String {
+    queue::epoch(conn).unwrap()
+}
+
+#[test]
+fn the_insert_only_enqueue_reuses_an_unresolved_request_of_the_album_and_kind() {
+    let (_dir, db) = db();
+    let c = db.connection();
+    let e = epoch(c);
+    let first = NewWork {
+        input_json: r#"{"hint":"one"}"#,
+        input_digest: "one",
+        group_id: "g1",
+        ..item("w1")
+    };
+    assert_eq!(
+        queue::enqueue_new(c, &first, &research(BATCH), &e, Some("digest"), NOW).unwrap(),
+        queue::Inserted::Queued
+    );
+    // Another hint, batch and group: the same album and kind is one request.
+    let second = NewWork {
+        input_json: r#"{"hint":"two"}"#,
+        input_digest: "two",
+        group_id: "g2",
+        ..item("w2")
+    };
+    assert_eq!(
+        queue::enqueue_new(
+            c,
+            &second,
+            &research(OTHER_BATCH),
+            &e,
+            Some("digest"),
+            NOW + 1
+        )
+        .unwrap(),
+        queue::Inserted::AlreadyRequested
+    );
+    let kept = queue::get(c, "w1").unwrap().unwrap();
+    assert_eq!(kept.batch_id.as_deref(), Some(BATCH));
+    assert_eq!(kept.group_id, "g1");
+    assert_eq!(kept.input_json, r#"{"hint":"one"}"#);
+    let digest: String = c
+        .query_row("SELECT attempt_digest FROM delegated_work", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(digest, "digest");
+    // Another kind is another request.
+    let cover = NewWork {
+        kind: "cover.research",
+        group_id: "g3",
+        ..item("w3")
+    };
+    assert_eq!(
+        queue::enqueue_new(c, &cover, &research(BATCH), &e, None, NOW + 2).unwrap(),
+        queue::Inserted::Queued
+    );
+    assert_eq!(count(c, "delegated_work"), 2);
+    // The run that made nothing made no batch.
+    assert_eq!(count(c, "work_batches"), 1);
+    assert_eq!(count(c, "delegation_audit"), 2);
+    assert_eq!(count(c, "delegation_outbox"), 2);
+    assert_eq!(count(c, "delegation_events"), 2);
+    let row = queue::batch(c, BATCH).unwrap().unwrap();
+    assert_eq!(row.origin, queue::BatchOrigin::ResearchAll);
+    assert_eq!(row.check_id, None);
+    assert_eq!(row.size(), 2);
+}
+
+#[test]
+fn the_insert_only_enqueue_refuses_another_epoch_and_writes_nothing() {
+    let (_dir, db) = db();
+    let c = db.connection();
+    assert_eq!(
+        queue::enqueue_new(c, &item("w"), &research(BATCH), "another", None, NOW).unwrap(),
+        queue::Inserted::OtherEpoch
+    );
+    for table in [
+        "delegated_work",
+        "work_batches",
+        "delegation_audit",
+        "delegation_outbox",
+        "delegation_events",
+    ] {
+        assert_eq!(count(c, table), 0, "{table}");
+    }
+}
+
+#[test]
+fn two_connections_leave_one_unresolved_request_per_album_and_kind() {
+    let (dir, db) = db();
+    let file = dir.path().join("library.db");
+    let e = epoch(db.connection());
+    for round in 0..20 {
+        let album = format!("album-{round}");
+        let barrier = Barrier::new(2);
+        let answers: Vec<queue::Inserted> = std::thread::scope(|s| {
+            let handles: Vec<_> = ["one", "two"]
+                .into_iter()
+                .map(|hint| {
+                    let (file, e, album, barrier) = (&file, &e, &album, &barrier);
+                    s.spawn(move || {
+                        let c = open_connection(file).unwrap();
+                        let id = format!("{album}-{hint}");
+                        let work = NewWork {
+                            album_id: album,
+                            input_digest: hint,
+                            group_id: &id,
+                            ..item(&id)
+                        };
+                        let batch_id = format!("batch-{id}");
+                        barrier.wait();
+                        queue::enqueue_new(&c, &work, &research(&batch_id), e, None, NOW).unwrap()
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let queued = answers
+            .iter()
+            .filter(|a| **a == queue::Inserted::Queued)
+            .count();
+        assert_eq!(queued, 1, "{answers:?}");
+    }
+    assert_eq!(count(db.connection(), "delegated_work"), 20);
+    assert_eq!(count(db.connection(), "work_batches"), 20);
+}
+
+#[test]
+fn a_batch_read_has_its_origin_and_cancel_leaves_finished_and_reused_items() {
+    let (_dir, db) = db();
+    let c = db.connection();
+    // A request made before, on its own: the run only reuses it.
+    seed(c, "old", 1, Some(OTHER_BATCH), "metadata.identify");
+    assert_eq!(
+        queue::batch(c, OTHER_BATCH).unwrap().unwrap().origin,
+        queue::BatchOrigin::FixAll
+    );
+    let e = epoch(c);
+    let reused = owned("old-0000");
+    let again = NewWork {
+        id: "again",
+        ..new_work(&reused, "metadata.identify")
+    };
+    assert_eq!(
+        queue::enqueue_new(c, &again, &research(BATCH), &e, None, NOW).unwrap(),
+        queue::Inserted::AlreadyRequested
+    );
+    let made: Vec<Owned> = (0..3).map(|n| owned(&format!("new-{n}"))).collect();
+    for o in &made {
+        queue::enqueue_new(
+            c,
+            &new_work(o, "metadata.identify"),
+            &research(BATCH),
+            &e,
+            None,
+            NOW,
+        )
+        .unwrap();
+    }
+    c.execute(
+        "UPDATE delegated_work SET state='applied' WHERE id='new-0'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(queue::cancel_batch(c, BATCH, NOW + 9).unwrap(), Some(2));
+    let states: Vec<(String, String)> = c
+        .prepare("SELECT id, state FROM delegated_work ORDER BY id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let states: Vec<(&str, &str)> = states.iter().map(|(a, b)| (&a[..], &b[..])).collect();
+    assert_eq!(
+        states,
+        [
+            ("new-0", "applied"),
+            ("new-1", "cancelled"),
+            ("new-2", "cancelled"),
+            ("old-0000", "queued"),
+        ]
+    );
 }

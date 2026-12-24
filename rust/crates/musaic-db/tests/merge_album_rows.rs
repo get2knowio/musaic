@@ -195,6 +195,17 @@ impl T {
         self
     }
 
+    fn attempt(&self, album: &str) -> &Self {
+        self.c()
+            .execute(
+                "INSERT INTO local_attempts (album_id, inputs_digest, outcome, at) \
+                 VALUES (?1, 'd', 'no_match', 1)",
+                [album],
+            )
+            .unwrap();
+        self
+    }
+
     fn run_scope(&self, scope: &str) -> &Self {
         self.c()
             .execute(
@@ -520,6 +531,11 @@ fn full_library() -> T {
         .input("no-cover", "bystander")
         .input("dupes", "");
     t.run_scope("[\"x1\", \"x2\"]");
+    // Lookup attempts: every member's and the survivor's go (spec 015).
+    t.attempt("x1")
+        .attempt("x2")
+        .attempt("t")
+        .attempt("bystander");
     // An assistant's proposals and change records.
     t.proposal("pr-x1", "x1")
         .proposal("pr-t", "t")
@@ -550,6 +566,7 @@ fn folds_every_table_and_deletes_the_emptied_rows() {
             check_findings_resolved: 3,
             ai_jobs: 2,
             check_inputs: 4,
+            local_attempts: 3,
             agent_proposals: 1,
             agent_changes: 1,
             release_group: None,
@@ -626,6 +643,10 @@ fn folds_every_table_and_deletes_the_emptied_rows() {
     assert_eq!(
         t.rows("SELECT check_id, album_id FROM check_inputs ORDER BY 1, 2"),
         ["'dupes'|''", "'no-cover'|'bystander'"]
+    );
+    assert_eq!(
+        t.rows("SELECT album_id FROM local_attempts"),
+        ["'bystander'"]
     );
     // Run scopes: history, untouched.
     assert_eq!(
@@ -890,6 +911,19 @@ fn unknown_ids_are_refused() {
 /// record's column and its after-image both, and a record written before
 /// whose after-image alone names the album (its own change renamed the
 /// folder) too. Proposals are expired: they were made against the old row.
+#[test]
+fn a_rename_carries_the_lookup_attempts() {
+    let mut t = T::new();
+    t.album("a").album("other");
+    t.attempt("a").attempt("other");
+    rename_album_directory(t.db.connection_mut(), "a", "b", "/music/b", "b").unwrap();
+    assert_eq!(
+        t.rows("SELECT album_id FROM local_attempts ORDER BY 1"),
+        ["'b'", "'other'"]
+    );
+    t.assert_foreign_keys_hold();
+}
+
 #[test]
 fn a_rename_moves_an_assistants_rows_and_expires_its_proposals() {
     let mut t = T::new();

@@ -33,19 +33,20 @@ fn rows(c: &Connection, sql: &str) -> Vec<String> {
     .collect()
 }
 
-/// Every row of every table, the version row and the new column apart.
+/// Every row of every table, the version row, the new column and what later
+/// steps add apart.
 fn dump(c: &Connection) -> Vec<String> {
     let mut out = Vec::new();
     for t in rows(
         c,
         "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' \
-         AND name <> 'schema_version' ORDER BY name",
+         AND name NOT IN ('schema_version', 'local_attempts') ORDER BY name",
     ) {
         let t = t.trim_matches('\'');
         let columns = rows(c, &format!("SELECT name FROM pragma_table_info('{t}')"))
             .into_iter()
             .map(|n| n.trim_matches('\'').to_string())
-            .filter(|n| n != "mb_anchor_chosen")
+            .filter(|n| !["mb_anchor_chosen", "origin", "attempt_digest"].contains(&n.as_str()))
             .collect::<Vec<_>>()
             .join(", ");
         let mut r = rows(c, &format!("SELECT {columns} FROM \"{t}\""));

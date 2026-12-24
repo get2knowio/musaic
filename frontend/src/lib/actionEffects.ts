@@ -15,7 +15,8 @@ export type ActionId =
   | "lookup"
   | "look-up-editions"
   | "backup"
-  | "remove-album";
+  | "remove-album"
+  | "research-all";
 
 export interface ActionEffect {
   action: ActionId;
@@ -79,6 +80,13 @@ export const ACTION_EFFECTS: Readonly<Record<ActionId, ActionEffect>> = {
     ["none"],
     false,
     "A backup copies Musaic's records. It does not copy or change your music files.",
+  ),
+  // Queues requests only; what leaves the machine is what an assistant takes.
+  "research-all": row(
+    "research-all",
+    ["none"],
+    true,
+    "This asks your assistants about what Musaic could not settle. No file, tag, cover or stored match is changed. Each answer waits for your approval.",
   ),
   // The lists are what musaic-db/tests/remove_album_records.rs shows; the
   // return is what musaic-app/tests/ops_library.rs shows.

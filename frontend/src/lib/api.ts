@@ -18,6 +18,9 @@ import type {
   Job,
   JobStatus,
   JobType,
+  ResearchAllPreview,
+  ResearchConfirmResult,
+  ResearchScope,
   ScanCancelResponse,
   ScanStatusResponse,
   StagedCover,
@@ -1304,7 +1307,10 @@ export type ResearchBatchState = DelegatedWorkState | "applied" | "discarded";
  * Counts are derived from the items; a batch has no state of its own. */
 export interface BatchSummary {
   batchId: string;
-  checkId: string;
+  /** What made the batch: a Fix all run or "Research all". */
+  origin: "fix_all" | "research_all";
+  /** The check a Fix all ran; null for "Research all". */
+  checkId: string | null;
   startedAt: string;
   finishedAt: string | null;
   /** Stopped part-way (or the app quit) and no run holds it now. */
@@ -1338,6 +1344,48 @@ export function retryDelegatedWork(item: Pick<DelegatedWorkItem, "workId" | "rev
     method: "POST",
     body: JSON.stringify({ revision: item.revision, action: "retry" }),
   });
+}
+
+// --- Research without applying fixes (spec 015) ---
+
+/** How many albums of a preview one page shows. */
+export const RESEARCH_PAGE = 100;
+
+/** What would be asked. Writes and contacts nothing. */
+export function previewScope(scope: ResearchScope, offset: number, signal?: AbortSignal): Promise<ResearchAllPreview> {
+  return request("/api/research/preview", {
+    method: "POST",
+    body: JSON.stringify({ scope, offset, limit: RESEARCH_PAGE }),
+    signal,
+  });
+}
+
+/**
+ * Queue what a preview listed. A refusal rejects with its status before any
+ * event; a stream that ends without `done` resolves all the same.
+ */
+export function confirmResearch(
+  body: { preview_id: string; removed: string[]; hint: string | null },
+  events: {
+    onStart: (total: number) => void;
+    onProgress: (done: number, total: number) => void;
+    onDone: (result: ResearchConfirmResult) => void;
+  },
+  signal: AbortSignal,
+): Promise<void> {
+  return postSse(
+    "/api/research/confirm",
+    body,
+    {
+      start: (d) => events.onStart((d as { total: number }).total),
+      progress: (d) => {
+        const p = d as { done: number; total: number };
+        events.onProgress(p.done, p.total);
+      },
+      done: (d) => events.onDone(d as ResearchConfirmResult),
+    },
+    signal,
+  );
 }
 
 // --- Connect Claude Desktop (spec 007) ---

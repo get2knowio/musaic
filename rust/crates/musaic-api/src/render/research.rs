@@ -1,0 +1,123 @@
+//! `research.preview` and `research.confirm` on the wire
+//! (`specs/015-research-all-unresolved/contracts/research.md`): `snake_case`
+//! keys, no path.
+
+use musaic_app::ops::research::{
+    AlbumReason, ConfirmEvent, ConfirmResult, NotConfirmable, Preview,
+};
+use serde_json::{Value, json};
+
+use crate::sse;
+
+pub fn preview(p: &Preview) -> Value {
+    let rows: Vec<Value> = p
+        .rows
+        .iter()
+        .map(|row| {
+            let questions: Vec<Value> = row
+                .questions
+                .iter()
+                .map(|q| {
+                    json!({
+                        "kind": q.kind.as_str(),
+                        "edition": q.edition,
+                        "already_requested": q.already_requested,
+                    })
+                })
+                .collect();
+            json!({
+                "album_id": row.album_id,
+                "title": row.title,
+                "artist": row.artist,
+                "questions": questions,
+            })
+        })
+        .collect();
+    let exclusions: Vec<Value> = p
+        .exclusions
+        .iter()
+        .map(|group| {
+            let sample: Vec<Value> = group
+                .sample
+                .iter()
+                .map(|(id, title)| json!({"album_id": id, "title": title}))
+                .collect();
+            json!({"reason": group.reason.as_str(), "albums": group.albums, "sample": sample})
+        })
+        .collect();
+    let assistants: Vec<Value> = p
+        .assistants
+        .iter()
+        .map(|a| {
+            let permissions: Vec<Value> = a
+                .permissions
+                .iter()
+                .map(|(kind, decision)| {
+                    json!({"kind": kind.as_str(), "decision": decision.as_str()})
+                })
+                .collect();
+            json!({
+                "pairing_id": a.pairing_id,
+                "name": a.name,
+                "may_take_work": a.may_take_work,
+                "listening": a.listening,
+                "permissions": permissions,
+            })
+        })
+        .collect();
+    let why = p.not_confirmable.map(|n| match n {
+        NotConfirmable::NoAssistant => "no_assistant",
+        NotConfirmable::NothingEligible => "nothing_eligible",
+    });
+    json!({
+        "preview_id": p.preview_id,
+        "albums": p.albums,
+        "questions": {
+            "identification": p.questions.identification,
+            "metadata": p.questions.metadata,
+            "artwork": p.questions.artwork,
+        },
+        "already_requested": p.already_requested,
+        "rows": rows,
+        "exclusions": exclusions,
+        "shared": p.shared,
+        "assistants": assistants,
+        "confirmable": why.is_none(),
+        "not_confirmable_reason": why,
+        "hint_limit": p.hint_limit,
+    })
+}
+
+fn reasons(albums: &[AlbumReason]) -> Vec<Value> {
+    albums
+        .iter()
+        .map(|a| json!({"album_id": a.album_id, "reason": a.reason}))
+        .collect()
+}
+
+fn result(r: &ConfirmResult) -> Value {
+    json!({
+        "batch_id": r.batch_id,
+        "queued": r.queued,
+        "already_requested": r.already_requested,
+        "settled": r.settled,
+        "blocked": r.blocked,
+        "failed": r.failed,
+        "blocked_albums": reasons(&r.blocked_albums),
+        "failed_albums": reasons(&r.failed_albums),
+    })
+}
+
+/// One event of a confirmation: `start`, `progress` or `done`.
+pub fn confirm_frame(event: &ConfirmEvent) -> String {
+    let (name, data) = match event {
+        ConfirmEvent::Start { batch_id, total } => {
+            ("start", json!({"batch_id": batch_id, "total": total}))
+        }
+        ConfirmEvent::Progress { done, total } => {
+            ("progress", json!({"done": done, "total": total}))
+        }
+        ConfirmEvent::Done(r) => ("done", result(r)),
+    };
+    sse::frame(name, &data.to_string())
+}

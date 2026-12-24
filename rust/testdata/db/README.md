@@ -35,3 +35,11 @@ Missing with a match) and two open findings. Made from `v16-empty.db` by the
 ignored generator `make_v24_library_fixture` in
 `crates/musaic-db/tests/make_job_fixtures.rs` while the build's schema was
 v24. Frozen: the v25 upgrade, backup and restore tests copy it.
+
+`v25-research.db` is a synthetic database at schema v25: nine albums under the
+made-up library path (one with an approved match, one matched to a release
+group only, one Missing), an ignored finding, research requests in every state,
+a finished and an unfinished Fix all batch with their items, and an active and
+a revoked pairing. Made from `v16-empty.db` by the ignored generator
+`make_v25_research_fixture`. Frozen: the v26 upgrade, backup and restore tests
+copy it.

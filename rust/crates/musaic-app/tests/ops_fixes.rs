@@ -849,7 +849,7 @@ fn bulk_research_sends_the_one_unsettled_album_in_one_batch() {
     let batches = app.ops().jobs().research_batches().unwrap();
     assert_eq!(batches.len(), 1);
     assert_eq!(batches[0].batch_id, batch);
-    assert_eq!(batches[0].check_id, "no-cover-art");
+    assert_eq!(batches[0].check_id.as_deref(), Some("no-cover-art"));
     assert!(batches[0].finished_at.is_some(), "the run reached its end");
     assert!(!batches[0].unfinished);
     assert_eq!((batches[0].size, batches[0].counts.queued), (1, 1));
@@ -1420,4 +1420,80 @@ fn snapshot(root: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>, std::ti
     }
     out.sort();
     out
+}
+
+/// Albums with a recorded lookup.
+fn looked_up(s: &common::Scratch) -> std::collections::BTreeSet<String> {
+    let c = musaic_db::open_connection(s.config.join("library.db")).unwrap();
+    let mut stmt = c.prepare("SELECT album_id FROM local_attempts").unwrap();
+    stmt.query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+fn forget_lookups(s: &common::Scratch) {
+    let c = musaic_db::open_connection(s.config.join("library.db")).unwrap();
+    c.execute("DELETE FROM local_attempts", []).unwrap();
+}
+
+#[test]
+fn a_single_fix_and_fix_all_with_research_leave_attempts() {
+    let (app, s) = checked();
+    let findings = finding_ids(&app, "unidentified-album");
+    forget_lookups(&s);
+    app.ops()
+        .fixes()
+        .fix("unidentified-album", findings[0], "")
+        .unwrap();
+    assert_eq!(looked_up(&s).len(), 1, "the single fix");
+    forget_lookups(&s);
+    app.ops()
+        .fixes()
+        .quick_fix_all(
+            "unidentified-album",
+            common::bulk_run(&app, "unidentified-album", true),
+            &mut |_| Listening::Yes,
+        )
+        .unwrap();
+    assert!(!looked_up(&s).is_empty(), "Fix all with research");
+}
+
+#[test]
+fn a_check_run_leaves_an_attempt_for_each_album_it_looks_up() {
+    let (app, s) = checked();
+    forget_lookups(&s);
+    let id = app.ops().library().list_albums(false).unwrap().albums[0]
+        .id()
+        .to_string();
+    let c = musaic_db::open_connection(s.config.join("library.db")).unwrap();
+    c.execute(
+        "UPDATE albums SET mb_release_group_mbid = '11111111-1111-4111-8111-111111111111',
+             mb_match_score = 100, mb_last_checked_at = '2030-01-01T00:00:00Z' WHERE id = ?1",
+        [&id],
+    )
+    .unwrap();
+    app.ops()
+        .checks()
+        .run("tags-out-of-sync", "all", None)
+        .unwrap();
+    assert!(looked_up(&s).contains(&id));
+}
+
+// An offline Fix all with research asks exactly as it did before attempts
+// were recorded: the failed lookup does not stop the request.
+#[test]
+fn an_offline_fix_all_with_research_still_asks_about_every_unsettled_album() {
+    let (app, _s) = checked();
+    let n = finding_ids(&app, "unidentified-album").len();
+    assert!(n > 0);
+    app.ops()
+        .fixes()
+        .quick_fix_all(
+            "unidentified-album",
+            common::bulk_run(&app, "unidentified-album", true),
+            &mut |_| Listening::Yes,
+        )
+        .unwrap();
+    assert_eq!(job_rows(&app), i64::try_from(n).unwrap());
 }

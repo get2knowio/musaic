@@ -136,6 +136,69 @@ pub struct PermissionRequest {
     pub expires_at: String,
 }
 
+/// The Review page's filter (its "assistant requests" lists no album).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Filter {
+    pub kind: FilterKind,
+    /// For [`FilterKind::Check`].
+    pub check: Option<String>,
+    /// Only the rows about this album.
+    pub album: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FilterKind {
+    #[default]
+    All,
+    Check,
+    Suggestions,
+    Failed,
+}
+
+/// The albums of the rows `filter` lists, each once, in the page's order: the
+/// album rows and the member albums of the group rows.
+pub fn matching_albums(snapshot: &ReviewSnapshot, filter: &Filter) -> Vec<String> {
+    let wanted = |item: &Item| match (filter.kind, item) {
+        (FilterKind::All, _) => true,
+        (FilterKind::Check, Item::Finding { check_id, .. }) => {
+            Some(check_id) == filter.check.as_ref()
+        }
+        (FilterKind::Suggestions, Item::Request { state, .. }) => state == "awaiting_review",
+        (FilterKind::Failed, Item::Request { state, .. }) => state == "failed",
+        _ => false,
+    };
+    let about = filter.album.as_deref();
+    let albums = snapshot
+        .albums
+        .iter()
+        .filter(|a| about.is_none_or(|id| a.album_id == id) && a.items.iter().any(wanted))
+        .map(|a| (a.rank, vec![a.album_id.clone()]));
+    let groups = snapshot
+        .groups
+        .iter()
+        .filter(|g| {
+            about.is_none_or(|id| {
+                g.anchor_album_id.as_deref() == Some(id)
+                    || g.members.iter().any(|m| m.album_id == id)
+            }) && match filter.kind {
+                FilterKind::All => true,
+                FilterKind::Check => Some(&g.check_id) == filter.check.as_ref(),
+                FilterKind::Suggestions | FilterKind::Failed => false,
+            }
+        })
+        .map(|g| {
+            let members = g.members.iter().map(|m| m.album_id.clone()).collect();
+            (g.rank, members)
+        });
+    let mut rows: Vec<(u8, Vec<String>)> = albums.chain(groups).collect();
+    rows.sort_by_key(|(rank, _)| *rank);
+    let mut seen = BTreeSet::new();
+    rows.into_iter()
+        .flat_map(|(_, ids)| ids)
+        .filter(|id| seen.insert(id.clone()))
+        .collect()
+}
+
 /// The `review` operations.
 pub struct Review<'a> {
     pub(super) app: &'a App,

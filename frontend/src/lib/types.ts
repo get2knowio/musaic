@@ -1069,3 +1069,86 @@ export interface StagedCover {
 
 /** How changes are proposed and approved (spec 014). */
 export type CleanupMode = "assisted" | "manual";
+
+// --- Research without applying fixes (spec 015) ---
+
+/** The Review filter as the server takes it. */
+export interface ResearchFilter {
+  kind: "all" | "check" | "suggestions" | "failed";
+  check?: string;
+  album?: string;
+}
+
+/** Which albums to ask about. */
+export type ResearchScope =
+  | { kind: "all" }
+  | { kind: "matching"; filter: ResearchFilter }
+  | { kind: "selected"; album_ids: string[] }
+  | { kind: "album"; album_id: string };
+
+export type ResearchQuestionKind = "identification" | "metadata" | "artwork";
+
+export type ResearchExclusionReason =
+  | "missing"
+  | "held"
+  | "rejected_release"
+  | "attempt_failed"
+  | "no_attempt"
+  | "ignored"
+  | "awaiting_approval"
+  | "settled"
+  | "waiting_for_identification"
+  | "duplicates"
+  | "layout_only";
+
+export interface ResearchQuestion {
+  kind: ResearchQuestionKind;
+  /** Asks which edition the album is. */
+  edition: boolean;
+  already_requested: boolean;
+}
+
+export interface ResearchAllRow {
+  album_id: string;
+  title: string;
+  artist: string;
+  questions: ResearchQuestion[];
+}
+
+export interface ResearchAssistant {
+  pairing_id: string;
+  name: string;
+  may_take_work: boolean;
+  listening: boolean;
+  permissions: { kind: string; decision: string }[];
+}
+
+export interface ResearchAllPreview {
+  preview_id: string;
+  albums: number;
+  questions: Record<ResearchQuestionKind, number>;
+  already_requested: number;
+  /** A window of the albums with a question. */
+  rows: ResearchAllRow[];
+  exclusions: {
+    reason: ResearchExclusionReason;
+    albums: number;
+    sample: { album_id: string; title: string }[];
+  }[];
+  shared: string[];
+  assistants: ResearchAssistant[];
+  confirmable: boolean;
+  not_confirmable_reason: null | "no_assistant" | "nothing_eligible";
+  hint_limit: number;
+}
+
+export interface ResearchConfirmResult {
+  batch_id: string | null;
+  queued: number;
+  already_requested: number;
+  settled: number;
+  blocked: number;
+  failed: number;
+  blocked_albums: { album_id: string; reason: string }[];
+  failed_albums: { album_id: string; reason: string }[];
+}

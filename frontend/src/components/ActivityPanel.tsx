@@ -437,7 +437,7 @@ function JobsSection({
   const markedAt = markedJob ? jobs.finished.findIndex((j) => j.id === markedJob) : -1;
   const shown = all || markedAt >= HISTORY_LIMIT ? jobs.finished : jobs.finished.slice(0, HISTORY_LIMIT);
   // Who holds each card's requests, and the waiting or cancelled requests no
-  // card names. A Fix all batch's requests are listed in their batch.
+  // card names. A batch's requests are listed in their batch.
   const work = useDelegatedWork();
   const items = Array.isArray(work.data) ? work.data : [];
   const byGroup = new Map<string, DelegatedWorkItem[]>();
@@ -558,7 +558,7 @@ function JobsSection({
 
 // ---- research batches ----
 
-/** Each Fix all batch once, with its size, counts and Cancel; it opens to its
+/** Each batch once, from Fix all or Research all, with its size, counts and Cancel; it opens to its
  * items. A link to Review only while one of them waits there. */
 function BatchesSection({ onNavigate }: { onNavigate: () => void }) {
   const { data } = useResearchBatches();
@@ -573,9 +573,9 @@ function BatchesSection({ onNavigate }: { onNavigate: () => void }) {
       className="rounded-md border border-line bg-panel-2 px-3 py-2.5 outline-none focus-visible:ring-2 focus-visible:ring-accent"
     >
       <h3 id="activity-batches-heading" className="text-sm font-medium">
-        Research from Fix all
+        Research batches
       </h3>
-      <ul aria-label="Research from Fix all" className="mt-2 rounded border border-line bg-panel divide-y divide-line">
+      <ul aria-label="Research batches" className="mt-2 rounded border border-line bg-panel divide-y divide-line">
         {batches.map((b) => (
           <li key={b.batchId} className="px-2 py-1.5">
             <ResearchBatchEntry batch={b} expandable onNavigate={onNavigate}>

@@ -23,14 +23,14 @@ const BUTTON =
 const LINK =
   "text-accent hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent rounded-sm";
 
-function useCheckLabel(checkId: string): string {
+function useCheckLabel(checkId: string | null): string {
   const { data: checks } = useChecks();
   const found = Array.isArray(checks) ? checks.find((c) => c.meta.id === checkId) : undefined;
-  return found?.meta.label ?? checkId;
+  return found?.meta.label ?? checkId ?? "";
 }
 
 /**
- * One Fix all batch as a single entry: its origin, size and counts by state,
+ * One batch (a Fix all run, or "Research all") as a single entry: its origin, size and counts by state,
  * "from an unfinished run" when the run stopped part-way, a Cancel for the
  * items still waiting or held (awaiting-review and finished ones stay), and,
  * with `expandable`, a way into its items. Activity uses it.

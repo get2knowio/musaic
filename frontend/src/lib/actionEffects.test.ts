@@ -33,6 +33,12 @@ const ROWS: [ActionId, readonly string[], boolean, string][] = [
     "Contacts MusicBrainz to find this album. If you have set up matching by audio, it may also identify tracks by their audio. The match it finds is saved. No file is changed.",
   ],
   [
+    "research-all",
+    ["none"],
+    true,
+    "This asks your assistants about what Musaic could not settle. No file, tag, cover or stored match is changed. Each answer waits for your approval.",
+  ],
+  [
     "backup",
     ["none"],
     false,

@@ -106,3 +106,15 @@ pub const V24_OBJECTS: &[(&str, &str, &str)] = &[
     ("table", "work_replays", "work_replays"),
     ("index", "sqlite_autoindex_work_replays_1", "work_replays"),
 ];
+
+/// The v26 objects in `sqlite_master` order, after [`V24_OBJECTS`] (the two
+/// added columns add no row).
+#[allow(dead_code)]
+pub const V26_OBJECTS: &[(&str, &str, &str)] = &[
+    ("table", "local_attempts", "local_attempts"),
+    (
+        "index",
+        "sqlite_autoindex_local_attempts_1",
+        "local_attempts",
+    ),
+];

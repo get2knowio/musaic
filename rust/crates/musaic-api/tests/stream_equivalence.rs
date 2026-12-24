@@ -741,3 +741,109 @@ async fn the_hosts_event_is_relayed_as_the_rendering_of_the_bus_event() {
     assert!(text.contains(&frame), "{text}\nvs\n{frame}");
     assert!(frame.contains(r#""what": "hosts""#), "{frame}");
 }
+
+// --------------------------------------------------------------- research
+
+/// Every album of the copy looked up with no match, and one assistant.
+fn ready_to_research(w: &World) {
+    use musaic_db::local_attempts::{self, Attempt, Outcome};
+    let c = musaic_db::open_connection(w.st.app().db_path()).unwrap();
+    let ids: Vec<String> = c
+        .prepare("SELECT id FROM albums ORDER BY path")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    for id in ids {
+        let inputs_digest = musaic_services::attempt::attempt_digest(&c, &id)
+            .unwrap()
+            .unwrap();
+        local_attempts::record(
+            &c,
+            &Attempt {
+                album_id: id,
+                inputs_digest,
+                outcome: Outcome::NoMatch,
+                reason: None,
+                cover_found: None,
+                unmatched_tracks: None,
+                at: 1,
+            },
+        )
+        .unwrap();
+    }
+    w.st.ops()
+        .agent()
+        .create_pairing(
+            "Helper",
+            &[
+                musaic_commands::PermissionKind::LibraryRead,
+                musaic_commands::PermissionKind::ProposalSubmit,
+            ],
+        )
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_research_confirmation_stream_is_the_rendering_of_its_events() {
+    use musaic_app::ops::research::{ConfirmRequest, PreviewRequest, Scope};
+
+    let (a, b) = (World::new(), World::new());
+    for w in [&a, &b] {
+        w.configure_and_scan().await;
+        ready_to_research(w);
+    }
+    let preview = |w: &World| {
+        w.st.ops()
+            .research()
+            .preview(&PreviewRequest {
+                scope: Scope::All,
+                offset: 0,
+                limit: None,
+            })
+            .unwrap()
+    };
+    let (pa, pb) = (preview(&a), preview(&b));
+    assert!(pa.questions.total() > 0);
+
+    let mut ops = Vec::new();
+    a.st.ops()
+        .research()
+        .confirm(
+            &ConfirmRequest {
+                preview_id: pa.preview_id,
+                removed: Vec::new(),
+                hint: None,
+            },
+            &mut collect_into(&mut ops, render::research::confirm_frame),
+        )
+        .expect("confirm through the operation");
+    let got = call(
+        &b.app,
+        "POST",
+        "/api/research/confirm",
+        Some(&json!({"preview_id": pb.preview_id})),
+    )
+    .await;
+    assert_eq!(got.status, 200, "{}", got.text());
+    let http = http_frames(&got.text());
+    // Each copy made its own batch: its id is the one difference.
+    let unbatch = |frames: Vec<String>| -> Vec<String> {
+        let id = frames[0]
+            .split("\"batch_id\":\"")
+            .nth(1)
+            .and_then(|s| s.split('"').next())
+            .expect("a batch id")
+            .to_string();
+        frames.iter().map(|f| f.replace(&id, "<BATCH>")).collect()
+    };
+    let (ids, ida) = (a.first_album_id().await, b.first_album_id().await);
+    assert_same_frames(
+        "research confirm",
+        &unbatch(ops),
+        &a.norm(&[&ids]),
+        &unbatch(http),
+        &b.norm(&[&ida]),
+    );
+}

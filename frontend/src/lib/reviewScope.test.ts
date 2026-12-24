@@ -6,6 +6,11 @@
  */
 import { describe, expect, it } from "vitest";
 
+import filterCases from "../../../rust/testdata/review-filter-cases.json";
+import { matchingAlbums, researchOffer } from "@/lib/reviewScope";
+import type { ReviewSnapshot } from "@/lib/reviewSnapshot";
+import type { ResearchFilter } from "@/lib/types";
+
 import {
   bulkOffer,
   JOBS_LIST_LIMIT,
@@ -221,5 +226,38 @@ describe("over the snapshot's rows", () => {
   it("nothing is stale while a part of the snapshot is incomplete", () => {
     const s = scope({ finding: "999" }, { findings: { state: "unavailable", data: [] } });
     expect([s.kind, s.stale]).toEqual(["unavailable", []]);
+  });
+});
+
+// The server's preview reads the same cases (musaic-app/tests/ops_review.rs).
+describe("the albums a filter matches", () => {
+  const file = filterCases as unknown as {
+    snapshot: Pick<ReviewSnapshot, "albums" | "groups">;
+    cases: { name: string; filter: ResearchFilter; albums: string[] }[];
+  };
+
+  it.each(file.cases)("$name", ({ filter, albums }) => {
+    expect(matchingAlbums(file.snapshot.albums, file.snapshot.groups, filter)).toEqual(albums);
+  });
+});
+
+describe("the research offer", () => {
+  it("is for everything when unfiltered, however many are listed", () => {
+    expect(researchOffer({ kind: "all" }, 0)).toEqual({
+      label: "Research all unresolved albums",
+      scope: { kind: "all" },
+    });
+  });
+
+  it("names the matching albums of a filter, and offers none for an empty set", () => {
+    const filter: ResearchFilter = { kind: "check", check: "no-cover-art" };
+    expect(researchOffer(filter, 3)).toEqual({
+      label: "Research the 3 matching albums",
+      scope: { kind: "matching", filter },
+    });
+    expect(researchOffer(filter, 1)?.label).toBe("Research the 1 matching album");
+    expect(researchOffer(filter, 0)).toBeNull();
+    expect(researchOffer({ kind: "all", album: "a" }, 1)?.label).toBe("Research the 1 matching album");
+    expect(researchOffer(null, 5)).toBeNull();
   });
 });

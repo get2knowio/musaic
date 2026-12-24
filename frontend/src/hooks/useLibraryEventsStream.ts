@@ -102,6 +102,10 @@
  * are passed to lib/editionStale, which marks what is shown as out of date
  * without replacing it.
  *
+ * The preview of "Research all" (["research-preview", …]) is invalidated by
+ * none of these either: what is shown is what a confirmation sends at most.
+ * Its key is not under ["research"], which the `work` family refreshes.
+ *
  * Reconnect resync: EventSource auto-reconnects on transient network
  * drops, but events published during the gap are lost (relay's per-
  * connection queue is dropped on disconnect; on reconnect we get a
@@ -120,6 +124,7 @@ import { CHECKS_QUERY_KEY, FINDINGS_QUERY_KEY } from "./useChecks";
 import { SETTINGS_QUERY_KEY } from "./useJobs";
 import { AGENT_CHANGES_QUERY_KEY, AGENT_DIAGNOSTICS_QUERY_KEY, AGENT_QUERY_KEY } from "./useAgents";
 import { noteRename } from "@/lib/reviewPass";
+import { noteSelectionRename } from "@/lib/reviewSelection";
 import { noteEditionEvent } from "@/lib/editionStale";
 import { DELEGATED_WORK_QUERY_KEY } from "./useDelegatedWork";
 import { ALBUM_SAVES_KEY } from "./useAlbumSaves";
@@ -177,8 +182,9 @@ export function useLibraryEventsStream() {
     const onAlbumRenamed = (old_id: string, new_id: string) => {
       onAlbumFilesChanged();
       onReviewChanged();
-      // A row of Review follows its album (skipped, focused).
+      // A row of Review follows its album (skipped, focused, selected).
       noteRename(old_id, new_id);
+      noteSelectionRename(old_id, new_id);
       qc.invalidateQueries({ queryKey: ["albums-snapshot"] });
       // Two distinct cases — see the AlbumRenamed docstring in
       // library_events.py:

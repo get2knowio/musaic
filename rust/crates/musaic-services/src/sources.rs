@@ -28,16 +28,20 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use musaic_db::local_attempts::{self, Attempt, FailReason, Outcome};
 use musaic_events::{Bus, Event};
-use musaic_net::{AcoustIdClient, CoverArtClient, FrontCover, MusicBrainzClient, Transport};
+use musaic_net::{
+    AcoustIdClient, ClientError, CoverArtClient, FrontCover, MusicBrainzClient, Transport,
+};
 use musaic_resolve::source::{
     AlbumRecord, AlbumSource, FingerprintLookups, FingerprintSource, FlacTrack, MusicBrainzSource,
     NetError, TrackLookup, TrackNumber,
 };
-use musaic_resolve::{AlbumResolution, Env, Resolver, db_store::DbStore};
+use musaic_resolve::{AlbumResolution, Env, Resolved, Resolver, db_store::DbStore};
 use musaic_scan::{flacmeta, list_flacs, py_resolve};
 use rusqlite::{Connection, OptionalExtension};
 
+use crate::attempt::attempt_digest;
 use crate::clock::Clock;
 use crate::fingerprint::{
     AcoustIdLookup, FingerprintEnv, Fingerprinter, NO_KEY_REASON, fingerprint_album, net_error,
@@ -52,6 +56,10 @@ pub struct NetMusicBrainz<T> {
     /// answer (network, server error, rate limit, unreadable body): what
     /// was resolved through this source may be incomplete.
     pub failed: Arc<AtomicBool>,
+    /// Why, for the record of the attempt: the services could not be reached
+    /// (offline), or the request was stopped by its caller.
+    pub unreachable: Arc<AtomicBool>,
+    pub cancelled: Arc<AtomicBool>,
 }
 
 impl<T: Transport + Clone> NetMusicBrainz<T> {
@@ -61,6 +69,8 @@ impl<T: Transport + Clone> NetMusicBrainz<T> {
             musicbrainz: MusicBrainzClient::new(transport.clone()),
             cover_art: CoverArtClient::new(transport),
             failed: Arc::default(),
+            unreachable: Arc::default(),
+            cancelled: Arc::default(),
         }
     }
 }
@@ -86,8 +96,23 @@ pub(crate) fn is_outage(e: &NetError) -> bool {
 }
 
 impl<T: Transport> NetMusicBrainz<T> {
+    /// Records why a request made no answer.
+    fn note(&self, e: &ClientError) {
+        if let ClientError::Transport(t) = e {
+            if t.is_offline() {
+                self.unreachable.store(true, Ordering::SeqCst);
+            }
+            if t.is_cancelled() {
+                self.cancelled.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+
     fn body(&self, req: musaic_net::Request) -> Result<Vec<u8>, NetError> {
-        let r = self.musicbrainz.body(req).map_err(net_error);
+        let r = self.musicbrainz.body(req).map_err(|e| {
+            self.note(&e);
+            net_error(e)
+        });
         if let Err(e) = &r
             && is_outage(e)
         {
@@ -100,6 +125,10 @@ impl<T: Transport> NetMusicBrainz<T> {
 type Mbc = MusicBrainzClient<musaic_net::ReplayTransport>;
 
 impl<T: Transport> MusicBrainzSource for NetMusicBrainz<T> {
+    fn unanswered(&self) -> bool {
+        self.failed.load(Ordering::SeqCst)
+    }
+
     fn search_release_groups(&self, artist: &str, title: &str) -> Result<Vec<u8>, NetError> {
         self.body(Mbc::search_request(artist, title))
     }
@@ -125,8 +154,17 @@ impl<T: Transport> MusicBrainzSource for NetMusicBrainz<T> {
             FrontCover::Verified { .. } => Ok(200),
             FrontCover::Missing => Ok(404),
             FrontCover::Status(s) => Ok(s),
-            FrontCover::Failed(e) if e.is_cancelled() => Err(NetError::Cancelled),
-            FrontCover::Failed(e) => Err(NetError::Network(e.to_string())),
+            FrontCover::Failed(e) => {
+                if e.is_offline() {
+                    self.unreachable.store(true, Ordering::SeqCst);
+                }
+                if e.is_cancelled() {
+                    self.cancelled.store(true, Ordering::SeqCst);
+                    Err(NetError::Cancelled)
+                } else {
+                    Err(NetError::Network(e.to_string()))
+                }
+            }
         };
         let outage = match &r {
             Ok(s) => *s != 200 && *s != 404,
@@ -349,11 +387,62 @@ impl FingerprintSource for AcoustIdFingerprints<'_> {
     }
 }
 
+/// The record of one lookup. An answer served from the memo is written only
+/// when the album has no record for its present digest, as it came out then.
+fn record_attempt(
+    conn: &Connection,
+    album_id: &str,
+    digest: String,
+    resolved: &Resolved,
+    failure: Option<FailReason>,
+    at: i64,
+) -> musaic_db::Result<()> {
+    if resolved.from_memo && local_attempts::for_digest(conn, album_id, &digest)?.is_some() {
+        return Ok(());
+    }
+    let r = &resolved.resolution;
+    let reason = failure.or_else(|| {
+        (r.anchor.is_none() && r.facts.audio_request_failed).then_some(FailReason::AudioIncomplete)
+    });
+    let outcome = if reason.is_some() {
+        Outcome::Failed
+    } else if r.is_ambiguous() {
+        Outcome::Ambiguous
+    } else if r.anchor.is_some() {
+        Outcome::Matched
+    } else {
+        Outcome::NoMatch
+    };
+    let known = reason.is_none() && r.anchor.is_some();
+    local_attempts::record(
+        conn,
+        &Attempt {
+            album_id: album_id.to_owned(),
+            inputs_digest: digest,
+            outcome,
+            reason,
+            cover_found: r.facts.cover_found.filter(|_| known),
+            unmatched_tracks: known
+                .then(|| i64::try_from(r.unresolved_track_count).unwrap_or(i64::MAX)),
+            at,
+        },
+    )?;
+    Ok(())
+}
+
+fn log_attempt_failure(album_id: &str, e: &musaic_db::Error) {
+    musaic_log::error(
+        "musaic.services.resolver",
+        &format!("Couldn't record the lookup attempt for {album_id}: {e}"),
+    );
+}
+
 /// An [`AcoustIdLookup`] that marks the resolution incomplete when a request
 /// was cancelled, so it is not remembered as an answer.
 struct FlagCancelled<'a, L> {
     inner: &'a L,
     incomplete: &'a AtomicBool,
+    cancelled: &'a AtomicBool,
 }
 
 impl<L: AcoustIdLookup> AcoustIdLookup for FlagCancelled<'_, L> {
@@ -365,6 +454,7 @@ impl<L: AcoustIdLookup> AcoustIdLookup for FlagCancelled<'_, L> {
         let r = self.inner.lookup(fingerprint, duration_s);
         if matches!(r, Err(NetError::Cancelled)) {
             self.incomplete.store(true, Ordering::SeqCst);
+            self.cancelled.store(true, Ordering::SeqCst);
         }
         r
     }
@@ -458,6 +548,7 @@ impl<T: Transport + Clone> ResolveParts<T> {
         let flagged = client.as_ref().map(|inner| FlagCancelled {
             inner,
             incomplete: &mb.failed,
+            cancelled: &mb.cancelled,
         });
         let audio_incomplete = AtomicBool::new(false);
         let fingerprints = AcoustIdFingerprints {
@@ -467,6 +558,15 @@ impl<T: Transport + Clone> ResolveParts<T> {
             acoustid: flagged.as_ref().map(|c| c as &dyn AcoustIdLookup),
             bus: &self.bus,
             now_iso: &now_iso,
+        };
+        // Taken before the lookup, so the attempt is recorded against what
+        // the lookup read.
+        let digest = match cached_album(conn, library_dir, album_id) {
+            Ok(Some(_)) => attempt_digest(conn, album_id).unwrap_or_else(|e| {
+                log_attempt_failure(album_id, &e);
+                None
+            }),
+            _ => None,
         };
         let env = Env {
             albums: &albums,
@@ -491,6 +591,21 @@ impl<T: Transport + Clone> ResolveParts<T> {
                 album_id: ev.album_id.clone(),
                 source: ev.source.clone(),
             });
+        }
+        if let Some(digest) = digest
+            && !mb.cancelled.load(Ordering::SeqCst)
+        {
+            let reason = if mb.unreachable.load(Ordering::SeqCst) {
+                Some(FailReason::Offline)
+            } else if failed {
+                Some(FailReason::Service)
+            } else {
+                None
+            };
+            let at = (self.now_epoch)() * 1000;
+            if let Err(e) = record_attempt(conn, album_id, digest, &resolved, reason, at) {
+                log_attempt_failure(album_id, &e);
+            }
         }
         Ok(CheckedResolution {
             resolution: resolved.resolution,
@@ -586,9 +701,11 @@ mod tests {
         let flag_for = |a: Answer| {
             let incomplete = AtomicBool::new(false);
             let inner = Answers(a);
+            let cancelled = AtomicBool::new(false);
             let flagged = FlagCancelled {
                 inner: &inner,
                 incomplete: &incomplete,
+                cancelled: &cancelled,
             };
             let got = flagged.lookup("fp", 1);
             (got, incomplete.load(Ordering::SeqCst))

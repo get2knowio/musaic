@@ -175,7 +175,9 @@ pub(crate) fn subscribe_rename_rederive(app: &App) {
 #[derive(Clone, Debug)]
 pub(crate) struct BatchRef {
     pub id: String,
-    pub check_id: String,
+    pub origin: db::BatchOrigin,
+    /// The check of a Fix all.
+    pub check_id: Option<String>,
     /// When the run started, ms.
     pub started_at: i64,
 }
@@ -255,6 +257,7 @@ pub(crate) fn enqueue(
     let cover = (wants_cover && synth::cover_from_resolver(&resolution))
         .then(|| synth::synthesize_cover(&resolution));
     let (base_revision, input_json, input_digest) = input(app, conn, job.album_id, job.hint)?;
+    let attempt_digest = musaic_services::attempt::attempt_digest(conn, job.album_id)?;
     let metadata_kind = if resolution.anchor.is_some() {
         "metadata.correct"
     } else {
@@ -286,16 +289,7 @@ pub(crate) fn enqueue(
     let now = millis(app.now());
     let tx = musaic_db::immediate(conn)?;
     let work = match batch {
-        Some(b) => db::enqueue_batched_in(
-            &tx,
-            &requests,
-            &db::NewBatch {
-                id: &b.id,
-                check_id: &b.check_id,
-                started_at: b.started_at,
-            },
-            now,
-        )?,
+        Some(b) => db::enqueue_batched_in(&tx, &requests, &b.as_new(), now)?,
         None => db::enqueue_in(&tx, &requests, now)?,
     };
     let first = work
@@ -318,11 +312,93 @@ pub(crate) fn enqueue(
         }
     }
     let group_id = first.group_id.clone();
+    if let Some(digest) = attempt_digest {
+        for row in work
+            .iter()
+            .filter(|r| children.iter().any(|(id, _)| *id == r.id))
+        {
+            db::set_attempt_digest(&tx, &row.id, &digest)?;
+        }
+    }
     tx.commit().map_err(musaic_db::Error::from)?;
     if publish == Publish::Now {
         crate::agent::delegation::publish_pending(app, conn);
     }
     Ok(Enqueued { group_id, created })
+}
+
+impl BatchRef {
+    fn as_new(&self) -> db::NewBatch<'_> {
+        db::NewBatch {
+            id: &self.id,
+            origin: self.origin,
+            check_id: self.check_id.as_deref(),
+            started_at: self.started_at,
+        }
+    }
+}
+
+/// One request of a research-all confirmation (spec 015).
+pub(crate) struct Ask<'a> {
+    pub album_id: &'a str,
+    /// The kind of delegated work: the classifier chose it, so no resolver is
+    /// asked and no local result is kept.
+    pub kind: &'a str,
+    pub hint: &'a str,
+    pub batch: &'a BatchRef,
+    pub epoch: &'a str,
+}
+
+/// Why an [`Ask`] made no row.
+pub(crate) enum AskError {
+    /// The album cannot be read now.
+    Missing,
+    Failed(OpError),
+}
+
+/// [`enqueue`] without the resolver: the request is inserted unless the album
+/// has an unresolved one of the kind, in one transaction, with no write but
+/// the queue's own. The caller publishes.
+pub(crate) fn enqueue_only(
+    app: &App,
+    conn: &Connection,
+    ask: &Ask<'_>,
+) -> Result<db::Inserted, AskError> {
+    let failed = |e: musaic_db::Error| AskError::Failed(e.into());
+    let hint = (!ask.hint.is_empty()).then(|| ask.hint.to_owned());
+    let (revision, context) =
+        crate::research::context(app, conn, ask.album_id, hint).map_err(|e| match e.code {
+            musaic_commands::ToolErrorCode::MissingAlbum
+            | musaic_commands::ToolErrorCode::NotFound => AskError::Missing,
+            _ => AskError::Failed(tool(e)),
+        })?;
+    let input =
+        serde_json::to_string(&context).map_err(|e| AskError::Failed(OpError::internal(e)))?;
+    let input_digest = crate::research::digest(&crate::agent::to_json_text(&(&revision, &input)));
+    let attempt_digest =
+        musaic_services::attempt::attempt_digest(conn, ask.album_id).map_err(failed)?;
+    let id = crate::agent::delegation::uuid();
+    // A group of its own: one request, one card.
+    let group = (app.0.ai.ids)();
+    let work = NewWork {
+        id: &id,
+        group_id: &group,
+        kind: ask.kind,
+        album_id: ask.album_id,
+        base_revision: &revision,
+        input_json: &input,
+        input_digest: &input_digest,
+        max_attempts: db::DEFAULT_MAX_ATTEMPTS,
+    };
+    db::enqueue_new(
+        conn,
+        &work,
+        &ask.batch.as_new(),
+        ask.epoch,
+        attempt_digest.as_deref(),
+        millis(app.now()),
+    )
+    .map_err(failed)
 }
 
 fn group(conn: &Connection, rows: &[WorkRow]) -> Result<JobRow, musaic_db::Error> {

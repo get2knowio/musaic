@@ -434,6 +434,7 @@ describe("Fix all batches", () => {
   const B = "11111111-2222-4333-8444-555555555555";
   const batch: BatchSummary = {
     batchId: B,
+    origin: "fix_all",
     checkId: "no-cover-art",
     startedAt: new Date().toISOString(),
     finishedAt: null,
@@ -465,6 +466,18 @@ describe("Fix all batches", () => {
     expect(within(section).getByText("from an unfinished run")).toBeInTheDocument();
     fireEvent.click(within(section).getByRole("link", { name: "See the requests in Review" }));
     expect(where()).toBe("/review");
+  });
+
+  it("names a Research all batch for its action, with progress and a cancel that keeps finished answers", async () => {
+    stubFetch();
+    renderApp("/settings", client({ batches: [{ ...batch, origin: "research_all", checkId: null, size: 12, unfinished: false }] }));
+    fireEvent.click(toggle());
+    await screen.findByRole("dialog", { name: "Activity" });
+    const section = card("batches");
+    expect(within(section).getAllByRole("region")[0]).toHaveAccessibleName("12 research requests from Research all");
+    expect(within(section).getByText(/100 waiting/)).toBeInTheDocument();
+    fireEvent.click(within(section).getByRole("button", { name: /^Cancel the 108 waiting or held requests/ }));
+    expect(within(section).getByRole("group", { name: "Confirm cancel" })).toHaveTextContent("Results waiting for you stay.");
   });
 
   it("cancels the batch's waiting and held requests in one call", async () => {
@@ -570,6 +583,7 @@ describe("research requests moved from Review", () => {
   const B = "11111111-2222-4333-8444-555555555555";
   const batched: BatchSummary = {
     batchId: B,
+    origin: "fix_all",
     checkId: "no-cover-art",
     startedAt: new Date().toISOString(),
     finishedAt: null,

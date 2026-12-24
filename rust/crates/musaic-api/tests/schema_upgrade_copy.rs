@@ -537,3 +537,42 @@ fn a_v24_copy_restores_and_upgrades_again() {
         .unwrap();
     assert_eq!(chosen, 0);
 }
+
+/// A v25 library is copied before the v26 step, and the copy restores and
+/// upgrades again with its batches (spec 015).
+#[test]
+fn a_v25_copy_restores_and_upgrades_again() {
+    let d = tempfile::tempdir().unwrap();
+    let cfg = musaic_testdata::canonical(d.path()).join("config");
+    std::fs::create_dir_all(&cfg).unwrap();
+    let live = cfg.join("library.db");
+    std::fs::copy(musaic_testdata::public("db/v25-research.db"), &live).unwrap();
+    drop(build(&cfg).unwrap());
+    let dir = snap_dir(&cfg);
+    let snaps = musaic_db::backup::list_snapshots(&dir).unwrap();
+    assert_eq!(snaps.len(), 1, "{snaps:?}");
+    assert_eq!(snaps[0].schema_version, Some(25));
+    assert!(snaps[0].valid);
+    assert_eq!(version(&dir.join(&snaps[0].filename)), 25);
+
+    let (db, _) = musaic_db::Db::open(&live).unwrap();
+    let (db, info) = musaic_db::backup::restore_from_snapshot(
+        db,
+        &dir,
+        &snaps[0].filename,
+        "20300101-000000Z",
+        SystemTime::now(),
+    )
+    .unwrap();
+    assert_eq!(info.schema_version, 25);
+    assert_eq!(db.schema_version().unwrap(), musaic_db::SCHEMA_VERSION);
+    let batches: i64 = db
+        .connection()
+        .query_row(
+            "SELECT COUNT(*) FROM work_batches WHERE origin = 'fix_all'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(batches, 2);
+}

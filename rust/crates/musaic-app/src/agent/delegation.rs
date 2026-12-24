@@ -425,7 +425,7 @@ fn cursor_error() -> ToolError {
 }
 
 const READ_SCOPE: &[PermissionKind] = &[PermissionKind::LibraryRead];
-const RESEARCH_SCOPE: &[PermissionKind] =
+pub(crate) const RESEARCH_SCOPE: &[PermissionKind] =
     &[PermissionKind::LibraryRead, PermissionKind::ProposalSubmit];
 const CANCEL_SCOPE: &[PermissionKind] = &[PermissionKind::LibraryRead, PermissionKind::WorkCancel];
 
