@@ -150,8 +150,8 @@ pub trait Job {
 }
 
 /// A workload on one store and setting, as failures are recorded.
-pub fn entry(workload: Workload, label: &str) -> String {
-    format!("{} ({label})", workload.id())
+pub fn entry(workload: &str, label: &str) -> String {
+    format!("{workload} ({label})")
 }
 
 /// Put the outcome of the entry `name` on record in `failed.json`. A series may
@@ -187,7 +187,7 @@ pub fn all(
     let mut failed = Vec::new();
     for &workload in workloads {
         for job in jobs.iter_mut() {
-            let name = entry(workload, &job.label());
+            let name = entry(workload.id(), &job.label());
             match job.check(workload).and_then(|()| job.measure(workload)) {
                 Ok(lines) => {
                     eprintln!("{name}: equal, {} samples", lines.len());
@@ -207,48 +207,47 @@ pub fn all(
     Ok(failed)
 }
 
-/// The commit of the sources measured, with a digest of the harness's
-/// sources where they are not committed.
+/// What decides the code that is measured, from `rust/`.
+const SOURCES: [&str; 4] = ["crates", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml"];
+
+/// The commit of the sources measured, with a digest of what is not committed.
 pub fn commit() -> String {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_default();
+    commit_of(&crate::build::rust_root())
+}
+
+/// [`commit`] of the workspace at `rust`. The digest is of every change to
+/// `SOURCES`, so that no two variants of the store share a name.
+fn commit_of(rust: &Path) -> String {
     let git = |args: &[&str]| {
         let out = std::process::Command::new("git")
             .arg("-C")
-            .arg(&crates)
+            .arg(rust)
             .args(args)
             .output()
             .ok()?;
         out.status
             .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
     };
-    let Some(head) = git(&["rev-parse", "--short", "HEAD"]) else {
+    let on_sources = |args: &[&str]| git(&[args, &["--"], &SOURCES].concat());
+    let (Some(head), Some(changed), Some(new)) = (
+        git(&["rev-parse", "--short", "HEAD"]),
+        on_sources(&["diff", "HEAD", "--binary", "--no-color", "--no-ext-diff"]),
+        on_sources(&["ls-files", "--others", "--exclude-standard", "-z"]),
+    ) else {
         return "unknown".into();
     };
-    if git(&["status", "--porcelain", "."]).is_some_and(|s| s.is_empty()) {
-        return head;
+    let head = head.trim();
+    if changed.is_empty() && new.is_empty() {
+        return head.to_owned();
     }
-    let mut files = Vec::new();
-    let mut dirs = vec![crates.join("musaic-store-bench/src")];
-    while let Some(dir) = dirs.pop() {
-        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                dirs.push(path);
-            } else {
-                files.push(path);
-            }
-        }
+    let mut parts = vec![changed];
+    for name in new.split('\0').filter(|n| !n.is_empty()) {
+        let data = std::fs::read(rust.join(name)).unwrap_or_default();
+        parts.push(name.to_owned());
+        parts.push(String::from_utf8_lossy(&data).into_owned());
     }
-    files.sort();
-    let texts: Vec<String> = files
-        .iter()
-        .filter_map(|p| std::fs::read_to_string(p).ok())
-        .collect();
-    let digest = crate::canonical::digest(texts.iter().map(String::as_str));
+    let digest = crate::canonical::digest(parts.iter().map(String::as_str));
     format!("{head}+uncommitted-{digest}")
 }
 
@@ -267,4 +266,58 @@ pub fn machine() -> String {
         std::env::consts::OS,
         kernel.trim()
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_uncommitted_variant_of_the_sources_has_its_own_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rust = tmp.path();
+        let git = |args: &[&str]| {
+            let done = std::process::Command::new("git")
+                .arg("-C")
+                .arg(rust)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.org"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                // Set when the tests run from a hook: another repository.
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_INDEX_FILE")
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "{args:?}");
+        };
+        let store = rust.join("crates/musaic-db/src");
+        std::fs::create_dir_all(&store).unwrap();
+        let write = |path: &Path, text: &str| std::fs::write(path, text).unwrap();
+        write(&store.join("lib.rs"), "// one\n");
+        write(&rust.join("Cargo.toml"), "[workspace]\n");
+        git(&["init", "--quiet"]);
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "-m", "one"]);
+
+        let clean = commit_of(rust);
+        assert!(!clean.contains("uncommitted"), "{clean}");
+        // What is measured is not touched by another file.
+        write(&rust.join("notes.txt"), "beside");
+        assert_eq!(commit_of(rust), clean);
+
+        let mut names = vec![clean];
+        for (path, text) in [
+            (store.join("lib.rs"), "// two\n"),
+            (store.join("lib.rs"), "// three\n"),
+            (rust.join("Cargo.toml"), "[workspace]\n# two\n"),
+            (store.join("new.rs"), "// new\n"),
+            (store.join("new.rs"), "// newer\n"),
+        ] {
+            write(&path, text);
+            let name = commit_of(rust);
+            assert!(!names.contains(&name), "{} changed: {name}", path.display());
+            names.push(name);
+        }
+    }
 }

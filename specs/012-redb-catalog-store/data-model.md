@@ -18,12 +18,12 @@ No table of the app changes in part 1.
 
 ## Summary row
 
-`workload`, `store`, `runs`, `median_ms`, `p10_ms`, `p90_ms`, `file_bytes`,
+`workload`, `store`, `commit`, `runs`, `median_ms`, `p10_ms`, `p90_ms`, `file_bytes`,
 `file_bytes_compacted`, `rss_peak_kib`.
 
 ## Build row
 
-`target` (`app` \| `app-estimated` \| `store-crate` \| `minimal-binary`), `store`, `clean_build_s`, `incremental_build_s`,
+`target` (`app` \| `app-estimated` \| `store-crate` \| `minimal-binary`), `store`, `commit`, `clean_build_s`, `incremental_build_s`,
 `binary_bytes`, `dependency_count`.
 
 ## Inventory row
