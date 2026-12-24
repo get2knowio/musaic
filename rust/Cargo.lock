@@ -3075,6 +3075,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "musaic-store-bench"
+version = "0.2.0-rc.2"
+dependencies = [
+ "musaic-api",
+ "musaic-checks",
+ "musaic-core",
+ "musaic-db",
+ "musaic-scan",
+ "musaic-services",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "musaic-tags"
 version = "0.2.0-rc.2"
 dependencies = [

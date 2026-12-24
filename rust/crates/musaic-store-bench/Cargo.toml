@@ -1,0 +1,46 @@
+[package]
+name = "musaic-store-bench"
+description = "Dev-only: measures the catalog store on a generated catalog; nothing the app ships depends on it"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+default-run = "musaic-store-bench"
+
+# The harness is a default feature so the minimal program, whose build time and
+# size are measured, can be built without the harness's dependencies.
+[features]
+default = ["harness"]
+harness = [
+    "dep:musaic-api",
+    "dep:musaic-scan",
+    "dep:musaic-services",
+    "dep:rusqlite",
+    "dep:serde_json",
+    "dep:tempfile",
+]
+
+[dependencies]
+musaic-api = { path = "../musaic-api", optional = true }
+musaic-core = { path = "../musaic-core" }
+musaic-db = { path = "../musaic-db" }
+musaic-scan = { path = "../musaic-scan", optional = true }
+musaic-services = { path = "../musaic-services", optional = true }
+rusqlite = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
+
+[dev-dependencies]
+musaic-checks = { path = "../musaic-checks" }
+
+[[bin]]
+name = "musaic-store-bench"
+path = "src/main.rs"
+required-features = ["harness"]
+
+[[bin]]
+name = "minimal-sqlite"
+path = "src/bin/minimal-sqlite.rs"
+
+[lints]
+workspace = true
