@@ -10,7 +10,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use common::{FakeClock, Scratch, app_with, hold_restore};
 use musaic_app::App;
-use musaic_app::ops::review::{Item, NextKind, ReviewSnapshot};
+use musaic_app::ops::review::{
+    AlbumDecision, Filter, FilterKind, GroupDecision, Item, Member, Next, NextKind, ReviewSnapshot,
+    matching_albums,
+};
 use musaic_db::delegated_work::{self as work, NewWork};
 use musaic_db::{agent, findings};
 use rusqlite::{Connection, params};
@@ -697,4 +700,94 @@ fn revision_orders_the_data_it_was_read_with() {
     writer.join().unwrap();
     seen.sort_unstable();
     assert!(seen.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 <= w[1].1));
+}
+
+/// The cases the Review page runs too (`review-filter-cases.json`).
+#[test]
+fn the_filters_match_the_albums_the_page_lists() {
+    let file = std::fs::read(musaic_testdata::public("review-filter-cases.json")).unwrap();
+    let file: serde_json::Value = serde_json::from_slice(&file).unwrap();
+    let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
+    let list = |v: &serde_json::Value| v.as_array().unwrap().clone();
+    let rank = |v: &serde_json::Value| u8::try_from(v.as_u64().unwrap()).unwrap();
+    let item = |v: &serde_json::Value| match v["type"].as_str().unwrap() {
+        "finding" => Item::Finding {
+            id: v["id"].as_i64().unwrap(),
+            check_id: text(&v["checkId"]),
+            severity: "warn".into(),
+            summary: String::new(),
+        },
+        _ => Item::Request {
+            id: text(&v["id"]),
+            group_id: text(&v["id"]),
+            kind: "metadata.identify".into(),
+            state: text(&v["state"]),
+            asks_question: false,
+        },
+    };
+    let snapshot = ReviewSnapshot {
+        revision: 1,
+        albums: list(&file["snapshot"]["albums"])
+            .iter()
+            .map(|a| AlbumDecision {
+                album_id: text(&a["albumId"]),
+                title: String::new(),
+                artist: String::new(),
+                missing: false,
+                rank: rank(&a["rank"]),
+                next: Next {
+                    kind: NextKind::OpenAlbum,
+                    target: text(&a["albumId"]),
+                },
+                items: list(&a["items"]).iter().map(item).collect(),
+                in_progress: 0,
+            })
+            .collect(),
+        groups: list(&file["snapshot"]["groups"])
+            .iter()
+            .map(|g| GroupDecision {
+                finding_id: g["findingId"].as_i64().unwrap(),
+                check_id: text(&g["checkId"]),
+                severity: "warn".into(),
+                summary: String::new(),
+                rank: rank(&g["rank"]),
+                members: list(&g["members"])
+                    .iter()
+                    .map(|m| Member {
+                        album_id: text(&m["albumId"]),
+                        label: String::new(),
+                    })
+                    .collect(),
+                anchor_album_id: g["anchorAlbumId"].as_str().map(str::to_string),
+            })
+            .collect(),
+        requests: Vec::new(),
+        counts: Default::default(),
+        incomplete: Vec::new(),
+        checks_failed: Vec::new(),
+        working: false,
+    };
+    let cases = list(&file["cases"]);
+    assert!(!cases.is_empty());
+    for case in cases {
+        let filter = &case["filter"];
+        let filter = Filter {
+            kind: match filter["kind"].as_str().unwrap() {
+                "all" => FilterKind::All,
+                "check" => FilterKind::Check,
+                "suggestions" => FilterKind::Suggestions,
+                "failed" => FilterKind::Failed,
+                other => panic!("{other}"),
+            },
+            check: filter["check"].as_str().map(str::to_string),
+            album: filter["album"].as_str().map(str::to_string),
+        };
+        let want: Vec<String> = list(&case["albums"]).iter().map(text).collect();
+        assert_eq!(
+            matching_albums(&snapshot, &filter),
+            want,
+            "{}",
+            case["name"]
+        );
+    }
 }

@@ -21,6 +21,7 @@ pub mod delegated_work;
 pub mod delegation_events;
 pub mod findings;
 pub mod fingerprints_ext;
+pub mod local_attempts;
 pub mod mb_anchor;
 pub mod merge;
 #[doc(hidden)]
@@ -29,6 +30,7 @@ mod python_chain;
 pub mod renames;
 pub mod research_history;
 pub mod research_jobs;
+pub mod research_scope;
 pub mod review;
 mod schema_migrations;
 mod schema_v16;
@@ -48,7 +50,7 @@ pub use musaic_core::album_id;
 pub use python_chain::OLDEST_SCHEMA_VERSION;
 
 /// Schema version this build reads and writes.
-pub const SCHEMA_VERSION: i64 = 25;
+pub const SCHEMA_VERSION: i64 = 26;
 /// Last schema version written by the Python app.
 pub const PYTHON_SCHEMA_VERSION: i64 = 16;
 

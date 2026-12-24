@@ -280,7 +280,7 @@ pub(crate) fn policy_of(
     Ok(out)
 }
 
-fn record_of(
+pub(crate) fn record_of(
     conn: &rusqlite::Connection,
     row: musaic_db::agent::PairingRow,
 ) -> Result<PairingRecord, AgentError> {

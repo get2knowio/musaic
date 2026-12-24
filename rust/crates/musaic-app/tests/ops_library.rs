@@ -637,3 +637,30 @@ fn a_removed_album_that_returns_is_new_but_keeps_its_my_tags() {
         .collect();
     assert_eq!(tags, ["Keepsake"]);
 }
+
+/// The recorded lookups of an album, as `(outcome, reason)`.
+fn lookups(s: &common::Scratch, id: &str) -> Vec<(String, Option<String>)> {
+    let c = musaic_db::open_connection(s.config.join("library.db")).unwrap();
+    let mut stmt = c
+        .prepare("SELECT outcome, reason FROM local_attempts WHERE album_id = ?1")
+        .unwrap();
+    stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[test]
+fn the_collectors_lookup_leaves_an_attempt() {
+    let (app, s) = scanned();
+    let id = app.ops().library().list_albums(false).unwrap().albums[0]
+        .id()
+        .to_string();
+    assert_eq!(lookups(&s, &id), []);
+    app.ops().library().resolution(&id, false, "").unwrap();
+    assert_eq!(
+        lookups(&s, &id),
+        [("failed".to_string(), Some("offline".to_string()))],
+        "offline, so it did not complete"
+    );
+}

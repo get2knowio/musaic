@@ -36,41 +36,8 @@ pub use musaic_services::multi_disc_convert::ConvertProgress;
 
 use super::error::OpError;
 pub use super::events::Listening;
-use super::record::{AbandonRecord, ConversionRecord};
+use super::record::{AbandonRecord, ConversionRecord, HeldBatch};
 use crate::App;
-
-/// Marks a batch as held by the quick-fix-all run in progress, for as long
-/// as the run lasts (a panic included), so the batch is not "unfinished"
-/// while it is still being made.
-struct HeldBatch<'a> {
-    app: &'a App,
-    id: String,
-}
-
-impl<'a> HeldBatch<'a> {
-    fn new(app: &'a App, id: &str) -> Self {
-        app.0
-            .running_batches
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(id.to_string());
-        HeldBatch {
-            app,
-            id: id.to_string(),
-        }
-    }
-}
-
-impl Drop for HeldBatch<'_> {
-    fn drop(&mut self) {
-        self.app
-            .0
-            .running_batches
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&self.id);
-    }
-}
 
 /// How a quick-fix-all run ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -209,7 +176,8 @@ impl Fixes<'_> {
         let mut summary = None;
         let batch = research.then(|| crate::desktop_research::BatchRef {
             id: crate::agent::delegation::uuid(),
-            check_id: check_id.to_string(),
+            origin: musaic_db::delegated_work::BatchOrigin::FixAll,
+            check_id: Some(check_id.to_string()),
             started_at: crate::agent::delegation::now_ms(self.app),
         });
         let _held = batch.as_ref().map(|b| HeldBatch::new(self.app, &b.id));

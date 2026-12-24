@@ -27,13 +27,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime};
 
-use musaic_commands::PermissionKind;
 use musaic_commands::auth::{NONCE_TTL_SECS, TOKEN_TTL_SECS, ct_eq, random_hex};
 use musaic_commands::tools::operation::OperationState;
+use musaic_commands::{Decision, PermissionKind};
+use rusqlite::Connection;
 
 pub use hub_types::Principal;
 
+use crate::App;
 use crate::app::WallClock;
+use crate::ops::error::OpError;
 
 /// The most outstanding handshake nonces; the oldest is dropped past it.
 pub const MAX_NONCES: usize = 1024;
@@ -644,6 +647,46 @@ pub fn start_expiry_ticker(app: &crate::App) {
                 }
             }
         });
+}
+
+/// An added assistant as the research preview shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Assistant {
+    pub pairing_id: String,
+    pub name: String,
+    /// It may claim a research request and submit its answer.
+    pub may_take_work: bool,
+    /// It has an open or recent event subscription. Nothing depends on it.
+    pub listening: bool,
+    /// What Settings shows: each kind's effective decision.
+    pub permissions: Vec<(PermissionKind, Decision)>,
+}
+
+/// The unrevoked pairings, by the rule their work requests are judged by.
+pub(crate) fn assistants(app: &App, conn: &Connection) -> Result<Vec<Assistant>, OpError> {
+    let mut out = Vec::new();
+    for row in musaic_db::agent::list_pairings(conn)? {
+        if row.revoked_at.is_some() {
+            continue;
+        }
+        let record = crate::ops::agent::record_of(conn, row)
+            .map_err(|_| OpError::internal("an assistant's permissions could not be read"))?;
+        let decide = |kinds: &[PermissionKind]| {
+            musaic_commands::decide(&record.scopes, &record.policy, kinds)
+        };
+        out.push(Assistant {
+            may_take_work: decide(delegation::RESEARCH_SCOPE) == Decision::Allow,
+            listening: app.0.agent.subscription_active(&record.id),
+            permissions: record
+                .policy
+                .keys()
+                .map(|kind| (*kind, decide(&[*kind])))
+                .collect(),
+            pairing_id: record.id,
+            name: record.name,
+        });
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

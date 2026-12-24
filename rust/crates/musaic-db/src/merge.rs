@@ -346,6 +346,8 @@ pub struct MergeReport {
     pub ai_jobs: usize,
     /// `check_inputs` rows deleted (from-albums and survivor).
     pub check_inputs: usize,
+    /// `local_attempts` rows deleted (from-albums and survivor).
+    pub local_attempts: usize,
     /// An assistant's proposals repointed to the survivor (and expired).
     pub agent_proposals: usize,
     /// An assistant's change records repointed to the survivor.
@@ -427,6 +429,8 @@ pub fn merge_album_rows(conn: &Connection, req: &MergeRequest<'_>) -> Result<Mer
 ///   deleted, so the background sweep checks the survivor again (its files
 ///   changed). Whole-library rows (`album_id = ''`) are left: their digest
 ///   covers the album list and changes by itself.
+/// * `local_attempts`: the rows of every from-album and of the survivor are
+///   deleted: an attempt for one disc says nothing about the set.
 /// * `check_runs.scope`: left alone, a record of what a past run covered.
 /// * `albums`: the from rows are deleted (their per-file rows and
 ///   blocklist rows are gone or copied by then; the cascades find nothing
@@ -673,6 +677,10 @@ pub fn merge_album_rows_tx(tx: &Transaction<'_>, req: &MergeRequest<'_>) -> Resu
         &format!("DELETE FROM check_inputs WHERE album_id IN (?,{in_from})"),
         params_from_iter(with_into(into_id)),
     )?;
+    let local_attempts = tx.execute(
+        &format!("DELETE FROM local_attempts WHERE album_id IN (?,{in_from})"),
+        params_from_iter(with_into(into_id)),
+    )?;
     tx.execute(
         "UPDATE albums SET mb_release_group_mbid = ?1, mb_release_mbid = ?2, \
          mb_match_score = ?3, mb_last_checked_at = NULL, metadata_ai_acted_on_at = ?4, \
@@ -697,6 +705,7 @@ pub fn merge_album_rows_tx(tx: &Transaction<'_>, req: &MergeRequest<'_>) -> Resu
         check_findings_resolved,
         ai_jobs,
         check_inputs,
+        local_attempts,
         agent_proposals,
         agent_changes,
         release_group,

@@ -224,6 +224,7 @@ impl World {
             "research_history",
             "delegated_work",
             "album_blocked_mb_release_groups",
+            "local_attempts",
             "agent_proposals",
             "agent_changes",
         ] {
@@ -327,6 +328,12 @@ fn add_dependents(c: &Connection, id: &str, path: &str) {
         [lib.as_str(), id],
     )
     .unwrap();
+    c.execute(
+        "INSERT INTO local_attempts (album_id, inputs_digest, outcome, at) \
+         VALUES (?1, 'd', 'matched', 1)",
+        [id],
+    )
+    .unwrap();
     // An assistant's proposal and a change record of an applied change.
     c.execute(
         "INSERT OR IGNORE INTO agent_pairings (id, name, scopes, secret_fingerprint, created_at) \
@@ -363,6 +370,7 @@ fn dependents(c: &Connection, id: &str) -> Value {
         "ai_jobs": n("SELECT COUNT(*) FROM research_history WHERE album_id = ?1"),
         "research_requests": n("SELECT COUNT(*) FROM delegated_work WHERE album_id = ?1"),
         "blocklist": n("SELECT COUNT(*) FROM album_blocked_mb_release_groups WHERE album_id = ?1"),
+        "local_attempts": n("SELECT COUNT(*) FROM local_attempts WHERE album_id = ?1"),
         "agent_proposals": n("SELECT COUNT(*) FROM agent_proposals WHERE album_id = ?1"),
         "agent_changes": n("SELECT COUNT(*) FROM agent_changes WHERE album_id = ?1 \
                             AND json_extract(after, '$.albumId') = ?1"),
@@ -374,7 +382,7 @@ fn dependents(c: &Connection, id: &str) -> Value {
 fn all_dependents() -> Value {
     json!({
         "track_fingerprints": 1, "fingerprint_rejects": 1, "track_tags": 1,
-        "check_findings": 2, "ignored_findings": 1, "ai_jobs": 1, "research_requests": 1, "blocklist": 1,
+        "check_findings": 2, "ignored_findings": 1, "ai_jobs": 1, "research_requests": 1, "blocklist": 1, "local_attempts": 1,
         "agent_proposals": 1, "agent_changes": 1, "anchor": 1,
     })
 }
@@ -382,7 +390,7 @@ fn all_dependents() -> Value {
 fn no_dependents() -> Value {
     json!({
         "track_fingerprints": 0, "fingerprint_rejects": 0, "track_tags": 0,
-        "check_findings": 0, "ignored_findings": 0, "ai_jobs": 0, "research_requests": 0, "blocklist": 0,
+        "check_findings": 0, "ignored_findings": 0, "ai_jobs": 0, "research_requests": 0, "blocklist": 0, "local_attempts": 0,
         "agent_proposals": 0, "agent_changes": 0, "anchor": 0,
     })
 }

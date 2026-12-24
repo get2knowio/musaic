@@ -1,0 +1,101 @@
+{
+  "about": "Which albums each Review filter matches. The Rust preview (ops::review::matching_albums) and the Review page both read it. Rows are in the order of GET /api/review.",
+  "snapshot": {
+    "albums": [
+      {
+        "albumId": "tin-roof",
+        "rank": 0,
+        "items": [
+          { "type": "request", "id": "w1", "state": "failed" },
+          { "type": "finding", "id": 1, "checkId": "no-cover-art" }
+        ]
+      },
+      {
+        "albumId": "night-drive",
+        "rank": 1,
+        "items": [
+          { "type": "request", "id": "w2", "state": "awaiting_review" },
+          { "type": "finding", "id": 2, "checkId": "tags-out-of-sync" }
+        ]
+      },
+      {
+        "albumId": "low-tide",
+        "rank": 4,
+        "items": [
+          { "type": "finding", "id": 3, "checkId": "tags-out-of-sync" },
+          { "type": "request", "id": "w3", "state": "queued" }
+        ]
+      },
+      {
+        "albumId": "paper-kite",
+        "rank": 5,
+        "items": [{ "type": "finding", "id": 4, "checkId": "no-cover-art" }]
+      }
+    ],
+    "groups": [
+      {
+        "findingId": 10,
+        "checkId": "duplicate-tracks",
+        "rank": 3,
+        "members": [{ "albumId": "harbor-a" }, { "albumId": "low-tide" }],
+        "anchorAlbumId": "harbor-a"
+      },
+      {
+        "findingId": 11,
+        "checkId": "multi-disc-layout",
+        "rank": 4,
+        "members": [{ "albumId": "box-one" }, { "albumId": "box-two" }],
+        "anchorAlbumId": "box-one"
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "all",
+      "filter": { "kind": "all" },
+      "albums": ["tin-roof", "night-drive", "harbor-a", "low-tide", "box-one", "box-two", "paper-kite"]
+    },
+    { "name": "all, one album", "filter": { "kind": "all", "album": "paper-kite" }, "albums": ["paper-kite"] },
+    {
+      "name": "all, an album that is also in a group",
+      "filter": { "kind": "all", "album": "low-tide" },
+      "albums": ["harbor-a", "low-tide"]
+    },
+    { "name": "all, an album that is not listed", "filter": { "kind": "all", "album": "gone" }, "albums": [] },
+    {
+      "name": "a check",
+      "filter": { "kind": "check", "check": "tags-out-of-sync" },
+      "albums": ["night-drive", "low-tide"]
+    },
+    {
+      "name": "a check, one album",
+      "filter": { "kind": "check", "check": "no-cover-art", "album": "tin-roof" },
+      "albums": ["tin-roof"]
+    },
+    {
+      "name": "a check, an album without it",
+      "filter": { "kind": "check", "check": "no-cover-art", "album": "low-tide" },
+      "albums": []
+    },
+    {
+      "name": "a check of groups",
+      "filter": { "kind": "check", "check": "duplicate-tracks" },
+      "albums": ["harbor-a", "low-tide"]
+    },
+    {
+      "name": "a check of groups, a member",
+      "filter": { "kind": "check", "check": "multi-disc-layout", "album": "box-two" },
+      "albums": ["box-one", "box-two"]
+    },
+    { "name": "suggestions", "filter": { "kind": "suggestions" }, "albums": ["night-drive"] },
+    {
+      "name": "suggestions, one album",
+      "filter": { "kind": "suggestions", "album": "night-drive" },
+      "albums": ["night-drive"]
+    },
+    { "name": "suggestions, an album without one", "filter": { "kind": "suggestions", "album": "tin-roof" }, "albums": [] },
+    { "name": "failed research", "filter": { "kind": "failed" }, "albums": ["tin-roof"] },
+    { "name": "failed research, one album", "filter": { "kind": "failed", "album": "tin-roof" }, "albums": ["tin-roof"] },
+    { "name": "failed research, an album without it", "filter": { "kind": "failed", "album": "night-drive" }, "albums": [] }
+  ]
+}

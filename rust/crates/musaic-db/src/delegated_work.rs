@@ -399,13 +399,41 @@ pub fn enqueue(conn: &Connection, work: &[NewWork<'_>], now: i64) -> Result<Vec<
     Ok(rows)
 }
 
+/// What made a batch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BatchOrigin {
+    /// A check's Fix all.
+    #[default]
+    FixAll,
+    /// Research all unresolved albums (spec 015).
+    ResearchAll,
+}
+
+impl BatchOrigin {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FixAll => "fix_all",
+            Self::ResearchAll => "research_all",
+        }
+    }
+
+    fn parse(s: &str) -> Self {
+        match s {
+            "research_all" => Self::ResearchAll,
+            _ => Self::FixAll,
+        }
+    }
+}
+
 /// The bulk run a request belongs to: its `work_batches` row is created by
 /// the transaction of the run's first request, so a run that makes no request
 /// makes no batch.
 #[derive(Clone, Copy, Debug)]
 pub struct NewBatch<'a> {
     pub id: &'a str,
-    pub check_id: &'a str,
+    pub origin: BatchOrigin,
+    /// The check of a [`BatchOrigin::FixAll`] batch.
+    pub check_id: Option<&'a str>,
     /// When the run started, ms.
     pub started_at: i64,
 }
@@ -440,6 +468,105 @@ pub fn enqueue_batched(
     Ok(rows)
 }
 
+/// Creates the batch row unless it is there; a batch of another library
+/// epoch is refused.
+fn insert_batch(tx: &Transaction<'_>, epoch: &str, batch: &NewBatch<'_>) -> Result<()> {
+    tx.execute(
+        "INSERT OR IGNORE INTO work_batches(id,library_epoch,check_id,started_at,origin)
+         VALUES (?1,?2,?3,?4,?5)",
+        params![
+            batch.id,
+            epoch,
+            batch.check_id.unwrap_or(""),
+            batch.started_at,
+            batch.origin.as_str()
+        ],
+    )?;
+    let owner: String = tx.query_row(
+        "SELECT library_epoch FROM work_batches WHERE id=?1",
+        [batch.id],
+        |r| r.get(0),
+    )?;
+    if owner != epoch {
+        return Err(crate::Error::ForeignBatch(batch.id.to_owned()));
+    }
+    Ok(())
+}
+
+/// What [`enqueue_new`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Inserted {
+    Queued,
+    /// An unresolved request for the album and kind is there; it is left as it
+    /// is, its batch, hint and group included.
+    AlreadyRequested,
+    /// The library is not the one of `epoch` any more; nothing was written.
+    OtherEpoch,
+}
+
+/// One request of a research-all run, in its own immediate transaction: it is
+/// inserted unless the album has an unresolved request of its kind, so two
+/// confirmations at once cannot both insert. The batch row is made by the
+/// run's first insert.
+pub fn enqueue_new(
+    conn: &Connection,
+    item: &NewWork<'_>,
+    batch: &NewBatch<'_>,
+    expected_epoch: &str,
+    attempt_digest: Option<&str>,
+    now: i64,
+) -> Result<Inserted> {
+    let tx = immediate(conn)?;
+    let epoch = epoch(&tx)?;
+    if epoch != expected_epoch {
+        return Ok(Inserted::OtherEpoch);
+    }
+    let unresolved: bool = tx.query_row(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM delegated_work
+             WHERE library_epoch=?1 AND album_id=?2 AND kind=?3 AND state IN {UNRESOLVED})"
+        ),
+        params![epoch, item.album_id, item.kind],
+        |r| r.get(0),
+    )?;
+    if unresolved {
+        return Ok(Inserted::AlreadyRequested);
+    }
+    insert_batch(&tx, &epoch, batch)?;
+    tx.execute(
+        "INSERT INTO delegated_work
+           (id,group_id,kind,album_id,library_epoch,base_revision,state,input_json,input_digest,
+            created_at,updated_at,available_at,max_attempts,batch_id,attempt_digest)
+         VALUES (?1,?2,?3,?4,?5,?6,'queued',?7,?8,?9,?9,?9,?10,?11,?12)",
+        params![
+            item.id,
+            item.group_id,
+            item.kind,
+            item.album_id,
+            epoch,
+            item.base_revision,
+            item.input_json,
+            item.input_digest,
+            now,
+            item.max_attempts,
+            batch.id,
+            attempt_digest
+        ],
+    )?;
+    record_change(&tx, &epoch, Some(item.id), None, "queued", now)?;
+    tx.commit()?;
+    Ok(Inserted::Queued)
+}
+
+/// Stores the digest of the facts a request was made against.
+pub fn set_attempt_digest(tx: &Connection, work_id: &str, digest: &str) -> Result<()> {
+    tx.execute(
+        "UPDATE delegated_work SET attempt_digest=?2 WHERE id=?1",
+        params![work_id, digest],
+    )?;
+    Ok(())
+}
+
 fn enqueue_items(
     tx: &Transaction<'_>,
     items: &[NewWork<'_>],
@@ -448,19 +575,7 @@ fn enqueue_items(
 ) -> Result<Vec<WorkRow>> {
     let epoch = epoch(tx)?;
     if let Some(batch) = batch {
-        tx.execute(
-            "INSERT OR IGNORE INTO work_batches(id,library_epoch,check_id,started_at)
-             VALUES (?1,?2,?3,?4)",
-            params![batch.id, epoch, batch.check_id, batch.started_at],
-        )?;
-        let owner: String = tx.query_row(
-            "SELECT library_epoch FROM work_batches WHERE id=?1",
-            [batch.id],
-            |r| r.get(0),
-        )?;
-        if owner != epoch {
-            return Err(crate::Error::ForeignBatch(batch.id.to_owned()));
-        }
+        insert_batch(tx, &epoch, batch)?;
     }
     let find = format!(
         "SELECT * FROM delegated_work WHERE library_epoch=?1 AND album_id=?2 AND kind=?3
@@ -1528,7 +1643,9 @@ pub(crate) fn cancel_rows_in(tx: &Transaction<'_>, rows: &[WorkRow], now: i64) -
 pub struct BatchRow {
     pub id: String,
     pub library_epoch: String,
-    pub check_id: String,
+    pub origin: BatchOrigin,
+    /// `None` for a research-all batch.
+    pub check_id: Option<String>,
     pub started_at: i64,
     pub finished_at: Option<i64>,
     /// `(state, count)` for every state that has an item.
@@ -1549,7 +1666,7 @@ impl BatchRow {
 
 fn batch_rows(conn: &Connection, id: Option<&str>) -> Result<Vec<BatchRow>> {
     let mut stmt = conn.prepare(
-        "SELECT b.id, b.library_epoch, b.check_id, b.started_at, b.finished_at
+        "SELECT b.id, b.library_epoch, b.check_id, b.started_at, b.finished_at, b.origin
          FROM work_batches b
          WHERE (?1 IS NULL OR b.id=?1)
            AND EXISTS (SELECT 1 FROM delegated_work w WHERE w.batch_id=b.id)
@@ -1560,7 +1677,8 @@ fn batch_rows(conn: &Connection, id: Option<&str>) -> Result<Vec<BatchRow>> {
             Ok(BatchRow {
                 id: r.get(0)?,
                 library_epoch: r.get(1)?,
-                check_id: r.get(2)?,
+                origin: BatchOrigin::parse(&r.get::<_, String>(5)?),
+                check_id: Some(r.get::<_, String>(2)?).filter(|c| !c.is_empty()),
                 started_at: r.get(3)?,
                 finished_at: r.get(4)?,
                 counts: Vec::new(),

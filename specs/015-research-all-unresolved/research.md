@@ -1,7 +1,7 @@
 # Research: Research all unresolved albums without applying fixes
 
 Anchors read on `main` at `352ddb7` on 2026-12-24. Paths are under `rust/crates/` unless
-they start with `frontend/`. Spec 014 (in progress) raises the schema to v25 and adds a
+they start with `frontend/`. Spec 014 (merged) raised the schema to v25 and added a
 per-album write slot and a hold list for unfinished saves; this feature is implemented on
 top of it.
 
@@ -27,16 +27,35 @@ top of it.
 
 ### D1. A local attempt is recorded where the lookup runs
 
-Table `local_attempts` (schema step after spec 014's): album id, the digest of what the
-attempt was made against (the album's `base_revision` inputs: row, file names, sizes,
-times), outcome, time. Outcomes: `matched`, `no_match`, `ambiguous` (several plausible
-releases), `failed` (a passing reason: offline, a service error, incomplete audio).
-Written by the one function every lookup goes through (`resolve_checked`), so the
-collector's lookup, a fix, the check sweep and an enqueue all leave a record. The two
-callers that drop the incomplete flag are corrected to pass it on. A completed attempt is a
-row whose digest equals the album's present digest and whose outcome is not `failed`.
+Table `local_attempts` (schema v26): album id, the digest of what the attempt was made
+against, outcome, time, and two facts the classifier needs later (`cover`,
+`unmatched_tracks`). Outcomes: `matched`, `no_match`, `ambiguous`, `failed` (a passing
+reason: offline, a service error, an AcoustID request that did not finish).
 
-The table follows the album through rename, merge and adoption, and is removed with it.
+The digest is its own, computed from the database alone over what a lookup reads: title,
+artist, album artist, the artist and album parsed from the folder name, track count, total
+length, track and disc numbers, and the rejected release groups. The album's
+`base_revision` cannot serve: it covers the stored match and stamps (so the match a lookup
+stores would make its own record out of date, and every rename would), and it lists folders
+and reads covers, too slow for 10,000 albums. A change on disk counts once a scan has seen
+it.
+
+Written inside `resolve_checked`, which has the incomplete flags, so no caller changes: the
+two callers that drop the flag keep doing so, and "Fix all" behaves as before (FR-028). The
+collector's lookup, a fix, the check sweep and an enqueue all leave a record; the name
+searches inside the quick fixes (`find_release_for_fix`) do not. A `failed` outcome never
+replaces a completed one for the same digest. A memoized answer writes only when there is
+no row for the present digest, with the original outcome. A cancelled lookup records
+nothing.
+
+`ambiguous`: the audio vote's best release groups tie and none is accepted, or two or more
+usable releases of the matched work fit equally well (same `count_gap` and `unpaired`) with
+different tracklists (count or normalised titles). Pressings with one tracklist are not a
+question. The resolver stores what it stored before.
+
+The table follows the album through rename and adoption, and is removed with it. A merge
+drops the attempts of every member and of the survivor: one disc's attempt says nothing
+about the set.
 
 *Rejected*: running the lookup at preview or confirmation (network, and it stores
 matches: FR-004); reading the in-process memo (gone after a restart).
@@ -54,7 +73,17 @@ confirmation (FR-015).
 | unidentified album (needs a match), attempt `no_match` | identification |
 | attempt `ambiguous`, or a stored match naming the work and no release | identification (edition) |
 | tags out of sync or track gaps that the stored match cannot settle | metadata |
-| no cover art, cover not found locally, identification not open | artwork |
+| no cover art, the lookup's `cover` is `none`, identification not open | artwork |
+
+A missing genre the app can offer (`genre_available`) is a suggestion awaiting approval;
+without one it is a question. While identification is open, metadata waits as artwork does.
+Track gaps are a metadata question when tracks stayed unmatched or the album spans several
+discs. Which reason shows when several hold: first the album as a whole (`missing`, `held`,
+`rejected_release` while there is no accepted match, `attempt_failed`, `no_attempt`), then
+per question (`ignored`, `awaiting_approval`, `settled`, `waiting_for_identification`);
+`duplicates` and `layout_only` only when nothing else is open. Albums with no open finding,
+request or edition question are not listed at all. A question is settled when a decided
+request of its kind carries the present digest (`delegated_work.attempt_digest`).
 
 Exclusion reasons: `awaiting_approval`, `ignored`, `rejected_release`, `missing`,
 `attempt_failed`, `no_attempt`, `duplicates`, `layout_only`, `held`, `settled`,
@@ -63,7 +92,7 @@ hidden).
 
 ### D3. Preview and confirmation
 
-`research.preview(scope, hint?)` returns counts, a window of albums, exclusions, the
+`research.preview(scope)` returns counts, a window of albums, exclusions, the
 shared fields, the assistants that may take work with their permissions, and a
 `preview_id`: a digest of the library epoch, the ordered (album, kind) list and the set of
 assistants that may take work. The full list stays in the service for a short time under
@@ -71,8 +100,11 @@ that id (memory, bounded), so a library of thousands does not travel twice.
 
 `research.confirm(preview_id, removed[], hint?)` reads the kept list, classifies again,
 and queues the intersection. Unknown or expired id, another epoch, or another assistant
-set: refused, nothing queued. Scope kinds: `all`, `matching` (the filter's album ids,
-resolved by the server from the filter, not sent by the UI), `selected` (ids), `album`.
+set: refused, nothing queued. Scope kinds: `all` (the whole library), `matching` (the filter's album ids,
+resolved by the server from the typed filter, not sent by the UI), `selected` (ids),
+`album`. The confirmation is streamed (`start`, `progress`, `done`); refusals are statuses
+before the first event, and a client that goes away stops the run. The set of assistants is
+checked again before each request. Kept ids follow `AlbumRenamed`.
 
 ### D4. Enqueue without resolving
 
@@ -83,8 +115,9 @@ transaction, as in Fix all; publishing is deferred to every 128th and the end.
 
 ### D5. Batch origin
 
-`work_batches.check_id` becomes nullable and an `origin` column is added (`fix_all`,
-`research_all`). The batch title in the UI follows the origin. The agent contract does not
+An `origin` column is added to `work_batches` (`fix_all`, `research_all`). `check_id` stays
+`NOT NULL` (making it nullable would rebuild a table `delegated_work` refers to); it is
+empty for `research_all` and read as none. The batch title in the UI follows the origin. The agent contract does not
 carry either.
 
 ### D6. Assistants that may take work
@@ -101,8 +134,9 @@ for the current filter computed from data, cleared when the filter changes, foll
 
 ### D8. The hint
 
-One limit, 1000 characters, enforced where it is typed and at the operation; nothing is
-shortened unseen.
+One limit, 1000 characters (Unicode code points, not bytes), enforced where it is typed and
+at the operation; nothing is shortened unseen. The older single request keeps its own
+limit.
 
 ## Risks
 

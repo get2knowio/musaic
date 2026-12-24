@@ -108,6 +108,21 @@ impl TrackResolution {
     }
 }
 
+/// What a lookup found out besides the resolution itself, for the record of
+/// the attempt (spec 015). Never serialised.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LookupFacts {
+    /// Several releases of the matched group fit equally well with different
+    /// tracklists.
+    pub tied_releases: bool,
+    /// The audio vote's best release groups tied and none was accepted.
+    pub tied_release_groups: bool,
+    /// Whether the Cover Art Archive has a front; `None` when not looked for.
+    pub cover_found: Option<bool>,
+    /// An AcoustID request failed.
+    pub audio_request_failed: bool,
+}
+
 /// `AlbumResolution`; `serde_json::to_value` of it is `to_dict()`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AlbumResolution {
@@ -126,9 +141,16 @@ pub struct AlbumResolution {
     pub tracks: Vec<TrackResolution>,
     pub unresolved_track_count: usize,
     pub notes: Vec<String>,
+    #[serde(skip)]
+    pub facts: LookupFacts,
 }
 
 impl AlbumResolution {
+    /// Several releases are plausible: the answer does not settle which one.
+    pub fn is_ambiguous(&self) -> bool {
+        self.facts.tied_releases || (self.anchor.is_none() && self.facts.tied_release_groups)
+    }
+
     pub fn new(album_id: &str) -> Self {
         Self {
             album_id: album_id.to_owned(),
@@ -143,6 +165,7 @@ impl AlbumResolution {
             tracks: Vec::new(),
             unresolved_track_count: 0,
             notes: Vec::new(),
+            facts: LookupFacts::default(),
         }
     }
 

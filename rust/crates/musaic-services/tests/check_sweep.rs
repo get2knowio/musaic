@@ -19,6 +19,7 @@ use musaic_events::Event;
 use musaic_services::check_sweep::{CheckSweeper, SweepDeps, SweepStatus};
 use musaic_services::host_log::HostLog;
 use musaic_services::production::StoppableResolution;
+use musaic_services::sources::ResolveParts;
 use rusqlite::Connection;
 
 const fn meta(id: &'static str) -> CheckMeta {
@@ -191,6 +192,8 @@ struct Opts {
     refresh_tick: Duration,
     /// The whole-library check's refresh window.
     refresh: Option<Duration>,
+    /// The resolver in place of [`Gate`].
+    resolver: Option<Arc<dyn ResolutionSource>>,
 }
 
 impl Default for Opts {
@@ -199,6 +202,7 @@ impl Default for Opts {
             network: true,
             refresh_tick: Duration::from_secs(3600),
             refresh: None,
+            resolver: None,
         }
     }
 }
@@ -297,10 +301,12 @@ fn rig_with(o: Opts) -> Rig {
     let env = CheckEnv {
         registry,
         resolver: Arc::new(StoppableResolution {
-            inner: Arc::new(Gate {
-                release: release.clone(),
-                stop: sweeper.stop_flag(),
-                waiting: waiting.clone(),
+            inner: o.resolver.clone().unwrap_or_else(|| {
+                Arc::new(Gate {
+                    release: release.clone(),
+                    stop: sweeper.stop_flag(),
+                    waiting: waiting.clone(),
+                })
             }),
             stop: sweeper.stop_flag(),
         }),
@@ -799,4 +805,101 @@ fn still_stale_drops_what_another_run_refreshed() {
     assert_eq!(check(&["a1", "a2"]), None);
     // A Missing album is dropped.
     assert_eq!(check(&["gone"]), None);
+}
+
+/// No host resolves.
+#[derive(Clone)]
+struct Unplugged;
+
+impl musaic_net::Transport for Unplugged {
+    fn send(
+        &self,
+        req: &musaic_net::Request,
+    ) -> Result<musaic_net::Response, musaic_net::TransportError> {
+        Err(musaic_net::TransportError::Dns {
+            host: req.host().to_string(),
+        })
+    }
+}
+
+/// The production lookup, as the app's resolver makes it.
+struct Looks {
+    parts: ResolveParts<Unplugged>,
+    lib: PathBuf,
+}
+
+impl ResolutionSource for Looks {
+    fn resolve(&self, conn: &Connection, album_id: &str) -> Result<Resolution, String> {
+        let lib = musaic_scan::py_resolve(&self.lib);
+        self.parts
+            .resolve(conn, lib.to_str(), album_id, "", false)
+            .map(|_| Resolution::default())
+    }
+}
+
+// Every album the sweep looks up leaves an attempt (spec 015), and writing
+// one makes no check stale.
+#[test]
+fn a_sweep_pass_records_its_lookups_and_they_make_nothing_stale() {
+    struct Never;
+    impl musaic_services::fingerprint::Fingerprinter for Never {
+        fn fingerprint(&self, _: &Path) -> Result<(String, u64), String> {
+            Err("no audio here".into())
+        }
+        fn implementation(&self) -> &str {
+            "stub"
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    // The rig makes its own library folder; the resolver is told it after.
+    let lib = Arc::new(Mutex::new(PathBuf::new()));
+    struct Late(Arc<Mutex<PathBuf>>);
+    impl ResolutionSource for Late {
+        fn resolve(&self, conn: &Connection, album_id: &str) -> Result<Resolution, String> {
+            Looks {
+                parts: ResolveParts {
+                    resolver: Arc::new(musaic_resolve::Resolver::new()),
+                    transport: Unplugged,
+                    acoustid_key: None,
+                    fingerprinter: Arc::new(Never),
+                    bus: musaic_events::Bus::new(),
+                    now_iso: Arc::new(|| "2026-12-01T00:00:00Z".to_owned()),
+                    now_epoch: Arc::new(|| 1_796_083_200),
+                },
+                lib: self.0.lock().unwrap().clone(),
+            }
+            .resolve(conn, album_id)
+        }
+    }
+    drop(tmp);
+    let r = rig_with(Opts {
+        resolver: Some(Arc::new(Late(lib.clone()))),
+        ..Opts::default()
+    });
+    *lib.lock().unwrap() = r.libdir.clone();
+    // The first pass may have started before the folder was told.
+    settle(&r);
+    conn(&r.db)
+        .execute("UPDATE albums SET title = 'Changed'", [])
+        .unwrap();
+    r.sweeper.wake();
+    wait_for("the lookups", || {
+        musaic_db::local_attempts::of_albums(&conn(&r.db), None)
+            .unwrap()
+            .len()
+            >= ALBUMS.len()
+    });
+    settle(&r);
+    let before = runs(&r).len();
+    conn(&r.db)
+        .execute(
+            "INSERT INTO local_attempts(album_id, inputs_digest, outcome, at)
+             VALUES ('a1', 'another', 'matched', 1)",
+            [],
+        )
+        .unwrap();
+    r.sweeper.wake();
+    settle(&r);
+    assert_eq!(runs(&r).len(), before, "an attempt made nothing stale");
+    stop(&r);
 }

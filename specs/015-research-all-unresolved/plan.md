@@ -16,8 +16,8 @@ selection in Review, and one preview dialog with four scopes. Decisions:
 
 **Language/Version**: Rust 1.99.1 (edition 2024); TypeScript, React
 **Primary Dependencies**: existing only
-**Storage**: SQLite, one schema step after spec 014's (a `local_attempts` table; an
-`origin` column and a nullable `check_id` on `work_batches`)
+**Storage**: SQLite, one schema step, v25 → v26 (a `local_attempts` table; an `origin`
+column on `work_batches`; `delegated_work.attempt_digest`)
 **Testing**: `cargo test --workspace`; `npm test`; boundary tests; before/after comparison
 of files and tables; a concurrency test for confirmation; upgrade, backup and restore tests
 **Target Platform**: desktop (macOS, Linux, Windows)
@@ -59,14 +59,16 @@ docs/operations.md, CLAUDE.md, CHANGELOG.md, scripts/mac-checks/70-spec-015-rese
 
 ## Slices
 
-1. **Attempts.** Schema step, `local_attempts`, written by `resolve_checked`; the two
-   callers pass the incomplete flag; rename, merge, adoption, removal; upgrade, backup and
-   restore tests. (FR-011, FR-016)
+1. **Attempts.** Schema step, `local_attempts`, written by `resolve_checked` against a
+   digest of the database facts a lookup reads; its callers stay as they are, so "Fix all"
+   behaves as before; rename, merge (attempts dropped), adoption, removal; upgrade, backup
+   and restore tests. (FR-011, FR-016)
 2. **Classifier.** The consistent read and the pure function with every question and
    exclusion; table-driven tests including Night Drive and the two-question album.
    (FR-012 to FR-015)
 3. **Preview and confirm.** Insert-only enqueue with the transactional check; batch origin;
-   assistants that may take work; the two operations and routes; tests for subset,
+   assistants that may take work; the two operations and routes, the confirmation streamed
+   with progress and stopped when its client goes away; tests for subset,
    concurrency, partial then repeated confirmation, revoked pairing, Missing, library
    change, nothing-written. (FR-004 to FR-010, FR-017 to FR-031)
 4. **Review UI.** Selection; the four entry points with counts; the dialog (preview,
@@ -86,5 +88,6 @@ docs/operations.md, CLAUDE.md, CHANGELOG.md, scripts/mac-checks/70-spec-015-rese
 | Addition | Why needed | Simpler alternative rejected because |
 |---|---|---|
 | `local_attempts` table | "After a completed local attempt" has no data today | Looking up at confirmation contacts the network and stores matches |
+| A request's own attempt digest | "Settled until the album changes" cannot be read from a decided request, whose revision its own decision changes | Comparing `base_revision` |
 | A second enqueue entry | The existing one resolves and may write | Changing it changes Fix all and the single fix |
 | Preview kept in memory under an id | Thousands of pairs should not travel twice, and confirmation must be a subset | Sending the list back lets the client widen it |

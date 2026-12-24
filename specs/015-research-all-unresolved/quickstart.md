@@ -11,8 +11,10 @@ cargo test -p musaic-api --test research_http
 cargo run -p musaic-cli -- catalog --check
 ```
 
-In the app (server on a scratch config dir, a copy of the synthetic library, an assistant
-paired in memory as the agent tests do):
+In the app. Offline every lookup fails, so a fresh scan previews nothing: use the ignored
+fixture test `research_fixture` (`musaic-api`), which writes a scratch config dir with
+attempts of every outcome, then run the server on it with an assistant paired in memory as
+the agent tests do:
 
 1. Unfiltered Review → "Research all unresolved albums": counts, exclusions, shared fields,
    assistants. Confirm. Compare the library folder and the catalog tables before and after:

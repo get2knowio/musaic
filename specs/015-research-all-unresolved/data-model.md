@@ -5,19 +5,27 @@
 | Column | Meaning |
 |---|---|
 | `album_id` | the album (primary key with `inputs_digest`) |
-| `inputs_digest` | what the attempt was made against: the album's revision inputs |
+| `inputs_digest` | what the attempt was made against: a digest of the database facts a lookup reads (research.md D1) |
 | `outcome` | `matched`, `no_match`, `ambiguous`, `failed` |
 | `reason` | for `failed`: `offline`, `service`, `audio_incomplete`; else null |
-| `at` | when |
+| `cover` | `found`, `none`; null when not known |
+| `unmatched_tracks` | tracks the lookup could not place; null when not known |
+| `at` | when (unix milliseconds) |
 
 Latest row per album is the one read. Completed = digest equals the album's present digest
-and outcome is not `failed`. Moves with the album on rename, merge and adoption; removed
-with it. Kept at most the last three rows per album.
+and outcome is not `failed`; a `failed` outcome never replaces a completed row for the same
+digest. Moves with the album on rename and adoption; removed with it, and by a merge. Kept
+at most three rows per album, the completed row for the present digest never pruned.
 
 ## `work_batches` (changed)
 
-`check_id` nullable; `origin` text not null default `fix_all`, values `fix_all`,
-`research_all`.
+`origin` text not null default `fix_all`, values `fix_all`, `research_all`. `check_id` stays
+`NOT NULL`, empty for `research_all` and read as none.
+
+## `delegated_work` (changed)
+
+`attempt_digest` text, nullable: the digest the request was made against. Null on requests
+from before the upgrade, which are never counted as settled.
 
 ## Question and exclusion (values, not stored)
 

@@ -18,6 +18,8 @@ thiserror.workspace = true
 [dev-dependencies]
 musaic-testdata = { path = "../musaic-testdata" }
 musaic-scan = { path = "../musaic-scan" }
+# Counting statements (tests/research_scope.rs).
+rusqlite = { workspace = true, features = ["trace"] }
 
 [lints]
 workspace = true

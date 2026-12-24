@@ -1,0 +1,768 @@
+//! The `research` operations (spec 015): what a preview says, what a
+//! confirmation queues, and everything it refuses. Albums are seeded row by
+//! row over small folders, each with a recorded lookup, so each case holds
+//! exactly what it names.
+
+mod common;
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::{Arc, Barrier, Mutex};
+
+use common::{FakeClock, Scratch, app_with, hold_restore};
+use musaic_app::App;
+use musaic_app::ops::research::{
+    ConfirmEvent, ConfirmRequest, ConfirmResult, NotConfirmable, Preview, PreviewRequest, Scope,
+};
+use musaic_app::ops::review::{Filter, FilterKind};
+use musaic_app::ops::{Listening, OpError, error::Details};
+use musaic_commands::{Decision, PermissionKind};
+use musaic_db::local_attempts::{self, Attempt, Outcome};
+use musaic_events::{AgentWhat, Event, EventKind, Subscriber, Topic};
+use musaic_services::research_classify::{QuestionKind, Reason};
+use rusqlite::{Connection, params};
+
+const TAKES_WORK: &[PermissionKind] =
+    &[PermissionKind::LibraryRead, PermissionKind::ProposalSubmit];
+
+struct World {
+    app: App,
+    scratch: Scratch,
+    clock: FakeClock,
+    lib: String,
+}
+
+impl World {
+    /// A library folder, no album, no assistant.
+    fn empty() -> World {
+        let clock = FakeClock::new();
+        let c = clock.clone();
+        let (app, scratch) = app_with(move |b| b.clock(c.wall()));
+        let lib = scratch.tmp.path().join("music");
+        std::fs::create_dir_all(&lib).unwrap();
+        app.ops()
+            .library()
+            .set_library_dir(lib.to_str().unwrap())
+            .unwrap();
+        let lib = app.library_dir().unwrap();
+        World {
+            app,
+            scratch,
+            clock,
+            lib,
+        }
+    }
+
+    /// `n` unidentified albums `a000..`, each looked up with no match, and
+    /// one assistant that may take work.
+    fn with_albums(n: usize) -> (World, String) {
+        let w = World::empty();
+        for i in 0..n {
+            w.album(&format!("a{i:03}"));
+        }
+        let pairing = w.pair("helper", TAKES_WORK);
+        (w, pairing)
+    }
+
+    fn conn(&self) -> Connection {
+        musaic_db::open_connection(self.app.db_path()).unwrap()
+    }
+
+    fn folder(&self, id: &str) -> PathBuf {
+        PathBuf::from(&self.lib).join(id)
+    }
+
+    /// An unidentified album with one file and a completed lookup of it.
+    fn album(&self, id: &str) {
+        let dir = self.folder(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("01 One.flac"), b"not audio").unwrap();
+        self.conn()
+            .execute(
+                "INSERT OR IGNORE INTO libraries (path) VALUES (?1)",
+                [&self.lib],
+            )
+            .unwrap();
+        self.conn()
+            .execute(
+                "INSERT INTO albums (id, library_path, path, dir_name, artist, title, \
+                     track_count) VALUES (?1, ?2, ?3, ?1, 'Artist', ?4, 1)",
+                params![id, self.lib, dir.to_str().unwrap(), format!("Title {id}")],
+            )
+            .unwrap();
+        self.looked_up(id, Outcome::NoMatch);
+    }
+
+    fn looked_up(&self, id: &str, outcome: Outcome) {
+        let c = self.conn();
+        let digest = musaic_services::attempt::attempt_digest(&c, id)
+            .unwrap()
+            .unwrap();
+        local_attempts::record(
+            &c,
+            &Attempt {
+                album_id: id.into(),
+                inputs_digest: digest,
+                outcome,
+                reason: None,
+                cover_found: Some(false),
+                unmatched_tracks: Some(0),
+                at: 1,
+            },
+        )
+        .unwrap();
+    }
+
+    fn sql(&self, sql: &str) {
+        self.conn().execute_batch(sql).unwrap();
+    }
+
+    fn matched(&self, id: &str) {
+        self.sql(&format!(
+            "UPDATE albums SET mb_release_group_mbid = 'rg', mb_release_mbid = 'r' \
+             WHERE id = '{id}'"
+        ));
+    }
+
+    fn finding(&self, check: &str, id: &str) {
+        musaic_db::findings::upsert_finding(
+            &self.conn(),
+            check,
+            Some(id),
+            "warn",
+            check,
+            None,
+            "2026-01-01T00:00:00Z",
+        )
+        .unwrap();
+    }
+
+    fn pair(&self, name: &str, scopes: &[PermissionKind]) -> String {
+        self.app
+            .ops()
+            .agent()
+            .create_pairing(name, scopes)
+            .unwrap()
+            .pairing
+            .id
+    }
+
+    fn preview(&self, scope: Scope) -> Preview {
+        self.app
+            .ops()
+            .research()
+            .preview(&PreviewRequest {
+                scope,
+                offset: 0,
+                limit: None,
+            })
+            .unwrap()
+    }
+
+    fn confirm_with(
+        &self,
+        preview: &str,
+        removed: &[&str],
+        hint: Option<&str>,
+        sink: &mut dyn FnMut(ConfirmEvent) -> Listening,
+    ) -> Result<Option<ConfirmResult>, OpError> {
+        self.app.ops().research().confirm(
+            &ConfirmRequest {
+                preview_id: preview.into(),
+                removed: removed.iter().map(|s| s.to_string()).collect(),
+                hint: hint.map(str::to_string),
+            },
+            sink,
+        )
+    }
+
+    fn confirm(&self, preview: &Preview) -> ConfirmResult {
+        self.confirm_with(&preview.preview_id, &[], None, &mut |_| Listening::Yes)
+            .unwrap()
+            .unwrap()
+    }
+
+    fn refused(&self, preview: &str) -> OpError {
+        let mut events = 0;
+        let e = self
+            .confirm_with(preview, &[], None, &mut |_| {
+                events += 1;
+                Listening::Yes
+            })
+            .unwrap_err();
+        assert_eq!(events, 0, "a refusal comes before the first event");
+        e
+    }
+
+    /// `(album, kind)` of every request.
+    fn requests(&self) -> Vec<(String, String)> {
+        let c = self.conn();
+        let mut s = c
+            .prepare("SELECT album_id, kind FROM delegated_work ORDER BY album_id, kind")
+            .unwrap();
+        s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    fn albums_asked(&self) -> BTreeSet<String> {
+        self.requests().into_iter().map(|(a, _)| a).collect()
+    }
+}
+
+fn reason(p: &Preview, reason: Reason) -> u64 {
+    p.exclusions
+        .iter()
+        .find(|e| e.reason == reason)
+        .map_or(0, |e| e.albums)
+}
+
+fn row_ids(p: &Preview) -> Vec<&str> {
+    p.rows.iter().map(|r| r.album_id.as_str()).collect()
+}
+
+fn blocked(r: &ConfirmResult) -> Vec<(&str, &str)> {
+    r.blocked_albums
+        .iter()
+        .map(|a| (a.album_id.as_str(), a.reason.as_str()))
+        .collect()
+}
+
+fn is_conflict(e: &OpError, details: &Details) -> bool {
+    matches!(e, OpError::Conflict { details: Some(d), .. } if d == details)
+}
+
+// ---------- preview ----------
+
+#[test]
+fn a_preview_counts_lists_and_says_what_is_left_out() {
+    let (w, _) = World::with_albums(10);
+    // Artwork on a matched album; one Missing, one never looked up, one with
+    // nothing open.
+    w.matched("a001");
+    w.finding("no-cover-art", "a001");
+    w.sql("UPDATE albums SET missing_since = 't' WHERE id = 'a002'");
+    w.sql("DELETE FROM local_attempts WHERE album_id = 'a003'");
+    w.matched("a004");
+
+    let ops = w.app.ops();
+    let research = ops.research();
+    let p = w.preview(Scope::All);
+    assert_eq!(p.albums, 7);
+    assert_eq!(p.questions.identification, 6);
+    assert_eq!(p.questions.artwork, 1);
+    assert_eq!(p.questions.metadata, 0);
+    assert_eq!(p.already_requested, 0);
+    assert_eq!(reason(&p, Reason::Missing), 1);
+    assert_eq!(reason(&p, Reason::NoAttempt), 1);
+    assert_eq!(p.exclusions.len(), 2);
+    assert_eq!(
+        p.exclusions[0].sample[0],
+        ("a002".into(), "Title a002".into())
+    );
+    assert_eq!(p.not_confirmable, None);
+    assert_eq!(p.hint_limit, 1000);
+    assert_eq!(
+        p.shared,
+        [
+            "album_title",
+            "artist",
+            "track_titles",
+            "file_names",
+            "hint"
+        ]
+    );
+
+    let window = research
+        .preview(&PreviewRequest {
+            scope: Scope::All,
+            offset: 2,
+            limit: Some(3),
+        })
+        .unwrap();
+    assert_eq!(row_ids(&window), &row_ids(&p)[2..5]);
+    assert_eq!(window.albums, p.albums);
+    assert_eq!(window.questions, p.questions);
+    assert_eq!(window.preview_id, p.preview_id);
+    assert!(w.requests().is_empty(), "a preview queues nothing");
+}
+
+#[test]
+fn each_scope_asks_about_its_albums_only() {
+    let (w, _) = World::with_albums(5);
+    w.matched("a001");
+    w.finding("no-cover-art", "a001");
+    let filter = Filter {
+        kind: FilterKind::Check,
+        check: Some("no-cover-art".into()),
+        album: None,
+    };
+    assert_eq!(row_ids(&w.preview(Scope::Matching(filter))), ["a001"]);
+    let selected = Scope::Selected(vec!["a003".into(), "a002".into()]);
+    assert_eq!(row_ids(&w.preview(selected)), ["a002", "a003"]);
+    assert_eq!(row_ids(&w.preview(Scope::Album("a004".into()))), ["a004"]);
+    assert_eq!(w.preview(Scope::All).albums, 5);
+
+    let ask = |scope| {
+        w.app.ops().research().preview(&PreviewRequest {
+            scope,
+            offset: 0,
+            limit: None,
+        })
+    };
+    for scope in [
+        Scope::Album("gone".into()),
+        Scope::Selected(vec!["a001".into(), "gone".into()]),
+    ] {
+        assert!(matches!(ask(scope), Err(OpError::InvalidInput { .. })));
+    }
+    let (bare, _scratch) = common::app();
+    let e = bare
+        .ops()
+        .research()
+        .preview(&PreviewRequest {
+            scope: Scope::All,
+            offset: 0,
+            limit: None,
+        })
+        .unwrap_err();
+    assert!(matches!(e, OpError::NoLibrary { .. }), "{e:?}");
+}
+
+#[test]
+fn a_preview_that_cannot_be_confirmed_says_why_and_answers_during_other_work() {
+    let w = World::empty();
+    w.album("a000");
+    let none = w.preview(Scope::All);
+    assert_eq!(none.not_confirmable, Some(NotConfirmable::NoAssistant));
+    assert_eq!(none.albums, 1, "it still says what would be asked");
+
+    w.pair("helper", TAKES_WORK);
+    w.confirm(&w.preview(Scope::All));
+    let again = w.preview(Scope::All);
+    assert_eq!(again.already_requested, 1);
+    assert_eq!(again.not_confirmable, Some(NotConfirmable::NothingEligible));
+
+    let _work = w.app.gate().begin_work().unwrap();
+    assert_eq!(w.preview(Scope::All).albums, 1);
+}
+
+#[test]
+fn the_assistants_are_listed_with_what_each_may_do() {
+    let w = World::empty();
+    w.album("a000");
+    let may = w.pair("may", TAKES_WORK);
+    let refuses = w.pair("refuses", TAKES_WORK);
+    let reads = w.pair("reads", &[PermissionKind::LibraryRead]);
+    let gone = w.pair("gone", TAKES_WORK);
+    let ops = w.app.ops();
+    let agent = ops.agent();
+    agent
+        .set_policy(
+            &refuses,
+            &[(PermissionKind::ProposalSubmit, Decision::Refuse)],
+        )
+        .unwrap();
+    agent.revoke_pairing(&gone).unwrap();
+
+    let p = w.preview(Scope::All);
+    let listed: Vec<(&str, bool, bool)> = p
+        .assistants
+        .iter()
+        .map(|a| (a.pairing_id.as_str(), a.may_take_work, a.listening))
+        .collect();
+    assert_eq!(listed.len(), 3, "{listed:?}");
+    for (id, expect) in [(&may, true), (&refuses, false), (&reads, false)] {
+        assert!(listed.contains(&(id.as_str(), expect, false)), "{listed:?}");
+    }
+    let permission = |id: &str, kind| {
+        let a = p.assistants.iter().find(|a| a.pairing_id == id).unwrap();
+        a.permissions.iter().find(|(k, _)| *k == kind).unwrap().1
+    };
+    assert_eq!(
+        permission(&refuses, PermissionKind::ProposalSubmit),
+        Decision::Refuse
+    );
+    assert_eq!(
+        permission(&reads, PermissionKind::ProposalSubmit),
+        Decision::Refuse
+    );
+    assert_eq!(
+        permission(&may, PermissionKind::ProposalSubmit),
+        Decision::Allow
+    );
+    assert!(
+        w.requests().is_empty(),
+        "adding an assistant queues nothing"
+    );
+}
+
+#[test]
+fn what_is_stored_for_a_request_is_what_the_preview_says_is_shared_and_no_path() {
+    let (w, _) = World::with_albums(1);
+    let p = w.preview(Scope::All);
+    w.confirm_with(&p.preview_id, &[], Some("the 1990 pressing"), &mut |_| {
+        Listening::Yes
+    })
+    .unwrap();
+    let input: String = w
+        .conn()
+        .query_row("SELECT input_json FROM delegated_work", [], |r| r.get(0))
+        .unwrap();
+    let stored: serde_json::Value = serde_json::from_str(&input).unwrap();
+    let keys = |v: &serde_json::Value| -> BTreeSet<String> {
+        v.as_object().unwrap().keys().cloned().collect()
+    };
+    let expect =
+        |names: &[&str]| -> BTreeSet<String> { names.iter().map(|s| s.to_string()).collect() };
+    // Beyond the shared fields: the schema, and ids that only name the album
+    // and its tracks to the app.
+    assert_eq!(
+        keys(&stored),
+        expect(&[
+            "schemaVersion",
+            "albumId",
+            "title",
+            "artist",
+            "hint",
+            "tracks"
+        ])
+    );
+    assert_eq!(
+        keys(&stored["tracks"][0]),
+        expect(&["trackId", "fileName", "title"])
+    );
+    assert_eq!(stored["tracks"][0]["fileName"], "01 One.flac");
+    let library = w.scratch.tmp.path().to_string_lossy().into_owned();
+    for text in [input, format!("{p:?}")] {
+        assert!(!text.contains(&library), "{text}");
+        assert!(!text.contains(&w.lib), "{text}");
+    }
+}
+
+// ---------- confirm ----------
+
+#[test]
+fn a_confirmation_queues_what_is_still_to_ask_and_nothing_more() {
+    let (w, _) = World::with_albums(5);
+    w.sql("DELETE FROM local_attempts WHERE album_id = 'a004'");
+    let p = w.preview(Scope::All);
+    assert_eq!(row_ids(&p), ["a000", "a001", "a002", "a003"]);
+    // After the preview: one more album becomes eligible, one goes Missing,
+    // one is identified, one is held by an unfinished conversion.
+    w.looked_up("a004", Outcome::NoMatch);
+    w.sql("UPDATE albums SET missing_since = 't' WHERE id = 'a001'");
+    w.matched("a002");
+    unfinished_conversion(&w, "a003");
+
+    let result = w.confirm(&p);
+    assert_eq!(
+        (result.queued, result.settled, result.blocked, result.failed),
+        (1, 1, 2, 0),
+        "{result:?}"
+    );
+    assert_eq!(blocked(&result), [("a001", "missing"), ("a003", "held")]);
+    assert_eq!(w.requests(), [("a000".into(), "metadata.identify".into())]);
+    let batch = result.batch_id.unwrap();
+    let ops = w.app.ops();
+    let batches = ops.jobs().research_batches().unwrap();
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches[0].batch_id, batch);
+    assert_eq!(batches[0].check_id, None);
+    assert!(!batches[0].unfinished);
+}
+
+fn unfinished_conversion(w: &World, album: &str) {
+    let logs = musaic_services::multi_disc_convert::log_dir(&w.scratch.config);
+    std::fs::create_dir_all(&logs).unwrap();
+    musaic_fsops::conversion_log::Record {
+        path: logs.join("invented.json"),
+        kind: "folder".into(),
+        started_at: "2030-01-01T00:00:00Z".into(),
+        finished_at: None,
+        library_path: w.lib.clone(),
+        album_id_before: album.into(),
+        album_id_expected: album.into(),
+        album_id_after: None,
+        folder_before: w.folder(album).to_string_lossy().into_owned(),
+        folder_name_before: "x".into(),
+        folder_name_after: "x".into(),
+        template: String::new(),
+        dir_template: String::new(),
+        track_total: 0,
+        files: Vec::new(),
+        attempts: Vec::new(),
+        members: Vec::new(),
+        folders: Vec::new(),
+        orphan_rows: Vec::new(),
+        abandoned_at: None,
+    }
+    .save()
+    .unwrap();
+}
+
+#[test]
+fn a_change_of_who_may_take_work_refuses_and_queues_nothing() {
+    let (w, helper) = World::with_albums(2);
+    let ops = w.app.ops();
+    let agent = ops.agent();
+    let changed = |w: &World, id: &str| {
+        let e = w.refused(id);
+        assert!(is_conflict(&e, &Details::AssistantsChanged), "{e:?}");
+        assert!(w.requests().is_empty());
+    };
+
+    let p = w.preview(Scope::All);
+    agent
+        .set_policy(&helper, &[(PermissionKind::LibraryRead, Decision::Refuse)])
+        .unwrap();
+    changed(&w, &p.preview_id);
+    agent
+        .set_policy(&helper, &[(PermissionKind::LibraryRead, Decision::Allow)])
+        .unwrap();
+
+    let p = w.preview(Scope::All);
+    let second = w.pair("second", TAKES_WORK);
+    changed(&w, &p.preview_id);
+
+    let p = w.preview(Scope::All);
+    agent.revoke_pairing(&second).unwrap();
+    changed(&w, &p.preview_id);
+
+    let p = w.preview(Scope::All);
+    agent.revoke_pairing(&helper).unwrap();
+    changed(&w, &p.preview_id);
+    // With nobody to take it, a preview of that state cannot be confirmed
+    // either.
+    changed(&w, &w.preview(Scope::All).preview_id);
+
+    // One that cannot take work, added after, changes nothing.
+    w.pair("third", TAKES_WORK);
+    let p = w.preview(Scope::All);
+    w.pair("reader", &[PermissionKind::LibraryRead]);
+    assert_eq!(w.confirm(&p).queued, 2);
+}
+
+#[test]
+fn another_library_or_a_restored_database_refuses() {
+    let (w, _) = World::with_albums(2);
+    let p = w.preview(Scope::All);
+    let other = w.scratch.tmp.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    w.app
+        .ops()
+        .library()
+        .set_library_dir(other.to_str().unwrap())
+        .unwrap();
+    let e = w.refused(&p.preview_id);
+    assert!(is_conflict(&e, &Details::LibraryChanged), "{e:?}");
+
+    let (w, _) = World::with_albums(2);
+    let ops = w.app.ops();
+    let database = ops.database();
+    let snapshot = database.create_snapshot().unwrap();
+    let p = w.preview(Scope::All);
+    database.restore_snapshot(&snapshot.filename).unwrap();
+    let e = w.refused(&p.preview_id);
+    assert!(is_conflict(&e, &Details::LibraryChanged), "{e:?}");
+    assert!(w.requests().is_empty());
+}
+
+#[test]
+fn an_unknown_expired_or_evicted_preview_is_gone_and_a_restore_is_busy() {
+    let (w, _) = World::with_albums(10);
+    let gone = |e: OpError| assert!(matches!(e, OpError::Gone { .. }), "{e:?}");
+    gone(w.refused("nothing"));
+
+    let p = w.preview(Scope::All);
+    w.clock.advance(15 * 60);
+    gone(w.refused(&p.preview_id));
+
+    let first = w.preview(Scope::Album("a000".into()));
+    for i in 1..9 {
+        w.preview(Scope::Album(format!("a{i:03}")));
+    }
+    gone(w.refused(&first.preview_id));
+
+    let p = w.preview(Scope::All);
+    {
+        let _restore = hold_restore(&w.app);
+        let e = w.refused(&p.preview_id);
+        assert!(matches!(e, OpError::Busy { .. }), "{e:?}");
+    }
+    assert!(w.requests().is_empty());
+    w.clock.advance(14 * 60);
+    assert_eq!(w.confirm(&p).queued, 10);
+}
+
+#[test]
+fn removed_albums_are_not_sent_and_a_renamed_album_is_the_same_album() {
+    let (w, _) = World::with_albums(4);
+    let p = w.preview(Scope::All);
+    for (old, new) in [("a001", "b001"), ("a002", "b002")] {
+        w.sql(&format!(
+            "UPDATE albums SET id = '{new}' WHERE id = '{old}'"
+        ));
+        w.app.bus().publish(&Event::AlbumRenamed {
+            old_album_id: old.into(),
+            new_album_id: new.into(),
+        });
+    }
+    // Removed by the old id and by the new one.
+    let result = w
+        .confirm_with(&p.preview_id, &["a002", "a003"], None, &mut |_| {
+            Listening::Yes
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.queued, 2, "{result:?}");
+    assert_eq!(
+        w.albums_asked(),
+        BTreeSet::from(["a000".to_string(), "b001".to_string()])
+    );
+    assert_eq!(result.blocked + result.settled + result.failed, 0);
+}
+
+#[test]
+fn a_hint_is_stored_whole_or_refused() {
+    let (w, _) = World::with_albums(1);
+    let p = w.preview(Scope::All);
+    let long = "é".repeat(1001);
+    let e = w
+        .confirm_with(&p.preview_id, &[], Some(&long), &mut |_| Listening::Yes)
+        .unwrap_err();
+    assert!(
+        matches!(&e, OpError::InvalidInput { field, message } if field == "hint" && message.contains("1000")),
+        "{e:?}"
+    );
+    assert!(w.requests().is_empty());
+    let whole = "é".repeat(1000);
+    w.confirm_with(&p.preview_id, &[], Some(&whole), &mut |_| Listening::Yes)
+        .unwrap();
+    let input: String = w
+        .conn()
+        .query_row("SELECT input_json FROM delegated_work", [], |r| r.get(0))
+        .unwrap();
+    let stored: serde_json::Value = serde_json::from_str(&input).unwrap();
+    assert_eq!(stored["hint"], serde_json::json!(whole));
+}
+
+// ---------- repeated and concurrent ----------
+
+#[test]
+fn two_confirmations_at_once_leave_one_request_per_album_and_kind() {
+    let (w, _) = World::with_albums(40);
+    let p = w.preview(Scope::All);
+    let barrier = Barrier::new(2);
+    let results: Vec<ConfirmResult> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..2)
+            .map(|_| {
+                s.spawn(|| {
+                    barrier.wait();
+                    w.confirm(&p)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    assert_eq!(w.requests().len(), 40);
+    assert_eq!(results.iter().map(|r| r.queued).sum::<u64>(), 40);
+    assert_eq!(results.iter().map(|r| r.already_requested).sum::<u64>(), 40);
+}
+
+#[test]
+fn a_run_that_loses_its_listener_stops_and_confirming_again_completes_it() {
+    let (w, _) = World::with_albums(8);
+    let p = w.preview(Scope::All);
+    let mut events = Vec::new();
+    let answer = w
+        .confirm_with(&p.preview_id, &[], None, &mut |e| {
+            events.push(e.clone());
+            match e {
+                ConfirmEvent::Progress { done: 3, .. } => Listening::Gone,
+                _ => Listening::Yes,
+            }
+        })
+        .unwrap();
+    assert_eq!(answer, None);
+    assert!(matches!(
+        &events[0],
+        ConfirmEvent::Start {
+            batch_id: Some(_),
+            total: 8
+        }
+    ));
+    assert_eq!(events.len(), 4);
+    assert_eq!(w.requests().len(), 3);
+    let ops = w.app.ops();
+    let batches = ops.jobs().research_batches().unwrap();
+    assert!(batches[0].unfinished);
+
+    let rest = w.confirm(&p);
+    assert_eq!((rest.queued, rest.already_requested), (5, 3), "{rest:?}");
+    assert_eq!(rest.queued + rest.already_requested, p.questions.total());
+    assert_eq!(w.requests().len(), 8);
+}
+
+#[test]
+fn a_long_run_publishes_by_the_page_and_stops_when_the_assistants_change() {
+    let (w, _) = World::with_albums(130);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    w.app.bus().register(
+        Topic::Kind(EventKind::AgentStateChanged),
+        Subscriber::from_fn(move |event| {
+            if let Event::AgentStateChanged {
+                what: AgentWhat::Work,
+                ids,
+            } = event
+            {
+                sink.lock().unwrap().push(ids.len());
+            }
+            Ok(())
+        })
+        .key("research-work-events")
+        .name("research-work-events"),
+    );
+    let p = w.preview(Scope::All);
+    assert_eq!(w.confirm(&p).queued, 130);
+    // A page at the 128th request and the rest at the end, not one event per
+    // request.
+    let pages = seen.lock().unwrap().clone();
+    assert!(pages.len() <= 3, "{pages:?}");
+    assert_eq!(pages.iter().sum::<usize>(), 130, "{pages:?}");
+
+    let (w, helper) = World::with_albums(6);
+    let p = w.preview(Scope::All);
+    let result = w
+        .confirm_with(&p.preview_id, &[], None, &mut |e| {
+            if matches!(e, ConfirmEvent::Progress { done: 2, .. }) {
+                w.app.ops().agent().revoke_pairing(&helper).unwrap();
+            }
+            Listening::Yes
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!((result.queued, result.blocked), (2, 4), "{result:?}");
+    assert!(
+        blocked(&result)
+            .iter()
+            .all(|(_, why)| *why == "assistants_changed")
+    );
+    assert_eq!(w.requests().len(), 2);
+}
+
+#[test]
+fn a_question_asked_already_is_counted_and_not_asked_twice() {
+    let (w, _) = World::with_albums(2);
+    w.matched("a001");
+    w.finding("no-cover-art", "a001");
+    let first = w.preview(Scope::Album("a001".into()));
+    assert_eq!(first.rows[0].questions[0].kind, QuestionKind::Artwork);
+    w.confirm(&first);
+    let all = w.preview(Scope::All);
+    assert_eq!(all.already_requested, 1);
+    let result = w.confirm(&all);
+    assert_eq!((result.queued, result.already_requested), (1, 1));
+}

@@ -11,6 +11,7 @@ pub mod fixes;
 pub(crate) mod image;
 pub mod jobs;
 pub mod library;
+pub mod research;
 pub mod review;
 pub mod settings;
 pub mod system;
@@ -72,6 +73,8 @@ fn refusal_keys(details: &Details) -> Map<String, Value> {
             unfinished: Some(save),
         } => json!({"reason": "album_busy", "busy": "unfinished_save", "save_id": save}),
         Details::OtherLibrary => json!({"reason": "other_library"}),
+        Details::LibraryChanged => json!({"reason": "library_changed"}),
+        Details::AssistantsChanged => json!({"reason": "assistants_changed"}),
         Details::Refusal(_) | Details::ExistingJob { .. } | Details::OpenFindings { .. } => {
             json!({})
         }

@@ -60,8 +60,8 @@ pub use state::{
 pub use work::WorkSnapshot;
 
 use routes::{
-    agent, album_saves, analyze, checks, editions, fixes, jobs, library, preview, review, settings,
-    system, tags,
+    agent, album_saves, analyze, checks, editions, fixes, jobs, library, preview, research, review,
+    settings, system, tags,
 };
 
 /// Python app routes registered as `501 Not Implemented` (method, path in the
@@ -172,6 +172,16 @@ pub const EXTRA_ROUTES: &[(&str, &str, &str)] = &[
         "POST",
         RESEARCH_BATCH_CANCEL_ROUTE,
         "cancel every waiting or held request of a research batch in one action (spec 006); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::research::PREVIEW_ROUTE,
+        "what researching the unresolved albums of a scope would ask, writing nothing; a read sent as a POST for its body (spec 015); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::research::CONFIRM_ROUTE,
+        "queue the research requests a preview listed, applying nothing (spec 015); not a route of the Python app",
     ),
     (
         "POST",
@@ -737,6 +747,8 @@ fn routes() -> (Router<AppState>, Vec<RouteRow>) {
             RESEARCH_BATCH_CANCEL_ROUTE,
             post(jobs::cancel_research_batch),
         )
+        .route(routes::research::PREVIEW_ROUTE, post(research::preview))
+        .route(routes::research::CONFIRM_ROUTE, post(research::confirm))
         .route(
             RESEARCH_GROUP_CANCEL_ROUTE,
             post(jobs::cancel_research_group),
