@@ -1,0 +1,14 @@
+{
+  "processor": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+  "processors": 4,
+  "memory_kib": 16473148,
+  "scratch_filesystem": "ext4",
+  "os": "Linux",
+  "kernel": "6.18.44-fc-v5705",
+  "container": true,
+  "rustc": "1.99.1",
+  "rusqlite": "0.42.0",
+  "libsqlite3_sys": "0.40.0",
+  "sqlite": "3.54.1 (bundled)",
+  "redb": "5.0.1"
+}

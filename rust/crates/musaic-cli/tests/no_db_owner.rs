@@ -64,7 +64,7 @@ fn closure(meta: &serde_json::Value, krate: &str) -> BTreeSet<String> {
 fn cli_links_no_database_or_app() {
     let meta = metadata();
     let c = closure(&meta, "musaic-cli");
-    for banned in ["musaic-db", "rusqlite", "musaic-app", "musaic-api"] {
+    for banned in ["musaic-db", "rusqlite", "redb", "musaic-app", "musaic-api"] {
         assert!(
             !c.contains(banned),
             "musaic-cli must not depend on {banned}"
@@ -82,4 +82,17 @@ fn contract_crate_is_a_leaf() {
             "musaic-commands must not depend on {banned}"
         );
     }
+}
+
+#[test]
+fn the_app_links_no_measurement_crate() {
+    let meta = metadata();
+    for app in ["musaic-app", "musaic-api", "musaic-desktop", "musaic-cli"] {
+        let c = closure(&meta, app);
+        for banned in ["musaic-store-bench", "redb"] {
+            assert!(!c.contains(banned), "{app} must not depend on {banned}");
+        }
+    }
+    // The closure does see what a crate depends on, so the check can fail.
+    assert!(closure(&meta, "musaic-store-bench").contains("musaic-db"));
 }
