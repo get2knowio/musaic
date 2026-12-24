@@ -55,15 +55,15 @@ requirement FR-019.
 ## The inventory
 
 The table below has one row per row of `musaic_api::route_table()`, in registration order.
-**124 rows**: 64 routes of the Python app (its one-album apply stream and cover upload, which
+**126 rows**: 64 routes of the Python app (its one-album apply stream and cover upload, which
 wrote without a preview, are withdrawn; its provider list, queue resume, job retry and
 acted-on routes are removed: Musaic has no built-in model, research goes to an assistant
-the user added; its `GET /api/scan/stream`, which started a scan on connect, is retired), the 58 `EXTRA_ROUTES` (the agent bridge's routes among them), and 2 routing aliases
-(`DELETE /api/ai/jobs/stream`, `POST /api/ai/jobs/active/{album_id}`). **120 rows are
+the user added; its `GET /api/scan/stream`, which started a scan on connect, is retired), the 60 `EXTRA_ROUTES` (the agent bridge's routes among them), and 2 routing aliases
+(`DELETE /api/ai/jobs/stream`, `POST /api/ai/jobs/active/{album_id}`). **122 rows are
 operation-bearing** (each names exactly one operation, which `operations_inventory.rs`
 checks); 4 are HTTP face only (the two aliases and the two static-file routes).
-**8 rows are streamed**: the scan (`scan.follow`), 3 runs (analyze, quick-fix-all and
-the conversion, which streams only when asked) and 4 feeds (library events, fingerprint
+**9 rows are streamed**: the scan (`scan.follow`), 4 runs (analyze, quick-fix-all, the
+research confirmation and the conversion, which streams only when asked) and 4 feeds (library events, fingerprint
 pool, check runs, research requests as job cards). `apply.apply_changes` and
 `apply.upload_cover` are operations no route calls: the collector's changes are written by an
 approved save (`album_saves`).
@@ -169,9 +169,11 @@ is `{*full_path}` and a path parameter keeps its name). Further cells are free t
 | `GET` | `/api/research/groups/{group}` | jobs | thin adapter | jobs | `jobs.research_items` | Work and result summaries for one desktop review group | Database failure | no | desktop |
 | `POST` | `/api/research/{id}/preview/{digest}` | jobs | thin adapter | jobs | `jobs.research_preview` | Current diff and preview digest | Stale context, verification pending | no | desktop |
 | `POST` | `/api/research/{id}/decision` | jobs | thin adapter | jobs; a metadata proposal applied or discarded stamps the album's `metadata_ai_acted_on_at` (the album panel's Reviewed row) and publishes `AlbumTagsChanged` of that field | `jobs.research_decide` | Apply, discard or retry outcome | Stale revision, partial write | no | desktop |
-| `GET` | `/api/research/batches` | jobs | thin adapter | reads rows only: every batch with a request left, any library epoch, newest first; counts by state derived from the items; `unfinished` when the run that made it neither finished nor still runs | `jobs.research_batches` | Vec of BatchSummary | Internal | no | default |
+| `GET` | `/api/research/batches` | jobs | thin adapter | reads rows only: every batch with a request left, any library epoch, newest first, each with its `origin` (`fix_all` or `research_all`; a research-all batch has no `checkId`); counts by state derived from the items; `unfinished` when the run that made it neither finished nor still runs | `jobs.research_batches` | Vec of BatchSummary | Internal | no | default |
 | `GET` | `/api/research/batches/{batch_id}` | jobs | thin adapter | reads rows only: the batch and every item (any epoch and state; Missing albums listed) | `jobs.research_batch` | BatchDetail | NotFound, Internal | no | default |
 | `POST` | `/api/research/batches/{batch_id}/cancel` | jobs | carries behaviour | guard; every queued, claimed or running item of the batch cancelled in one transaction (an audit, outbox and event-history row each); awaiting review and finished items untouched; `AgentStateChanged(work)` after the commit | `jobs.cancel_research_batch` | BatchCancelled (BatchSummary and `cancelled`) | Busy, NotFound, Internal | no | guard, batch (404), cancel |
+| `POST` | `/api/research/preview` | research | thin adapter | library check; one consistent read of the scope's albums, classified into questions and exclusions; the list is kept in memory under `preview_id` (15 minutes, the last 8); no guard, no write, no event, no request to anyone | `research.preview` | Preview | NoLibrary, InvalidInput (unknown album), Internal | no | body 422 (an unknown key is refused), library, scope |
+| `POST` | `/api/research/confirm` | research | thin adapter | guard; the kept preview, then the library and database epoch, the assistants that may take work and the hint; the albums are classified again and at most what the preview listed is queued, one transaction per request (audit, outbox and event rows; the batch row with the first); the assistants are read again before each; `AgentStateChanged(work)` published every 128 requests and at the end; `finished_at` written only when the run reaches its end; nothing is resolved or applied | `research.confirm` | ConfirmResult (`None` when the client went away) | Busy, Gone (unknown or expired preview), Conflict (`library_changed`, `assistants_changed`), InvalidInput (hint), Internal | run | body 422, guard, preview (410), library (409), assistants (409), hint (422), then the stream |
 | `POST` | `/api/ai/jobs/{job_id}/cancel` | jobs | carries behaviour | guard; every queued, claimed or running item of one job card (group id, old group id, or the old job id its requests name) cancelled in one transaction, as "Cancel research" does (an audit, outbox and event-history row each); awaiting review and finished items untouched; `AgentStateChanged(work)` after the commit (FR-036) | `jobs.cancel_research_group` | GroupCancelled (`id`, `cancelled`) | Busy, NotFound, Conflict (nothing waiting or held, or an old job's history record), Internal | no | guard, card (404), cancel (409) |
 | `GET` | `/api/review` | review | thin adapter | reads only, in one read transaction: open findings, research requests of the current epoch and folder, pending permission requests and each check's last finished run, folded into one row per album, group rows and counts; no guard, no event; a part that cannot be read is named in `incomplete` and the rest is given | `review.snapshot` | ReviewSnapshot | Internal | no | default |
 | `GET` | `/api/ai/jobs` | jobs | thin adapter | the research requests as job cards (one per request group, in the Python app's job shape) and the history records of old jobs; status list splitting (values not trimmed; the HTTP face splits, the operation takes a slice); body construction; a card whose requests all belong to a batch is left out (the batch is listed by `/api/research/batches`) | `jobs.list` | Vec of Job | Internal | no | default |
@@ -423,6 +425,12 @@ take the guard before the meaning validation, listed per row and below).
   parsing, then 409 for a restore, 404 for an unknown check and 409 with `open` when the
   confirmed number is not what is open); a database failure before the first item stays an
   `error` item.
+- Researching unresolved albums (spec 015) is two operations. `research.preview` takes no work
+  guard, because it writes nothing and must answer while other work runs; `research.confirm`
+  does, as every writer of requests does. Neither resolves anything: both classify albums by
+  what local lookups already recorded. The confirmation's refusals are statuses before the
+  first event, and none of them queues anything; a client that goes away stops the run, what
+  was queued stays, and confirming again completes it.
 - The conversion is the ninth streamed operation: `convert_multi_disc(finding_id, digest,
   Option<sink>)` returns its answer, and the sink hears `Started` (the guard is held; always
   first, so the HTTP face can tell a restore's 409 from a refusal that is an item), then

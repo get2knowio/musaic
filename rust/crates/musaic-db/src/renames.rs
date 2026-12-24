@@ -34,7 +34,7 @@ pub struct DirMigration {
 /// that refers to the album by id, in one transaction with foreign keys
 /// deferred to COMMIT.
 ///
-/// Tables holding an album id (schema v24). This is the one inventory: a
+/// Tables holding an album id (schema v26). This is the one inventory: a
 /// table added later that refers to albums by id belongs here, in
 /// [`ALBUM_ID_HOLDERS`], and in the merge column with a decision.
 ///
@@ -49,6 +49,7 @@ pub struct DirMigration {
 /// | research_history (v24) | no (plain column) | yes (`album_path` is a display copy and keeps the old text) | repointed |
 /// | agent_proposals (v21) | no (plain column) | yes, and expired ([`moved_agent_rows`]) | repointed and expired, as in a rename |
 /// | agent_changes (v21) | no (plain column; the after-image's `albumId` too) | yes, both | repointed, both |
+/// | local_attempts (v26) | yes, ON UPDATE / DELETE CASCADE | by the cascade | deleted for every member and the survivor |
 /// | check_inputs (v19) | no | no: the new id has no inputs, so the sweep checks it again, and prunes the old id's rows | deleted for every member and the survivor |
 /// | check_runs.scope | no (JSON text of ids) | no: a historical record of what a run covered | no, for the same reason |
 ///
@@ -175,11 +176,12 @@ pub(crate) fn moved_research(conn: &Connection, old_id: &str, new_id: &str) -> R
 /// Every table besides `albums` that refers to an album by id. A row in one
 /// of them under an id no album has is left over from an album that was
 /// removed; moving another album onto that id would merge the two.
-pub const ALBUM_ID_HOLDERS: [&str; 10] = [
+pub const ALBUM_ID_HOLDERS: [&str; 11] = [
     "track_fingerprints",
     "track_tags",
     "album_blocked_mb_release_groups",
     "fingerprint_rejects",
+    "local_attempts",
     "check_findings",
     "delegated_work",
     "research_history",

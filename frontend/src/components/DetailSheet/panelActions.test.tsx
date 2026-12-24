@@ -11,6 +11,7 @@ import AlbumPanel from "./index";
 import BackupPanel from "@/pages/SettingsBackup";
 import { ACTION_EFFECTS } from "@/lib/actionEffects";
 import { makeAlbum } from "@/test/fixtures";
+import { preview } from "@/components/ResearchAllDialog/harness";
 import type { Album, AppConfig } from "@/lib/types";
 
 const track = {
@@ -129,5 +130,32 @@ describe("Settings, Backup", () => {
     expect(screen.getByRole("button", { name: /Back up catalog database/ })).toHaveAccessibleDescription(
       ACTION_EFFECTS.backup.statement,
     );
+  });
+});
+
+describe("asking about one album (spec 015)", () => {
+  it("opens the same preview for the album, and asks nothing until confirmed", async () => {
+    const calls = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/research/preview") {
+        return new Response(JSON.stringify(preview()), { headers: { "content-type": "application/json" } });
+      }
+      void init;
+      return new Response('{"detail":"not found"}', { status: 404 });
+    });
+    vi.stubGlobal("fetch", calls);
+    const panel = renderPanel(makeAlbum({ id: "here", title: "Here" }));
+    fireEvent.click(within(panel).getByRole("button", { name: "Research this album…" }));
+    await screen.findByRole("dialog", { name: "Research this album" });
+    await screen.findByText("1 album, 1 request");
+    const posts = calls.mock.calls.filter((c) => c[1]?.method === "POST");
+    expect(posts.map((c) => c[0])).toEqual(["/api/research/preview"]);
+    expect(JSON.parse(String(posts[0]![1]!.body)).scope).toEqual({ kind: "album", album_id: "here" });
+    // The single request is as before.
+    expect(within(panel).getByRole("button", { name: "Request research…", hidden: true })).toBeInTheDocument();
+  });
+
+  it("is not offered for a Missing album", () => {
+    const panel = renderPanel(makeAlbum({ id: "gone", title: "Gone", missing_since: "2026-01-02T00:00:00Z" }));
+    expect(within(panel).queryByRole("button", { name: "Research this album…" })).toBeNull();
   });
 });

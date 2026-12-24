@@ -512,6 +512,36 @@ pub fn best_fit_release<'a>(
     listing.usable.iter().min_by_key(|r| fit(r, flac))
 }
 
+/// Whether two or more releases fit the album equally well (the same
+/// `count_gap` and `unpaired`, the best there is) and name different
+/// tracklists. Two pressings of one tracklist are not a question.
+pub fn equal_fits_differ(listing: &Listing, flac: &[crate::source::FlacTrack]) -> bool {
+    let fits: Vec<(Fit, &ListedRelease)> =
+        listing.usable.iter().map(|r| (fit(r, flac), r)).collect();
+    let Some(best) = fits.iter().map(|(f, _)| (f.count_gap, f.unpaired)).min() else {
+        return false;
+    };
+    let tracklist = |r: &ListedRelease| -> Vec<String> {
+        r.tracks
+            .iter()
+            .map(|t| {
+                t.title
+                    .to_lowercase()
+                    .split(|c: char| !c.is_alphanumeric())
+                    .filter(|w| !w.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect()
+    };
+    let mut equal = fits
+        .iter()
+        .filter(|(f, _)| (f.count_gap, f.unpaired) == best)
+        .map(|(_, r)| tracklist(r));
+    let first = equal.next();
+    equal.any(|other| Some(&other) != first.as_ref())
+}
+
 /// The album-level fields of a release-group lookup
 /// (`GET /ws/2/release-group/{mbid}?fmt=json&inc=artist-credits+tags`).
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -825,4 +855,48 @@ pub fn find_release_for_fix(
         _ => FixAnchor::NotConfident,
     };
     FixSearch { matched, anchor }
+}
+
+#[cfg(test)]
+mod tie_tests {
+    use super::*;
+
+    fn listing(releases: &[&[&str]]) -> Listing {
+        Listing {
+            listed: releases.len(),
+            usable: releases
+                .iter()
+                .enumerate()
+                .map(|(n, titles)| ListedRelease {
+                    id: n.to_string(),
+                    date_key: "2001".into(),
+                    title: None,
+                    artist: None,
+                    artist_sort: None,
+                    tracks: titles
+                        .iter()
+                        .zip(1..)
+                        .map(|(t, position)| MbTrack {
+                            position,
+                            title: (*t).into(),
+                            length_ms: None,
+                            artist: None,
+                            recording_mbid: None,
+                        })
+                        .collect(),
+                })
+                .collect(),
+            earliest_year: None,
+        }
+    }
+
+    #[test]
+    fn equal_fits_with_different_tracklists_are_a_question_pressings_are_not() {
+        let differ = listing(&[&["Dusk", "Dawn"], &["Dusk", "Daybreak"]]);
+        assert!(equal_fits_differ(&differ, &[]));
+        let pressings = listing(&[&["Dusk", "Dawn"], &["dusk", "Dawn!"]]);
+        assert!(!equal_fits_differ(&pressings, &[]));
+        assert!(!equal_fits_differ(&listing(&[&["Dusk"]]), &[]));
+        assert!(!equal_fits_differ(&listing(&[]), &[]));
+    }
 }

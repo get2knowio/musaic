@@ -214,6 +214,10 @@ fn the_extra_route_list_is_exactly_this() {
             "GET /api/research/batches",
             "GET /api/research/batches/{batch_id}",
             "POST /api/research/batches/{batch_id}/cancel",
+            // Deliberate addition (spec 015): researching unresolved albums,
+            // previewed and then confirmed.
+            "POST /api/research/preview",
+            "POST /api/research/confirm",
             // Deliberate addition (spec 006, FR-036): Cancel on a research
             // request's card cancels the request behind it.
             "POST /api/ai/jobs/{job_id}/cancel",

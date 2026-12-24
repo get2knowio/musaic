@@ -6,6 +6,7 @@
 //! for the same album, kind and input reuses its existing work. An old job's
 //! history record is listed, read and deleted, never run again.
 
+use musaic_db::delegated_work::BatchOrigin;
 use musaic_services::research_request::{self as queue, NewJob};
 use rusqlite::Connection;
 
@@ -60,8 +61,10 @@ pub struct DeletedJobs {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BatchSummary {
     pub batch_id: String,
-    /// The check whose Fix all made it.
-    pub check_id: String,
+    /// What made it.
+    pub origin: BatchOrigin,
+    /// The check whose Fix all made it; `None` for a research-all batch.
+    pub check_id: Option<String>,
     /// When the run started, ms since the epoch.
     pub started_at: i64,
     /// When the run reached its end, ms; `None` for a run stopped part-way
@@ -159,6 +162,7 @@ fn batch_summary(app: &App, b: &musaic_db::delegated_work::BatchRow) -> BatchSum
         .contains(&b.id);
     BatchSummary {
         batch_id: b.id.clone(),
+        origin: b.origin,
         check_id: b.check_id.clone(),
         started_at: b.started_at,
         finished_at: b.finished_at,

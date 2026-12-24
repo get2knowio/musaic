@@ -57,7 +57,8 @@ use crate::musicbrainz::parse_release_browse;
 use crate::name_search::{AlbumShape, NameSearchRejection, accept_name_search};
 use crate::pyfmt::{json_dumps_sorted, repr_str};
 use crate::resolution::{
-    AlbumResolution, FieldFact, FingerprintMap, PositionalScope, refine_from_anchor_scoped, sources,
+    AlbumResolution, FieldFact, FingerprintMap, LookupFacts, PositionalScope,
+    refine_from_anchor_scoped, sources,
 };
 use crate::source::FlacTrack;
 use crate::source::{
@@ -315,10 +316,14 @@ impl Resolver {
             }
             let (res, events) = self.resolve_uncached(env, &album, hint)?;
             let res = Arc::new(res);
-            self.memo
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(key, res.clone());
+            // An incomplete answer is never there for the next caller, who may
+            // be waiting for this album's lock, to take for the real one.
+            if !env.mb.unanswered() {
+                self.memo
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(key, res.clone());
+            }
             (res, events)
         };
         if prev_anchor.is_none()
@@ -354,6 +359,7 @@ impl Resolver {
             mb: BrowseOnce::new(env.mb),
             album,
             events: Vec::new(),
+            facts: LookupFacts::default(),
         };
         let mut res = AlbumResolution::new(&album.id);
         let flac = env.albums.tracks(album);
@@ -441,6 +447,7 @@ impl Resolver {
                 repr_str(hint)
             ));
         }
+        res.facts = run.facts;
         Ok((res, run.events))
     }
 }
@@ -546,6 +553,7 @@ struct Run<'e, 'a> {
     mb: BrowseOnce<'e>,
     album: &'e AlbumRecord,
     events: Vec<AnchorSetEvent>,
+    facts: LookupFacts,
 }
 
 /// The Python app's `musaic.mb_lookup` logger: the anchor writes and tracklist
@@ -644,6 +652,7 @@ impl Run<'_, '_> {
             .iter()
             .filter_map(|l| l.results.as_ref().err())
             .collect();
+        self.facts.audio_request_failed = !failed.is_empty();
         if let Some(first) = failed.first() {
             notes.push(format!(
                 "Tier 0c: AcoustID lookup failed for {} of {n} tracks ({first})",
@@ -686,6 +695,8 @@ impl Run<'_, '_> {
                 hit: None,
             }),
             (outcome, winner) => {
+                self.facts.tied_release_groups =
+                    winner.as_ref().is_some_and(|w| w.tied_candidates > 1);
                 notes.push(match winner {
                     Some(w) => format!(
                         "Tier 0c: no anchor: {}: {}",
@@ -791,6 +802,13 @@ impl Run<'_, '_> {
                 None
             }
         };
+        // For the record of the attempt: the archive was asked, and whether
+        // the listing leaves a choice the collector has not made.
+        self.facts.cover_found = Some(m.cover_url_verified);
+        self.facts.tied_releases = approved.is_none()
+            && listing
+                .as_ref()
+                .is_ok_and(|l| find_release::equal_fits_differ(l, flac));
         // The chosen release's media, for a "(disc N of M)" folder.
         let medium_sizes = match (&browse, &chosen) {
             (Ok(b), Some(c)) => find_release::release_medium_sizes(b, &c.id),
@@ -875,6 +893,15 @@ impl Run<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tie_of_release_groups_is_a_question_only_without_an_anchor() {
+        let mut r = AlbumResolution::new("a");
+        r.facts.tied_release_groups = true;
+        assert!(r.is_ambiguous());
+        r.anchor = Some(FieldFact::new("rg", sources::CACHE, 1.0));
+        assert!(!r.is_ambiguous());
+    }
 
     // The Python app's `_is_stale`: missing, naive or unparseable -> stale.
     #[test]

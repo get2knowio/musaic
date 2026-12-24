@@ -1,5 +1,5 @@
 /**
- * Words and counts for a Fix all batch of research requests, shared by the
+ * Words and counts for a batch of research requests, shared by the
  * Review and Activity entries (components/ResearchBatch.tsx).
  */
 import type { BatchSummary, ResearchBatchState } from "./api";
@@ -36,10 +36,12 @@ export const BATCH_STATE_LABEL: Record<ResearchBatchState, string> = {
   cancelled: "Cancelled",
 };
 
-/** "120 research requests from Fix all · Unidentified album". */
+/** "120 research requests from Fix all · Unidentified album", or "12 research
+ *  requests from Research all", which has no check. */
 export function batchTitle(batch: BatchSummary, checkLabel: string): string {
   const n = batch.size;
-  return `${n} research ${n === 1 ? "request" : "requests"} from Fix all · ${checkLabel}`;
+  const requests = `${n} research ${n === 1 ? "request" : "requests"}`;
+  return batch.origin === "research_all" ? `${requests} from Research all` : `${requests} from Fix all · ${checkLabel}`;
 }
 
 /** The non-zero counts, e.g. "100 waiting · 5 claimed · 10 waiting for you". */

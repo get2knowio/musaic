@@ -15,6 +15,11 @@ Security.
 
 ### Added
 
+- **Research all unresolved albums** from Review, for one filter, for albums you select, or
+  from one album's panel. A preview lists what an assistant would be asked, which albums are
+  left out and why, and what is shared; nothing is sent until you confirm, and no file, tag,
+  cover or stored match is changed. An album must have been looked up once with this version
+  first: until then the preview lists it as not looked up yet.
 - **Approve an album's changes.** The preview now has an **Approve** button that writes
   exactly the ticked changes, after checking that the files, the album and your settings are
   still what you reviewed; if anything moved, nothing is written and you are told what. The

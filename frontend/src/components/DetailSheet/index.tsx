@@ -20,6 +20,7 @@ import MoreMenu from "./MoreMenu";
 import MyTagsSection from "./MyTagsSection";
 import Section from "./Section";
 import { ResearchGroup } from "../ResearchGroup";
+import ResearchAllDialog from "../ResearchAllDialog";
 import HintDialog from "./HintDialog";
 import LookupSection from "./LookupSection";
 import MissingEditions from "./MissingEditions";
@@ -291,6 +292,8 @@ function SheetBody({
   const [pendingType, setPendingType] = useState<JobType | null>(null);
   // "Remove from library" confirmation (Missing albums only).
   const [confirmRemove, setConfirmRemove] = useState(false);
+  // "Research this album…": the preview of what an assistant would be asked.
+  const [researching, setResearching] = useState(false);
   // The user discarded the resolver's corrections; they come back when the
   // album is opened again.
   const [resolverDismissed, setResolverDismissed] = useState(false);
@@ -302,6 +305,7 @@ function SheetBody({
   useEffect(() => {
     setPendingType(null);
     setConfirmRemove(false);
+    setResearching(false);
     setResolverDismissed(false);
     setJobDismissed(null);
   }, [album.id]);
@@ -761,6 +765,20 @@ function SheetBody({
 
         {!toDecide && research}
 
+        {!isMissing && (
+          <div className="mx-4 my-3 text-sm">
+            <button
+              type="button"
+              onClick={() => setResearching(true)}
+              className="h-7 px-2.5 border border-line rounded text-xs text-fg-2 hover:bg-bg-3 inline-flex items-center gap-1.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+            >
+              <Sparkles className="w-3 h-3 shrink-0" aria-hidden />
+              Research this album…
+            </button>
+            <p className="mt-1 text-xs text-fg-4">Shows what an assistant would be asked. Changes nothing.</p>
+          </div>
+        )}
+
         {/* The explicit lookup, its answer, and the proposed corrections. */}
         <div ref={lookupRef}>
           {isMissing && onCompare && (
@@ -831,7 +849,21 @@ function SheetBody({
         )}
       </div>
 
-      {/* Hint dialog — the door to every research request made here. */}
+      <ResearchAllDialog
+        request={
+          researching ? { scope: { kind: "album", album_id: album.id }, title: "Research this album" } : null
+        }
+        onClose={() => setResearching(false)}
+        onCompare={
+          onCompare &&
+          ((id) => {
+            setResearching(false);
+            onCompare(id);
+          })
+        }
+      />
+
+      {/* Hint dialog — the door to a single request made here. */}
       <HintDialog
         open={pendingType !== null}
         purpose="research"

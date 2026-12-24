@@ -559,6 +559,7 @@ impl AppBuilder {
         let saves = SaveStore::open(&album_save_record::save_dir(config.dir()));
         let state = App(Arc::new(AppInner {
             review_revision: std::sync::Mutex::new(0),
+            research_previews: std::sync::Mutex::default(),
             config,
             db_path,
             secrets,
@@ -622,11 +623,7 @@ impl AppBuilder {
         let saves = state.0.saves.clone();
         let config = state.0.config.clone();
         state.0.scan.set_held(Arc::new(move || {
-            let mut held = musaic_services::multi_disc_convert::held_albums(&logs);
-            let saving = saves.held(config.load().library_dir.as_deref());
-            held.ids.extend(saving.ids);
-            held.paths.extend(saving.paths);
-            held
+            held(&logs, &saves, config.load().library_dir.as_deref())
         }));
         subscribe_save_renames(&state);
         state.0.saves.retain(&state.now_iso());
@@ -644,6 +641,7 @@ impl AppBuilder {
         crate::desktop_research::hydrate(&state, &musaic_db::open_connection(state.db_path())?)?;
         crate::desktop_research::subscribe_legacy_hydration(&state);
         crate::desktop_research::subscribe_rename_rederive(&state);
+        crate::ops::research::subscribe_renames(&state);
         if self.subscribers {
             subscribe_held_editions(&state);
         }
@@ -738,6 +736,21 @@ fn retry_once(inner: &AppInner) -> Option<ScrubOutcome> {
     )
 }
 
+/// The albums no other writer may touch and research does not ask about: those
+/// of an unfinished multi-disc conversion, and of a running or unfinished save
+/// of the library.
+pub(crate) fn held(
+    conversions: &std::path::Path,
+    saves: &SaveStore,
+    library: Option<&str>,
+) -> musaic_services::scan::HeldAlbums {
+    let mut held = musaic_services::multi_disc_convert::held_albums(conversions);
+    let saving = saves.held(library);
+    held.ids.extend(saving.ids);
+    held.paths.extend(saving.paths);
+    held
+}
+
 /// The application's parts. Fields are public so a host (musaic-api's
 /// handlers) reads them directly.
 pub struct AppInner {
@@ -763,6 +776,8 @@ pub struct AppInner {
     pub(crate) editions: musaic_services::editions::HeldEditions,
     /// The records of approved saves (spec 014).
     pub(crate) saves: Arc<SaveStore>,
+    /// The research previews that can still be confirmed (`ops::research`).
+    pub(crate) research_previews: std::sync::Mutex<crate::ops::research::Previews>,
     pub fingerprinting: Fingerprinting,
     pub pool: FingerprintPool,
     /// Bumped on every pool state change; one receiver per stream

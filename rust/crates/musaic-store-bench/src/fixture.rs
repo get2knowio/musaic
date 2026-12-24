@@ -285,7 +285,8 @@ fn requests(
             0 | 6 => {
                 let batch = NewBatch {
                     id: if i % 20 == 0 { "batch-a" } else { "batch-b" },
-                    check_id: CHECKS[0],
+                    origin: queue::BatchOrigin::FixAll,
+                    check_id: Some(CHECKS[0]),
                     started_at: NOW_MS - 11 * DAY_MS,
                 };
                 queue::enqueue_batched(conn, &[item], &batch, now).map_err(text)?;

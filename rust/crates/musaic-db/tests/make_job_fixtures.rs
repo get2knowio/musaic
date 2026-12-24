@@ -325,3 +325,116 @@ fn make_v24_library_fixture() {
     musaic_db::migrate::upgrade_to(&mut conn, 24).unwrap();
     save(&conn, "v24-library.db");
 }
+
+/// `v25-research.db` (spec 015): nine synthetic albums with approved matches
+/// and without, research requests in every state, a finished and an unfinished
+/// Fix all batch with their items, and an active and a revoked pairing,
+/// stopped at v25. Written once and frozen.
+#[test]
+#[ignore = "generator: run by hand to rebuild the committed fixtures"]
+fn make_v25_research_fixture() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = fresh_v16(&dir.path().join("v25.db"));
+    musaic_db::migrate::upgrade_to(&mut conn, 25).unwrap();
+    conn.execute(
+        "INSERT OR IGNORE INTO libraries(path, scanned_at) VALUES (?1, '2026-01-01T00:00:00Z')",
+        [LIBRARY],
+    )
+    .unwrap();
+    for n in 1..=9 {
+        let dir_name = format!("Synthetic Artist - Research {n} [FLAC]");
+        conn.execute(
+            "INSERT INTO albums(id, library_path, path, dir_name, title, artist, track_count,
+                 mb_release_group_mbid, mb_release_mbid, mb_anchor_chosen, missing_since)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'Synthetic Artist', 2, ?6, ?7, ?8, ?9)",
+            params![
+                format!("c00000000000000{n}"),
+                LIBRARY,
+                format!("{LIBRARY}/{dir_name}"),
+                dir_name,
+                format!("Research {n}"),
+                (n <= 2).then(|| format!("g{n}")),
+                (n == 1).then_some("r1"),
+                i64::from(n == 1),
+                (n == 9).then_some("2026-02-01T00:00:00Z"),
+            ],
+        )
+        .unwrap();
+    }
+    conn.execute(
+        "INSERT INTO check_findings(check_id, album_id, severity, summary, detail_json,
+                                    first_seen_at, last_seen_at, ignored_at, ignored_reason)
+         VALUES ('no-cover-art', 'c000000000000003', 'warn', 'synthetic', '{}',
+                 '2026-01-04T00:00:00Z', '2026-01-04T00:00:00Z', '2026-01-05T00:00:00Z',
+                 'synthetic')",
+        [],
+    )
+    .unwrap();
+    let epoch: String = conn
+        .query_row("SELECT epoch FROM library_epoch", [], |r| r.get(0))
+        .unwrap();
+    for (id, finished) in [("batch-finished", Some(2000)), ("batch-open", None::<i64>)] {
+        conn.execute(
+            "INSERT INTO work_batches(id, library_epoch, check_id, started_at, finished_at)
+             VALUES (?1, ?2, 'no-cover-art', 1000, ?3)",
+            params![id, epoch, finished],
+        )
+        .unwrap();
+    }
+    // (state, batch)
+    let work = [
+        ("applied", Some("batch-finished")),
+        ("discarded", Some("batch-finished")),
+        ("cancelled", Some("batch-finished")),
+        ("queued", Some("batch-open")),
+        ("claimed", Some("batch-open")),
+        ("running", Some("batch-open")),
+        ("awaiting_review", Some("batch-open")),
+        ("failed", None),
+        ("queued", None),
+    ];
+    for (i, (state, batch)) in work.into_iter().enumerate() {
+        let n = i + 1;
+        let leased = matches!(state, "claimed" | "running");
+        conn.execute(
+            "INSERT INTO delegated_work(id, group_id, kind, album_id, library_epoch,
+                 base_revision, state, input_json, input_digest, created_at, updated_at,
+                 available_at, principal_id, lease_token_hash, lease_expires_at, attempts,
+                 max_attempts, batch_id)
+             VALUES (?1, ?1, 'cover.research', ?2, ?3, 'rev', ?4, '{}', ?5, 1000, 1000, 1000,
+                 ?6, ?7, ?8, 0, 3, ?9)",
+            params![
+                format!("work-{n}"),
+                format!("c00000000000000{n}"),
+                epoch,
+                state,
+                format!("digest-{n}"),
+                leased.then_some("pairing-active"),
+                leased.then_some("hash"),
+                leased.then_some(4_000_000_000_000_i64),
+                batch,
+            ],
+        )
+        .unwrap();
+    }
+    for (id, revoked) in [
+        ("pairing-active", None),
+        ("pairing-revoked", Some("2026-01-06T00:00:00Z")),
+    ] {
+        conn.execute(
+            "INSERT INTO agent_pairings(id, name, scopes, secret_fingerprint, created_at,
+                 revoked_at)
+             VALUES (?1, ?1, '[\"library.read\",\"proposal.submit\"]', 'synthetic',
+                 '2026-01-01T00:00:00Z', ?2)",
+            params![id, revoked],
+        )
+        .unwrap();
+    }
+    conn.execute(
+        "INSERT INTO agent_policies(pairing_id, kind, decision)
+         VALUES ('pairing-active', 'library.read', 'allow')",
+        [],
+    )
+    .unwrap();
+    save(&conn, "v25-research.db");
+}

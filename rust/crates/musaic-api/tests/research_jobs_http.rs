@@ -323,7 +323,7 @@ async fn the_batch_routes_list_read_and_cancel() {
     assert_eq!(
         list,
         json!([{
-            "batchId": batch, "checkId": "unidentified-album",
+            "batchId": batch, "checkId": "unidentified-album", "origin": "fix_all",
             "startedAt": "2027-01-15T08:00:00Z", "finishedAt": "2027-01-15T08:01:00Z",
             "unfinished": false, "size": 1,
             "counts": {"queued": 1, "claimed": 0, "running": 0, "awaiting_review": 0,
