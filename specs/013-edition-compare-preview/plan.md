@@ -51,7 +51,7 @@ specs/013-edition-compare-preview/
 
 rust/crates/
   musaic-resolve/src/compare.rs            new: Comparison, Reading (pure)
-  musaic-resolve/src/musicbrainz.rs        ListedRelease: country, format, incomplete kept
+  musaic-resolve/src/compare.rs            also the editions browse parser; find_release.rs is unchanged
   musaic-net/src/clients.rs, caa.rs        browse paging; release front
   musaic-services/src/change_plan.rs       new: ChangePlan (pure); agent_proposal::plan calls it
   musaic-services/src/editions.rs          new: the lookup (no AnchorStore), held sets
@@ -70,8 +70,9 @@ Each leaves the workspace green.
 
 1. **Evidence.** `compare.rs` with its tests (Night Drive: eight files against eight and
    ten tracks; durations off; unknown attributes; extra files; multi-disc counts;
-   indistinguishable editions). `ListedRelease` keeps incomplete listings and parses
-   country and format. No caller yet.
+   indistinguishable editions), and its own parser of an editions browse page, which keeps
+   incomplete listings and reads country, format, labels and barcode. `ListedRelease` and
+   `parse_listing` stay as they are (Tier 1 depends on them). No caller yet.
 2. **Held editions and the lookup.** Client additions (paging, release front), the lookup
    service with no store, the in-memory held sets and their event housekeeping,
    operations `held`, `look_up`, `cover`, `stage_cover`, their routes, inventory rows and
@@ -102,3 +103,16 @@ Each leaves the workspace green.
 ## Complexity Tracking
 
 None.
+
+## Amendments (2026-12-23, from the code; see tasks.md notes N1 to N37)
+
+- The listing Tier 1 reads lives in `find_release.rs` and is not touched; editions have their
+  own request (limit 100, `offset`, `inc` with `labels`) and parser (N1, N7).
+- One art fetch per edition (`front-500`), no HEAD before it (N10).
+- A lookup shows a busy state only: there is no progress stream and no cancel (N11).
+- `agent_proposal::plan` shares only the read-only gathering of facts with
+  `change_plan.rs`; it keeps its output, messages, first-file rule and digest (N15).
+- The preview proposes album fields by the resolver's rule (the work's title, artist and
+  first release year), never a genre (N5).
+- Housekeeping of held sets is a bus subscriber in `app.rs`; sets are also cleared on a
+  database restore and when the library folder changes (N13).

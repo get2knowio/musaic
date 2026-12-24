@@ -13,6 +13,7 @@ export type ActionId =
   | "analysis"
   | "reveal"
   | "lookup"
+  | "look-up-editions"
   | "backup"
   | "remove-album";
 
@@ -65,6 +66,13 @@ export const ACTION_EFFECTS: Readonly<Record<ActionId, ActionEffect>> = {
     ["none"],
     true,
     "Contacts MusicBrainz to find this album. If you have set up matching by audio, it may also identify tracks by their audio. The match it finds is saved. No file is changed.",
+  ),
+  // Stores nothing: the editions are held in memory (musaic-services/src/editions.rs).
+  "look-up-editions": row(
+    "look-up-editions",
+    ["none"],
+    true,
+    "Looks up the editions of this album in MusicBrainz and their artwork in the Cover Art Archive. What it finds is kept until Musaic is closed. It does not save a match, and no file is changed.",
   ),
   backup: row(
     "backup",

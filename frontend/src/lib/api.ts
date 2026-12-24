@@ -8,13 +8,16 @@ import type {
   AlbumListResponse,
   AlbumResolution,
   AppConfig,
+  ChangePlan,
   CheckSweepStatus,
   FingerprintPoolStatus,
+  HeldEditions,
   Job,
   JobStatus,
   JobType,
   ScanCancelResponse,
   ScanStatusResponse,
+  StagedCover,
   TracksResponse,
 } from "./types";
 import type { ReviewSnapshot } from "./reviewSnapshot";
@@ -118,6 +121,68 @@ export function getStoredResolution(id: string): Promise<AlbumResolution | null>
   return request<AlbumResolution | null>(
     `/api/albums/${encodeURIComponent(id)}/resolution/stored`,
   );
+}
+
+// --- Editions ---
+// Comparing and previewing write nothing; only the lookup contacts a server.
+
+const editionsPath = (id: string) => `/api/albums/${encodeURIComponent(id)}/editions`;
+
+/** What is held for the album: looks nothing up. */
+export function getAlbumEditions(id: string, signal?: AbortSignal): Promise<HeldEditions> {
+  return request<HeldEditions>(editionsPath(id), { signal });
+}
+
+export function lookUpEditions(id: string, hint?: string): Promise<HeldEditions> {
+  return request<HeldEditions>(`${editionsPath(id)}/look-up`, {
+    method: "POST",
+    body: JSON.stringify(hint ? { hint } : {}),
+  });
+}
+
+export interface PreviewEditionArgs {
+  release_id: string;
+  unticked?: readonly string[];
+  staged_art?: string | null;
+}
+
+export function previewEdition(
+  id: string,
+  { release_id, unticked, staged_art }: PreviewEditionArgs,
+  signal?: AbortSignal,
+): Promise<ChangePlan> {
+  return request<ChangePlan>(`${editionsPath(id)}/preview`, {
+    method: "POST",
+    body: JSON.stringify({
+      release_id,
+      ...(unticked?.length ? { unticked } : {}),
+      ...(staged_art ? { staged_art } : {}),
+    }),
+    signal,
+  });
+}
+
+/** Hold an image, from a file or a public address, as a candidate. */
+export async function stageEditionCover(id: string, source: File | { url: string }): Promise<StagedCover> {
+  const path = `${editionsPath(id)}/art`;
+  if (!(source instanceof File)) {
+    return request<StagedCover>(path, { method: "POST", body: JSON.stringify(source) });
+  }
+  const fd = new FormData();
+  fd.append("cover", source);
+  // Not through `request`: the browser sets the multipart content type.
+  const res = await fetch(path, { method: "POST", body: fd });
+  const body: unknown = await res.json().catch(() => null);
+  if (!res.ok) {
+    const raw = bodyDetail(body);
+    throw new ApiError(errorDetailText(raw) ?? `${res.status} ${res.statusText}`, res.status, raw, body);
+  }
+  return body as StagedCover;
+}
+
+/** The image of a held edition or a staged candidate (`ref`). */
+export function editionArtUrl(id: string, ref: string): string {
+  return `${editionsPath(id)}/art/${encodeURIComponent(ref)}`;
 }
 
 /**

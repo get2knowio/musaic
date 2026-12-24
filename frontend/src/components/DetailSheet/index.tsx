@@ -19,6 +19,8 @@ import Section from "./Section";
 import { ResearchGroup } from "../ResearchGroup";
 import HintDialog from "./HintDialog";
 import LookupSection from "./LookupSection";
+import MissingEditions from "./MissingEditions";
+import EditionsDialog from "@/components/EditionsDialog";
 import RemoveAlbumDialog from "./RemoveAlbumDialog";
 import { subscribePanelFocus, takePanelFocusRequest } from "./panelFocus";
 import { PANEL_MIN_WIDTH, panelFillsRow } from "./layout";
@@ -286,6 +288,8 @@ function SheetBody({
   // Hint dialog state. `pendingType` is the request type the user is about
   // to make once they submit a hint.
   const [pendingType, setPendingType] = useState<JobType | null>(null);
+  // The album whose editions are being compared, as it was when asked.
+  const [comparing, setComparing] = useState<string | null>(null);
   // "Remove from library" confirmation (Missing albums only).
   const [confirmRemove, setConfirmRemove] = useState(false);
   // The user asked for the MusicBrainz cover.
@@ -788,9 +792,11 @@ function SheetBody({
 
         {/* The explicit lookup, its answer, and the proposed corrections. */}
         <div ref={lookupRef}>
+          {isMissing && <MissingEditions key={album.id} albumId={album.id} onCompare={() => setComparing(album.id)} />}
           {!isMissing && (
             <LookupSection
               key={album.id}
+              onCompare={() => setComparing(album.id)}
               lookup={lookup}
               onLookup={() => {
                 setLookedUp(true);
@@ -856,6 +862,12 @@ function SheetBody({
           </Section>
         )}
       </div>
+
+      <EditionsDialog
+        albumId={comparing}
+        onClose={() => setComparing(null)}
+        fallbackFocus={() => document.getElementById(headingId)?.focus()}
+      />
 
       {/* Hint dialog — the door to every research request made here. */}
       <HintDialog

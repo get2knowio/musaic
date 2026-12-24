@@ -38,13 +38,10 @@
 //! the Cover Art Archive has no front cover for it (HTTP 404 at the end of
 //! the redirects); 502 when the fetch is refused or fails otherwise.
 
-use axum::body::Body;
 use axum::extract::{Path as UrlPath, State};
-use axum::http::{HeaderValue, StatusCode, header};
-use axum::response::Response;
-use musaic_app::ops::apply::CoverPreview;
 
 use crate::http::{ApiResult, blocking};
+use crate::render::image::image_response;
 use crate::state::AppState;
 
 /// 404 detail when the job stores no cover URL, 404 detail when the album has no
@@ -61,28 +58,6 @@ pub const PREVIEW_CACHE_CONTROL: &str = "private, no-store";
 /// `Content-Security-Policy` of a preview: nothing may load or run, even if
 /// the response is opened as a document.
 pub const PREVIEW_CSP: &str = "default-src 'none'; sandbox";
-
-fn image_response(p: CoverPreview) -> Response {
-    let mut r = Response::new(Body::from(p.bytes));
-    *r.status_mut() = StatusCode::OK;
-    let h = r.headers_mut();
-    if let Ok(ct) = HeaderValue::from_str(&p.mime) {
-        h.insert(header::CONTENT_TYPE, ct);
-    }
-    h.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static(PREVIEW_CACHE_CONTROL),
-    );
-    h.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    h.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(PREVIEW_CSP),
-    );
-    r
-}
 
 pub async fn job_cover_preview(
     State(st): State<AppState>,

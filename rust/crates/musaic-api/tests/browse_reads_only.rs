@@ -5,12 +5,11 @@
 mod common;
 
 use std::collections::BTreeMap;
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
-use common::{Sandbox, call};
+use common::{Sandbox, call, files, tables};
 use musaic_api::{AppState, Network, router};
 use musaic_net::{Request, Response, Transport, TransportError};
 use serde_json::{Value, json};
@@ -27,68 +26,6 @@ impl Transport for Counting {
             headers: Vec::new(),
             body: Vec::new(),
         })
-    }
-}
-
-/// Every row of the tables a look must not write: albums (with the stored
-/// match), rejected matches, fingerprints, tags and research.
-fn tables(db: &Path) -> BTreeMap<String, Vec<String>> {
-    let conn = rusqlite::Connection::open(db).unwrap();
-    let names: Vec<String> = conn
-        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
-        .unwrap()
-        .query_map([], |r| r.get(0))
-        .unwrap()
-        .map(Result::unwrap)
-        .filter(|n: &String| {
-            [
-                "albums",
-                "album_blocked_mb_release_groups",
-                "track_fingerprints",
-                "track_tags",
-                "tag_vocabulary",
-            ]
-            .contains(&n.as_str())
-                || n.starts_with("delegated_")
-                || n.starts_with("research_")
-                || n == "work_batches"
-        })
-        .collect();
-    assert!(names.len() > 6, "{names:?}");
-    names
-        .into_iter()
-        .map(|table| {
-            let mut stmt = conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
-            let width = stmt.column_count();
-            let mut rows: Vec<String> = stmt
-                .query_map([], |r| {
-                    (0..width)
-                        .map(|i| {
-                            r.get::<_, rusqlite::types::Value>(i)
-                                .map(|v| format!("{v:?}"))
-                        })
-                        .collect::<Result<Vec<_>, _>>()
-                        .map(|v| v.join("|"))
-                })
-                .unwrap()
-                .map(Result::unwrap)
-                .collect();
-            rows.sort();
-            (table, rows)
-        })
-        .collect()
-}
-
-/// Each file's bytes and modification time.
-fn files(dir: &Path, out: &mut BTreeMap<std::path::PathBuf, (Vec<u8>, SystemTime)>) {
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            files(&path, out);
-        } else {
-            let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
-            out.insert(path.clone(), (std::fs::read(&path).unwrap(), modified));
-        }
     }
 }
 

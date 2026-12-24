@@ -15,12 +15,14 @@ interface Props {
   lookup: ReturnType<typeof useAlbumLookup>;
   /** Called before every request. */
   onLookup?: () => void;
+  /** Compare the album's editions; the panel owns the dialog. */
+  onCompare?: () => void;
 }
 
 const BUTTON =
   "h-8 px-3 rounded border border-line bg-panel text-sm text-fg-2 hover:bg-bg-3 hover:text-fg transition inline-flex items-center gap-1.5 whitespace-nowrap aria-disabled:opacity-60";
 
-export default function LookupSection({ lookup, onLookup }: Props) {
+export default function LookupSection({ lookup, onLookup, onCompare }: Props) {
   const statementId = useId();
   const settings = useSettings();
   const [explaining, setExplaining] = useState(false);
@@ -97,6 +99,11 @@ export default function LookupSection({ lookup, onLookup }: Props) {
         </button>
       )}
       {explaining && noMatch && <AcoustidKeyExplanation />}
+      {onCompare && (
+        <button type="button" className={BUTTON} onClick={onCompare}>
+          Compare editions
+        </button>
+      )}
     </div>
   );
 }

@@ -8,6 +8,7 @@ pub mod analyze;
 pub mod apply;
 pub mod checks;
 pub mod database;
+pub mod editions;
 pub mod error;
 pub mod events;
 pub mod fixes;
@@ -67,6 +68,9 @@ impl Ops {
     }
     pub fn review(&self) -> review::Review<'_> {
         review::Review { app: &self.app }
+    }
+    pub fn editions(&self) -> editions::Editions<'_> {
+        editions::Editions { app: &self.app }
     }
     pub fn agent(&self) -> agent::Agent<'_> {
         agent::Agent { app: &self.app }

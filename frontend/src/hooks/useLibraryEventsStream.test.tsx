@@ -14,6 +14,7 @@ import { DELEGATED_WORK_QUERY_KEY } from "@/hooks/useDelegatedWork";
 import { clearPass, renamedTo, skippedRows, skipRow } from "@/lib/reviewPass";
 import { RESEARCH_BATCHES_QUERY_KEY } from "@/hooks/useResearchBatches";
 import { MockEventSource } from "@/test/setup";
+import { subscribeEditionStale, type EditionSignal } from "@/lib/editionStale";
 
 function setup() {
   const qc = new QueryClient();
@@ -354,5 +355,28 @@ describe("a pass through Review", () => {
     expect([...skippedRows()]).toEqual(["new"]);
     expect(renamedTo("old")).toBe("new");
     clearPass();
+  });
+});
+
+describe("useLibraryEventsStream and an open comparison of editions", () => {
+  it("passes each event on, and refetches neither of its queries", () => {
+    const { invalidate, remove, es } = setup();
+    const got: EditionSignal[] = [];
+    const stop = subscribeEditionStale("a1", (s) => got.push(s));
+    for (const name of ["AlbumTagsChanged", "AlbumCoverChanged", "AlbumMbAnchorSet", "AlbumMarkedMissing", "AlbumDeleted"]) {
+      es.emit(name, { album_id: "a1" });
+      es.emit(name, { album_id: "a2" });
+    }
+    expect(got).toEqual(Array(5).fill({ kind: "stale" }));
+    got.length = 0;
+    for (const name of ["LibraryScanCompleted", "BulkBatchCompleted", "SettingsChanged", "open"]) es.emit(name, {});
+    expect(got).toEqual(Array(4).fill({ kind: "check" }));
+    got.length = 0;
+    es.emit("AlbumRenamed", { old_album_id: "a1", new_album_id: "b1" });
+    expect(got).toEqual([{ kind: "renamed", albumId: "b1" }]);
+    const keys = [...allKeysOf(invalidate), ...allKeysOf(remove)].map((k) => String(k[0]));
+    expect(keys.filter((k) => k.startsWith("album-editions"))).toEqual([]);
+    expect(MockEventSource.instances).toHaveLength(1);
+    stop();
   });
 });

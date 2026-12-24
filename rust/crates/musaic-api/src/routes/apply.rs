@@ -36,6 +36,7 @@ use crate::lax::{Fields, KeyOrder, err, literal_err, parse_json_body, unprocessa
 use crate::render::apply as render;
 use crate::sse;
 use crate::state::AppState;
+use crate::upload::{PartError, read_part};
 
 fn value_error(loc: Vec<Value>, msg: &str, input: Value) -> Value {
     err("value_error", loc, &format!("Value error, {msg}"), input)
@@ -108,34 +109,18 @@ pub async fn upload_cover(
             Value::Null,
         )])
     };
-    // The body is counted as it is read (every part, not only
-    // the cover) and reading stops past the cap. Not a `DefaultBodyLimit`:
-    // that refuses a too-long Content-Length before the part headers are
-    // read, and the Python app checks the part's MIME type (400) before its
-    // size (413).
+    // Capped on the whole body, in [`read_part`] (why there: its doc).
     let limit = st.cover_body_limit();
-    let mut mp = mp.map_err(|_| missing())?;
-    let mut read: usize = 0;
-    let mut got: Option<(Option<String>, Vec<u8>)> = None;
-    while let Some(mut field) = mp.next_field().await.map_err(|_| missing())? {
-        let is_cover = field.name() == Some("cover") && field.file_name().is_some();
-        let ct = field.content_type().map(str::to_string);
-        let mut bytes = Vec::new();
-        while let Some(c) = field.chunk().await.map_err(ApiError::internal)? {
-            read += c.len();
-            if read > limit {
-                return Err(body_too_large(is_cover.then_some(ct.as_deref()), limit));
-            }
-            if is_cover {
-                bytes.extend_from_slice(&c);
-            }
+    let mp = mp.map_err(|_| missing())?;
+    let (ct, bytes) = match read_part(mp, "cover", limit).await {
+        Ok(part) => part,
+        Err(PartError::Missing) => return Err(missing()),
+        Err(PartError::TooLarge { content_type }) => {
+            let ct = content_type.as_ref().map(|c| c.as_deref());
+            return Err(body_too_large(ct, limit));
         }
-        if is_cover {
-            got = Some((ct, bytes));
-            break;
-        }
-    }
-    let (ct, bytes) = got.ok_or_else(missing)?;
+        Err(PartError::Failed(e)) => return Err(e),
+    };
     // After FastAPI's own validation (the 422 for a
     // missing part) and the transport cap (413), before the operation's
     // checks (the guard, the image type's 400) and the album lookup.

@@ -99,28 +99,41 @@ data that a lookup regenerates, while a storage evaluation is open. *Cost*: noth
 after a restart. *Rejected*: a `held_editions` table (kept as the obvious next step if
 collectors find re-asking tiresome).
 
-**D3. The lookup browses, it never resolves.** With a stored anchor: browse that group's
-releases, paging to 100. Without one: name search (the collector's hint reranks), then
-browse the three best groups. Each release becomes an edition with its tracks; releases
+**D3. The lookup browses, it never resolves.** With a stored anchor (and no hint): browse
+that group's releases, paging to 100. Without one: name search, then browse the three best
+groups. With a hint the name search runs beside the stored group too, the hint chooses the
+first group, and editions whose label, catalog number, barcode, country, format, date or
+title contain it are marked (a mark, never evidence). Blocked groups are skipped, a
+blocked stored one included (amended 2026-12-23: N6, N8). Each release becomes an edition with its tracks; releases
 with an incomplete tracklist are kept and marked incomplete instead of dropped. The lookup
 is given no `AnchorStore`, so it cannot store. Pacing is the client's. Offline it fails
 with `Unavailable` and leaves the cache as it was. Two lookups for one album at once share
 one run.
 
-**D4. Evidence is a pure function in `musaic-resolve`** (`compare.rs`): files on disk and
-one edition in, a `Comparison` out: paired tracks with title and duration differences,
-tracks of the edition with no file, files with no track, per-disc counts, and a `Reading`
-(`Complete`, `IncompleteCopy`, `DifferentEdition`, `CannotTell`) with the reasons. Rules,
-in order: all files pair and nothing of the edition is left over → `Complete`; all files
-pair and the edition has more → `IncompleteCopy` when the missing tracks are not a tail
-that another held edition lacks entirely, else `CannotTell`; files that pair with nothing,
-or paired durations off by more than 3% on most tracks → `DifferentEdition`; anything
-needing an attribute that is unknown → `CannotTell`. `Fit` is reused, not reimplemented.
+**D4. Evidence is a pure function in `musaic-resolve`** (`compare.rs`): the files on disk
+and every held edition in, one `Comparison` per edition out. Its own disk-track type (name,
+disc, number, title, duration); pairing by disc and number when the disc is known, else by
+linear position across discs; a repeated, absent or unparsable number pairs by title and
+duration only when exactly one track fits. Readings, first match wins (amended 2026-12-23:
+N2, N3):
+1. no files or folder unreadable → `CannotTell`;
+2. a file pairs with no track, or more than half of the pairs with known durations are off
+   by more than 3%, or most known titles differ → `DifferentEdition`; a file left unpaired
+   only because its number is ambiguous → `CannotTell`;
+3. the edition's tracklist is incomplete → `CannotTell`;
+4. all files pair, nothing left over → `Complete`;
+5. all files pair and the edition has more → `DifferentEdition` when a held edition is
+   `Complete` and has none of the missing tracks; else `IncompleteCopy` (a gap in the middle
+   is stronger evidence than one at the end); `CannotTell` when nothing but the count
+   supports either.
+`Fit` is reused for ordering where one is needed; no new score.
 
 **D5. The preview is a pure change plan in `musaic-services`** (`change_plan.rs`), extracted
 from the core of `agent_proposal::plan`, which then calls it (its tests keep it honest).
 Input: album, chosen edition, the set of unticked change ids, an optional staged cover, the
-kinds wanted. Output: `ChangePlan`. It adds what the dry run lacks: every file's own
+kinds wanted. Output: `ChangePlan`. The pipeline's dry run is not used for it: facts are
+gathered read-only (shared with `agent_proposal::plan`, which keeps its own output and
+digest) and folded by a pure function (amended 2026-12-23: N15). It adds what the dry run lacks: every file's own
 "before", sidecar effects (`cover.jpg` written or replaced, competing `cover.*` removed,
 track-tag sidecars resynced), collisions as conflict rows (through `render_targets` and
 same-file, rule 3), the catalog effect, and a source and certainty per change. It fetches
@@ -145,9 +158,9 @@ not refetch (rule 5: the query is outside the invalidation map, with a comment s
 why, like `["album-lookup", id]`). "Refresh" refetches. The digest is what a later apply
 will send back, as the multi-disc conversion does.
 
-**D8. Artwork per edition.** The lookup asks the Cover Art Archive for each edition's
-front (new `check_release_front`, same client and rules as the group front), fetches a
-bounded thumbnail through `fetch_preview`, and holds the bytes with the edition (at most
+**D8. Artwork per edition.** The lookup makes one `fetch_preview` of each edition's
+`front-500` (404: none; any other failure: unknown, with the reason; amended 2026-12-23:
+N10) and holds the bytes with the edition (at most
 12 editions' art per album; the rest read "Unknown"). Showing an image later is then a
 read of held bytes. A staged image from a file (25 MiB limit, as upload today) or an
 address (through `check_public_url`) is held under a random token for the open comparison
@@ -177,7 +190,7 @@ research proposals (the comparison shows that one is waiting and links to it).
 ## Risks
 
 - A group with more than 100 releases is cut off; the comparison says "showing 100 of N".
-- Browsing three groups is up to six paced requests before art; the lookup reports
-  progress and can be cancelled.
+- Browsing three groups is up to six paced requests before art. The lookup shows a busy
+  state only; it has no progress report and no cancel (amended 2026-12-23: N11).
 - Extracting the plan core from `agent_proposal::plan` touches a path agents use; its
   existing tests are the guard and must pass unchanged.

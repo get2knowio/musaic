@@ -123,6 +123,7 @@ impl Library<'_> {
         // A root change invalidates leases and operation handles. Exclude workers
         // for the whole config write and epoch rotation.
         let _guard = self.app.gate().begin_restore()?;
+        let before = self.app.library_dir();
         let choice = library_ops::set_library_dir(
             &self.app.0.config,
             self.app.0.home.as_deref(),
@@ -136,6 +137,10 @@ impl Library<'_> {
         )?;
         if rotated {
             self.app.research_library_changed();
+        }
+        if before != choice.library_dir {
+            // Held editions are of the other folder's albums.
+            self.app.0.editions.clear();
         }
         Ok(choice)
     }

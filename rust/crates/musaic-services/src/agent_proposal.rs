@@ -25,6 +25,7 @@ use sha2::{Digest, Sha256};
 use crate::agent_read::file_facts;
 use crate::albums::AlbumRow;
 use crate::apply::{ApplyEnv, ApplyEvent, ApplyRequest, TagEvent, apply_album_changes};
+use crate::change_plan::read_metas;
 
 /// What a validated proposal is.
 #[derive(Debug, Clone, PartialEq)]
@@ -352,12 +353,7 @@ pub fn plan(
                 .map(|(_, v)| v.clone())
         };
         let album_cleared = |f: &str| parts.clear.iter().any(|k| k == f);
-        let mut metas = Vec::new();
-        for (name, _, _) in &files {
-            if let Ok(m) = flacmeta::read(&Path::new(&row.album.path).join(name)) {
-                metas.push((name.clone(), m));
-            }
-        }
+        let metas = read_metas(Path::new(&row.album.path), &names);
         let multi_disc = flacmeta::set_spans_discs(rp.disc_number, rp.disc_total, || {
             let mut ev = flacmeta::DiscEvidence::default();
             for (_, m) in &metas {

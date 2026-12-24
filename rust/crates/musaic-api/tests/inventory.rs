@@ -218,6 +218,12 @@ fn the_extra_route_list_is_exactly_this() {
             // Deliberate addition (spec 011): Review as one row per album,
             // read in one snapshot.
             "GET /api/review",
+            // Deliberate addition (spec 013): edition comparison.
+            "GET /api/albums/{album_id}/editions",
+            "POST /api/albums/{album_id}/editions/look-up",
+            "POST /api/albums/{album_id}/editions/preview",
+            "POST /api/albums/{album_id}/editions/art",
+            "GET /api/albums/{album_id}/editions/art/{reference}",
             "GET /api/agent/pairings",
             "POST /api/agent/pairings",
             "DELETE /api/agent/pairings/{pairing_id}",
