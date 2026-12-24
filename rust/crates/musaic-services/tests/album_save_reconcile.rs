@@ -149,6 +149,7 @@ fn world_named(
         only: None,
         kinds: Kind::ALL.to_vec(),
         staged: None,
+        asked: Vec::new(),
         approval,
         mode: "assisted".into(),
         save: None,
@@ -527,4 +528,103 @@ fn another_librarys_save_is_left_alone() {
     assert_eq!(w.tracks(), files);
     w.lib = lib;
     assert!(!w.reconcile(&id).unwrap().state.open());
+}
+
+// ---------- renames caught in between ----------
+
+/// A move is a link and then an unlink. A stop between them leaves one track
+/// under two names; accounting for it leaves one.
+#[test]
+fn a_stop_between_the_link_and_the_unlink_leaves_one_name() {
+    // On the way to the temporary name, and on the way from it.
+    for to_final in [false, true] {
+        let mut w = world(true);
+        let id = w.stopped(StopAt::BetweenPasses);
+        let pairs = w.store.get(&id).unwrap().rename.unwrap().pairs;
+        let other = if to_final {
+            &pairs[0].to
+        } else {
+            &pairs[0].from
+        };
+        std::fs::hard_link(w.dir.join(&pairs[0].temp), w.dir.join(other)).unwrap();
+        let done = w.reconcile(&id).unwrap();
+        let names = w.tracks();
+        assert_eq!(names.len(), 8, "{to_final}: {:?}", names.keys());
+        assert!(names.contains_key(other), "{to_final}: {:?}", names.keys());
+        let step = done
+            .steps
+            .iter()
+            .find(|s| s.group == StepGroup::Names && s.file.as_ref() == Some(&pairs[0].from))
+            .unwrap();
+        let expected = if to_final {
+            Outcome::Confirmed
+        } else {
+            Outcome::Failed
+        };
+        assert_eq!(step.outcome, Some(expected), "{to_final}");
+    }
+}
+
+/// Neither name of a caught track is free: it gets a visible one, which the
+/// record and its rows name.
+#[test]
+fn a_caught_track_that_can_have_neither_name_gets_a_visible_one() {
+    let mut w = world(true);
+    let id = w.stopped(StopAt::BetweenPasses);
+    let pairs = w.store.get(&id).unwrap().rename.unwrap().pairs;
+    std::fs::write(w.dir.join(&pairs[0].to), "one").unwrap();
+    std::fs::write(w.dir.join(&pairs[0].from), "two").unwrap();
+    let done = w.reconcile(&id).unwrap();
+    let spare = "11 - Sodium (recovered).flac";
+    assert!(w.dir.join(spare).exists());
+    assert!(!w.dir.join(&pairs[0].temp).exists());
+    assert_eq!(done.state, SaveState::PartlySaved);
+    assert!(
+        done.warnings.iter().any(|l| l.contains(spare)),
+        "{:?}",
+        done.warnings
+    );
+    let step = done
+        .steps
+        .iter()
+        .find(|s| s.group == StepGroup::Names && s.file.as_ref() == Some(&pairs[0].from))
+        .unwrap();
+    assert_eq!(
+        (step.outcome, step.reason),
+        (Some(Outcome::Unverified), Some(Reason::NameTaken))
+    );
+}
+
+/// The record tells the moved file from another one that has its name.
+#[test]
+fn a_track_put_back_beside_a_stranger_is_not_taken_for_renamed() {
+    let mut w = world(true);
+    let id = w.stopped(StopAt::BetweenPasses);
+    let pairs = w.store.get(&id).unwrap().rename.unwrap().pairs;
+    // Put back by a stop's own work, which was not recorded, while another
+    // file has the new name.
+    std::fs::rename(w.dir.join(&pairs[0].temp), w.dir.join(&pairs[0].from)).unwrap();
+    std::fs::copy(w.dir.join(file(0)), w.dir.join(&pairs[0].to)).unwrap();
+    let done = w.reconcile(&id).unwrap();
+    let step = done
+        .steps
+        .iter()
+        .find(|s| s.group == StepGroup::Names && s.file.as_ref() == Some(&pairs[0].from))
+        .unwrap();
+    assert_eq!(step.outcome, Some(Outcome::Failed));
+}
+
+/// The folder cannot be read again after the save: only a scan says Missing.
+#[test]
+fn a_save_never_marks_its_album_missing() {
+    let mut w = world(false);
+    let id = w.stopped(StopAt::BeforeRefresh);
+    for e in std::fs::read_dir(&w.dir).unwrap().flatten() {
+        if e.path().extension().is_some_and(|e| e == "flac") {
+            std::fs::remove_file(e.path()).unwrap();
+        }
+    }
+    w.reconcile(&id).unwrap();
+    let since = musaic_db::albums::missing_since(&w.conn, &w.album).unwrap();
+    assert_eq!(since.filter(|s| !s.is_empty()), None);
 }

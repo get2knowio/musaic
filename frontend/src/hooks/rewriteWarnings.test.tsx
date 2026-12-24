@@ -50,7 +50,7 @@ describe("rewrite warnings", () => {
     const { container, rerender } = render(<RewriteWarnings warnings={[]} />);
     expect(container).toBeEmptyDOMElement();
     rerender(<RewriteWarnings warnings={[`01 - One.flac: ${LINK}`]} />);
-    expect(screen.getByText(/1 warning: file attributes not kept/)).toBeInTheDocument();
+    expect(screen.getByText(/1 warning about the files/)).toBeInTheDocument();
     expect(screen.getByText(`01 - One.flac: ${LINK}`)).toBeInTheDocument();
   });
 });

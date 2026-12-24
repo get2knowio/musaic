@@ -15,6 +15,9 @@ function Values({ change }: { change: PlanChange }) {
   if (change.old === null && change.new === null) return null;
   // A match names a catalog id: said, not shown.
   if (change.kind === "match") {
+    if (change.old !== null && change.old === change.new) {
+      return <p className="text-xs">Keeps the saved match as your choice, so no later lookup replaces it.</p>;
+    }
     return <p className="text-xs">{change.old ? "Saves this edition's work in place of the saved match." : "Saves the catalog match."}</p>;
   }
   const rename = change.kind === "file";

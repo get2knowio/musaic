@@ -1486,13 +1486,17 @@ fn scan_body(
     let scanned_at = (deps.clock)();
     let now = (deps.clock)();
     let albums_in: Vec<Album> = collected.iter().map(|(_, a)| a.clone()).collect();
-    let transitions = musaic_db::albums::save_snapshot_adopting(
+    // Rows this scan kept from its start: what was writing them may have
+    // refreshed them since.
+    let kept: HashSet<String> = held_rows.iter().map(|r| r.album.id.clone()).collect();
+    let transitions = musaic_db::albums::save_snapshot_keeping(
         &mut conn,
         &resolved,
         &scanned_at,
         &now,
         &albums_in,
         &adoptions,
+        &kept,
     )
     .map_err(|e| e.to_string())?;
     // The snapshot is committed: nothing after this point fails the scan,

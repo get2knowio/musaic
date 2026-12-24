@@ -73,7 +73,7 @@ and publish. A step whose prerequisite did not succeed is skipped.
             requires: [step id],
             outcome: null|"confirmed"|"skipped"|"failed"|"unverified",
             reason: null|code, at: null|time }],
-  rename: null | {pass: "to_temp"|"to_final", pairs: [{from, temp, to}]},
+  rename: null | {pass: "to_temp"|"to_final", pairs: [{from, temp, to, content, spare}]},
   state: "running"|"confirmed"|"partly_saved"|"failed"|"unfinished",
   dismissed_at: null|time, finished_at: null|time }
 ```
@@ -94,6 +94,11 @@ and publish. A step whose prerequisite did not succeed is skipped.
 `save_id → summary`, `request_key → (request_digest, save_id)`, `album_id → running or
 unfinished save`. Built from the folder at startup; the album id of a record follows
 `AlbumRenamed` (the record file is rewritten with the new id and path).
+
+In a rename pair `content` is a fingerprint of the file, by which it is known again under any
+name, and `spare` is the visible name (`<stem> (recovered).flac`) of a track that could have
+neither its new name nor its old one, recorded before it is used. Removing the album from the
+library ends its unfinished save.
 
 ## Change outcome
 

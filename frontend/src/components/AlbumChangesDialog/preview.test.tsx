@@ -100,6 +100,15 @@ describe("the preview of changes", () => {
     expect(screen.getByRole("button", { name: "Approve" })).toBeInTheDocument();
   });
 
+  it("a match that is saved already is said to be kept as the collector's choice", async () => {
+    const kept = change("match", { kind: "match", field: null, old: "r1", new: "r1", marks: [], source: "stored_match" });
+    serve({ [HELD]: held(), [PREVIEW]: () => plan("r1", [kept, TITLE]) });
+    open();
+    await choose();
+    expect(await screen.findByText(/Keeps the saved match as your choice/)).toBeInTheDocument();
+    expect(screen.queryByText(/in place of the saved match/)).toBeNull();
+  });
+
   it("another edition shows no value of the first while it loads", async () => {
     let answer: ((r: Response) => void) | null = null;
     serve({

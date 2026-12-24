@@ -30,10 +30,9 @@ Rust `cargo test --workspace`: 2114 passed, 17 failed (the baseline list), 8 ign
   clippy `-D warnings`, catalog check clean.
 - Order: much of T024 to T027 was written before the tests of T020 to T023,
   so those tests were not seen failing first.
-- Not tested on its own: the tracklist backfill in
-  `musaic-services/src/production.rs` (it relies on the SQL guard of the
-  setters, which `mb_anchor.rs` tests); `track_gaps_multi_disc.rs` and
-  `sources_resolve.rs` gained no case. The pre-upgrade copy is tested in
+- The tracklist backfill in `musaic-services/src/production.rs`, the track list
+  of the track-gaps fix and an album lookup through `sources.rs` had no test
+  here; the review below added `musaic-services/tests/chosen_match.rs`. The pre-upgrade copy is tested in
   `schema_upgrade_copy.rs` only.
 
 ## Gate after slices 1 and 2
@@ -130,6 +129,29 @@ Chromium at 720 x 480 and 1280 x 860 with a 20px root font
   `wired.json` is unchanged; the refused track-gaps fix is a listed difference
   in `wired_golden.rs`.
 
+## Review by hand after slice 7
+
+Claims above that did not hold, now corrected in the code, each with a test:
+
+- "No track goes missing" (T053, T054): a chain of renames with one name taken
+  could leave a track under its hidden temporary name, in a save that counted
+  as ended; a stop between a move's link and its unlink left one track under two
+  names. A track that can have neither of its names now gets a visible one,
+  recorded before it is used, and the save says so.
+- "Nothing is marked Missing because of a save": the row refresh did so when the
+  folder could not be read.
+- "The scan leaves the album alone" (T057): a scan that was already saving put
+  back the row it had read at its start.
+- "A repeat answers its save" (T035): not for a stored match, which the save
+  itself drops; and other ticks under one key were taken for the same request.
+- A supplied cover was held in memory only until the cover step.
+- FR-008: approving the edition that a lookup had stored did not mark it.
+
+Seen failing against the code before the change: the rename chain, the track
+with neither name, the caught track with neither name, the link and unlink, and
+the Missing mark. The other tests were written with their fixes. Flushing the
+written files to disk (`sync_file`, `sync_dir`) has no test.
+
 ## Real-app verification (T094 to T098)
 
 The debug `musaic-api` serving the built UI, scratch config, keys in memory, the
@@ -208,7 +230,7 @@ On the final tree, not committed by the session that ran it.
 - FR-005: `musaic-services/tests/album_write.rs`, `musaic-app/tests/ops_album_saves.rs`
 - FR-006: `musaic-services/tests/album_write.rs`, `musaic-app/tests/ops_album_saves.rs`
 - FR-007: `musaic-services/tests/album_save.rs`
-- FR-008: `musaic-db/tests/mb_anchor.rs`, `musaic-app/tests/ops_album_saves.rs`
+- FR-008: `musaic-db/tests/mb_anchor.rs`, `musaic-services/tests/chosen_match.rs`, `musaic-services/tests/change_plan.rs`, `musaic-app/tests/ops_album_saves.rs`
 - FR-009: `musaic-services/tests/change_plan.rs`, `musaic-app/tests/ops_album_saves.rs`
 - FR-010: `musaic-app/tests/ops_album_saves.rs`
 - FR-011: `musaic-app/tests/ops_album_saves.rs`; real-app pass (stale)
@@ -241,7 +263,7 @@ On the final tree, not committed by the session that ran it.
 - FR-038: `AlbumChangesDialog/outcome.test.tsx`, `components/albumSaveAnnouncer.test.tsx`; real-app pass
 - FR-039: `musaic-services/src/album_save_record.rs` (retention)
 - FR-040: `musaic-app/tests/ops_boundary.rs`, `musaic-api/tests/thin_handlers.rs`, `musaic-api/tests/operations_inventory.rs`
-- FR-041: no test of its own: the approval digest and the record compare by `same_file`; the case-only rename on a case-insensitive volume is a Mac check
+- FR-041: `musaic-services/tests/album_save.rs` (the listed name in the record and the rows), `musaic-services/tests/album_save_reconcile.rs` (one file under two names); a volume that stores names in another form, or ignores case, is a Mac check
 - FR-042: the routes take one album; `musaic-api/tests/deliberate.rs` (the direct writes are gone)
 - FR-043: `musaic-db/tests/v25_migration.rs`, `musaic-api/tests/schema_upgrade_copy.rs`, `musaic-db/tests/backup_restore.rs`
 - FR-044: `musaic-services/tests/album_save.rs`

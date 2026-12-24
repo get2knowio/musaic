@@ -368,6 +368,8 @@ struct Facts {
     row: AlbumRow,
     missing: bool,
     stored: Option<(String, Option<String>)>,
+    /// The stored match is the collector's choice already.
+    stored_chosen: bool,
     research_waiting: bool,
     my_tags: bool,
     templates: Templates,
@@ -384,8 +386,9 @@ fn facts(conn: &Connection, library_dir: &str, album_id: &str) -> Result<Facts, 
             message: "Album not found".into(),
         })?;
     let missing = musaic_db::albums::missing_since(conn, album_id)?.is_some_and(|s| !s.is_empty());
-    let stored = musaic_db::mb_anchor::get_album_mb_anchor(conn, album_id)?
-        .map(|a| (a.release_group_mbid, a.release_mbid));
+    let stored = musaic_db::mb_anchor::get_album_mb_anchor(conn, album_id)?;
+    let stored_chosen = stored.as_ref().is_some_and(|a| a.chosen);
+    let stored = stored.map(|a| (a.release_group_mbid, a.release_mbid));
     let blocked = musaic_db::mb_anchor::get_blocked_mb_release_groups(conn, album_id)?;
     let research_waiting = musaic_db::delegated_work::unresolved_for_albums(conn, &[album_id])?
         .iter()
@@ -402,6 +405,7 @@ fn facts(conn: &Connection, library_dir: &str, album_id: &str) -> Result<Facts, 
         row,
         missing,
         stored: stored.filter(|(g, _)| !blocked.contains(g)),
+        stored_chosen,
         research_waiting,
         my_tags,
         templates,
@@ -994,6 +998,16 @@ fn candidates(
         c.old = Some(name.clone());
         c.new = Some(expected.clone());
         changes.push(left_out(c, Reason::FolderRenameSeparate));
+    }
+    // Approving anything of the edition makes the match the collector's own,
+    // also one a lookup stored first (FR-008): listed, because it is written.
+    // The values do not need it, and by itself it is nothing to approve.
+    if compared && !f.stored_chosen && changes.iter().any(|c| c.reason.is_none()) {
+        let mut c = row_of(request, ChangeKind::Match, None, None);
+        c.old = Some(request.release_id.to_string());
+        c.new.clone_from(&c.old);
+        c.certainty = album_certainty;
+        changes.insert(0, c);
     }
     Ok(Candidates {
         changes,
@@ -1673,7 +1687,7 @@ pub fn derive_save(
         let first = l.steps[0];
         if first.group == StepGroup::Catalog {
             let current = f.stored.as_ref().and_then(|(_, r)| r.clone());
-            if current.as_deref() != Some(release.as_str()) {
+            if current.as_deref() != Some(release.as_str()) || !f.stored_chosen {
                 let mut c = blank(l.id, ChangeKind::Match, None, None);
                 c.old = current;
                 c.new = Some(release.clone());
@@ -1843,6 +1857,8 @@ fn cover_left(
                 height: None,
             }
         }
+        // No image kept and no release to ask: nothing to offer.
+        None if release.is_empty() => return None,
         None => {
             c.source = Source::Edition;
             NewCover {

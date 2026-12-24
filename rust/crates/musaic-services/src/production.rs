@@ -458,15 +458,15 @@ impl FixSources for AppFixSources<'_> {
             &self.mb(),
             &a.release_group_mbid,
         );
-        // The tracks of the release the collector chose, where the listing
-        // has it, rather than of another pressing.
+        // The tracks of the release the collector chose, never of another
+        // pressing: with none in the listing there is no track list to say
+        // what is missing from.
         let listed = browse.and_then(|b| match (&a.chosen, &a.release_mbid) {
-            (true, Some(id)) => find_release::parse_listing(&b)?
+            (true, Some(id)) => Ok(find_release::parse_listing(&b)?
                 .usable
                 .into_iter()
                 .find(|r| &r.id == id)
-                .map(|r| (r.id, r.tracks))
-                .map_or_else(|| find_release::parse_tracklist(&b), Ok),
+                .map_or_else(|| (id.clone(), Vec::new()), |r| (r.id, r.tracks))),
             _ => find_release::parse_tracklist(&b),
         });
         if let Ok((rid, tracks)) = listed {

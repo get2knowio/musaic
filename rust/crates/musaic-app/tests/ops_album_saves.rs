@@ -1317,9 +1317,150 @@ fn the_stored_match_is_saved_and_a_changed_one_is_refused() {
     );
 
     look_up_match(&w.app, &w.night);
-    let view = w.save(&request);
+    let approve = w.approval("request-0003", &request);
+    let view = w.finished(&w.approve(&approve).save.record.save_id);
     assert_eq!(view.record.state, SaveState::Confirmed);
     assert_eq!(view.record.sources, [SourceRef::StoredMatch]);
+
+    // Asked again, as after a lost answer: the save itself dropped what was
+    // held, and the request is still the same one.
+    let again = w.approve(&approve);
+    assert!(again.repeated);
+    assert_eq!(again.save.record.save_id, view.record.save_id);
+}
+
+/// The key names one selection, not only one state of the files.
+#[test]
+fn a_key_with_other_ticks_is_another_request() {
+    let w = world();
+    let approve = w.approval("request-0001", &original());
+    let save = w.approve(&approve).save.record.save_id;
+    w.finished(&save);
+    assert!(w.approve(&approve).repeated);
+    let mut other = approve.clone();
+    other.preview.unticked = vec!["something".into()];
+    assert!(matches!(
+        w.try_approve(&other),
+        Err(OpError::Conflict {
+            details: Some(Details::KeyReused),
+            ..
+        })
+    ));
+}
+
+/// The collector's own image is not lost with the process that held it.
+#[test]
+fn a_supplied_cover_survives_a_stop_before_it_is_written() {
+    let w = world_of(&[night_drive(), tides()], |b| {
+        b.save_stop_at(StopAt::BeforeFirstWrite)
+    });
+    let staged = w
+        .app
+        .ops()
+        .editions()
+        .stage_cover(&w.night, CoverSource::Bytes(ART_BLUE.to_vec()))
+        .unwrap();
+    let request = PreviewRequest {
+        supplied_cover: true,
+        staged_art: Some(staged.token),
+        ..PreviewRequest::default()
+    };
+    let save = w
+        .approve(&w.approval("request-0001", &request))
+        .save
+        .record
+        .save_id;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while w.get(&save).record.state != SaveState::Unfinished {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    settle(&w.app);
+    let w = restarted(w);
+    assert_eq!(reconciled(&w, &save).record.state, SaveState::Failed);
+    let started = w.approve(&w.approval("request-0002", &outstanding(&save)));
+    let done = w.finished(&started.save.record.save_id);
+    assert_eq!(done.record.state, SaveState::Confirmed);
+    assert_eq!(
+        std::fs::read(w.night_dir().join("cover.jpg")).unwrap(),
+        ART_BLUE
+    );
+}
+
+/// Removing an album whose save was never accounted for ends the save, so
+/// the folder is not left out of every later scan.
+#[test]
+fn removing_an_album_ends_its_unfinished_save() {
+    let (w, save) = cut(StopAt::AfterFirstFile);
+    let away = w.night_dir().with_file_name("away");
+    std::fs::rename(w.night_dir(), &away).unwrap();
+    when_free(|| w.app.ops().library().remove_album(&w.night).map(|_| ()));
+    let record = w.get(&save).record;
+    assert_eq!(record.state, SaveState::PartlySaved);
+    assert!(record.dismissed_at.is_some());
+    std::fs::rename(&away, w.night_dir()).unwrap();
+    common::scan(&w.app, false).count();
+    settle(&w.app);
+    let c = w.conn();
+    let rows: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM albums WHERE id = ?1",
+            [&w.night],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 1, "found again");
+}
+
+/// A folder that is gone has no files to protect from a scan, which alone can
+/// say that its album is Missing.
+#[test]
+fn an_unfinished_save_does_not_hide_that_its_folder_is_gone() {
+    let (w, save) = cut(StopAt::AfterFirstFile);
+    let away = w.scratch.tmp.path().join("away");
+    std::fs::rename(w.night_dir(), &away).unwrap();
+    let missing = || {
+        musaic_db::albums::missing_since(&w.conn(), &w.night)
+            .unwrap()
+            .is_some_and(|s| !s.is_empty())
+    };
+    common::scan(&w.app, false).count();
+    settle(&w.app);
+    assert!(missing());
+    // Back again: the save is accounted for from the files, then the scan
+    // finds the album as it is.
+    std::fs::rename(&away, w.night_dir()).unwrap();
+    let done = when_free(|| w.app.ops().album_saves().reconcile(&save));
+    assert_eq!(done.record.state, SaveState::PartlySaved);
+    common::scan(&w.app, false).count();
+    settle(&w.app);
+    assert!(!missing());
+}
+
+/// Changing the vocabulary rewrites the tag files of many albums, but not
+/// one that is being saved.
+#[test]
+fn a_vocabulary_change_leaves_the_tag_file_of_an_album_being_saved() {
+    let w = world();
+    when_free(|| {
+        w.app
+            .ops()
+            .tags()
+            .add_album_tag(&w.night, "mine", None)
+            .map(|_| ())
+    });
+    let approve = w.approval("request-0001", &original());
+    w.net.hold.store(true, Ordering::SeqCst);
+    let save = w.approve(&approve).save.record.save_id;
+    let files = snapshot(&w.night_dir());
+    let renamed = when_free(|| w.app.ops().tags().rename_vocabulary_entry("mine", "ours"));
+    assert_eq!(
+        renamed.renamed.sidecars_not_written,
+        std::slice::from_ref(&w.night)
+    );
+    assert_eq!(snapshot(&w.night_dir()), files);
+    w.net.hold.store(false, Ordering::SeqCst);
+    w.finished(&save);
 }
 
 /// The resolver's own release listing, which the editions stub does not hold.

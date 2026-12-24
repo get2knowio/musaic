@@ -342,10 +342,12 @@ pub fn undo_change(app: &App, change_id: &str) -> Result<UndoOutcome, AgentError
     }
 
     // The restore writes under the album's new id: that writer too.
-    let _renamed = (album_id != ready.album.id())
+    let renamed_slot = (album_id != ready.album.id())
         .then(|| album_slot(app, &album_id))
-        .transpose()
-        .unwrap_or_default();
+        .transpose();
+    if renamed_slot.is_err() {
+        error.get_or_insert_with(|| "another change to this album is running".into());
+    }
 
     // 2. Tags, pictures and cover files, by the names before the change. A
     // change that only renamed ran no apply, and neither does its undo.

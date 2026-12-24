@@ -165,6 +165,7 @@ impl World {
             only,
             kinds: Kind::ALL.to_vec(),
             staged: None,
+            asked: Vec::new(),
             approval: plan.approval.expect("an approval"),
             mode: "assisted".into(),
             save: None,
@@ -703,4 +704,183 @@ fn a_hard_link_a_rewrite_cannot_keep_is_reported() {
         record.warnings
     );
     assert!(w.on_disk(&record.save_id)["warnings"].is_array());
+}
+
+// ---------- renames that cannot be finished ----------
+
+/// The first four tracks unnumbered and under `names`.
+fn unnumbered(names: [&str; 4]) -> Value {
+    let mut recipe = night_drive();
+    for (i, name) in names.into_iter().enumerate() {
+        recipe["files"][i]["name"] = json!(name);
+        let tags = recipe["files"][i]["tags"].as_array_mut().unwrap();
+        tags.retain(|t| t[0] != "tracknumber");
+    }
+    recipe
+}
+
+fn hidden(dir: &Path) -> Vec<String> {
+    listed(dir)
+        .into_iter()
+        .filter(|n| n.ends_with(".tmp"))
+        .collect()
+}
+
+fn flacs(dir: &Path) -> usize {
+    listed(dir).iter().filter(|n| n.ends_with(".flac")).count()
+}
+
+fn names_of(r: &SaveRecord) -> Vec<(String, Option<Outcome>, Option<Reason>)> {
+    r.steps
+        .iter()
+        .filter(|s| s.group == StepGroup::Names)
+        .map(|s| (s.file.clone().unwrap(), s.outcome, s.reason))
+        .collect()
+}
+
+/// One name of a chain is taken: every track that then cannot get its new
+/// name goes back to its old one before any other takes it.
+#[test]
+fn a_chain_of_renames_with_one_name_taken_leaves_no_track_hidden() {
+    // The names they are to get.
+    let mut plain = world_of(unnumbered([
+        "51 - Same.flac",
+        "52 - Same.flac",
+        "53 - Same.flac",
+        "54 - Same.flac",
+    ]));
+    let request = plain.approve(Some(&numbers_only));
+    let to: Vec<String> = plain
+        .save(&request)
+        .steps
+        .iter()
+        .filter(|s| s.group == StepGroup::Names)
+        .map(|s| s.new.clone().unwrap())
+        .collect();
+    // Each under the next one's: without the first name none can move, and
+    // without the last only the last cannot.
+    for (taken, renamed) in [(0, 0), (3, 3)] {
+        let mut w = world_of(unnumbered([&to[1], &to[2], &to[3], "54 - Same.flac"]));
+        let request = w.approve(Some(&numbers_only));
+        let before = w.dir.join(&to[taken]);
+        let count = flacs(&w.dir);
+        let hook = |name: &str| {
+            // Another file takes it while the tracks are on their way.
+            if name.ends_with(".flac") && !before.exists() {
+                std::fs::write(&before, "someone else's").unwrap();
+            }
+        };
+        let record = w
+            .save_with(
+                &request,
+                Seams {
+                    before_write: Some(&hook),
+                    ..Seams::default()
+                },
+            )
+            .unwrap();
+        let names = names_of(&record);
+        assert_eq!(names.len(), 4, "{names:?}");
+        assert_eq!(hidden(&w.dir), Vec::<String>::new(), "{taken}");
+        assert_eq!(flacs(&w.dir), count + 1, "{taken}: {:?}", listed(&w.dir));
+        assert_eq!(std::fs::read(&before).unwrap(), b"someone else's");
+        let done = names
+            .iter()
+            .filter(|n| n.1 == Some(Outcome::Confirmed))
+            .count();
+        assert_eq!(done, renamed, "{taken}: {names:?}");
+        assert!(!record.state.open());
+    }
+}
+
+/// Both names of a track taken while it is on its way: it gets a visible name
+/// of its own, and the collector is told.
+#[test]
+fn a_track_that_can_have_neither_name_is_not_left_hidden() {
+    let old = "11 - Overpass.flac";
+    let mut w = world_of(misnamed(old));
+    w.conn
+        .execute(
+            "INSERT INTO track_tags (album_id, filename, tag, created_at) \
+             VALUES (?1, ?2, 'mine', '2030-01-01T00:00:00Z')",
+            [w.album.as_str(), old],
+        )
+        .unwrap();
+    let request = w.approve(Some(&numbers_only));
+    let (dir, count) = (w.dir.clone(), flacs(&w.dir));
+    let hook = |name: &str| {
+        if name.ends_with(".tmp") {
+            std::fs::write(dir.join(file(3)), "one").unwrap();
+            std::fs::write(dir.join(old), "two").unwrap();
+        }
+    };
+    let record = w
+        .save_with(
+            &request,
+            Seams {
+                before_write: Some(&hook),
+                ..Seams::default()
+            },
+        )
+        .unwrap();
+    let spare = "11 - Overpass (recovered).flac";
+    assert!(w.dir.join(spare).exists(), "{:?}", listed(&w.dir));
+    assert_eq!(hidden(&w.dir), Vec::<String>::new());
+    assert_eq!(flacs(&w.dir), count + 2);
+    assert_eq!(
+        names_of(&record),
+        [(
+            old.to_string(),
+            Some(Outcome::Unverified),
+            Some(Reason::NameTaken)
+        )]
+    );
+    assert_eq!(record.state, SaveState::PartlySaved);
+    assert!(
+        record.warnings.iter().any(|l| l.contains(spare)),
+        "{:?}",
+        record.warnings
+    );
+    let tagged: String = w
+        .conn
+        .query_row(
+            "SELECT filename FROM track_tags WHERE tag = 'mine'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tagged, spare);
+}
+
+/// The record and the track's own rows hold a name the folder lists (FR-041).
+/// A filesystem that stores another spelling than it was given is not to be
+/// had here: `musaic-scan` tests the reading back of one.
+#[test]
+fn a_save_records_the_listed_name_and_its_rows_follow() {
+    let recipe = misnamed("11 - Overpass.flac");
+    let mut w = world_of(recipe);
+    w.conn
+        .execute(
+            "INSERT INTO track_tags (album_id, filename, tag, created_at) \
+             VALUES (?1, '11 - Overpass.flac', 'mine', '2030-01-01T00:00:00Z')",
+            [&w.album],
+        )
+        .unwrap();
+    let request = w.approve(Some(&numbers_only));
+    let record = w.save(&request);
+    assert_eq!(record.state, SaveState::Confirmed, "{:#?}", record.steps);
+    let s = record
+        .steps
+        .iter()
+        .find(|s| s.group == StepGroup::Names)
+        .unwrap();
+    let Held::Name(name) = &s.intended else {
+        panic!("{s:?}")
+    };
+    assert!(listed(&w.dir).contains(name), "{name:?}");
+    let row: String = w
+        .conn
+        .query_row("SELECT filename FROM track_tags", [], |r| r.get(0))
+        .unwrap();
+    assert!(listed(&w.dir).contains(&row), "{row:?}");
 }

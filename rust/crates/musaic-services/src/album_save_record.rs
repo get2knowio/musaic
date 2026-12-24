@@ -194,6 +194,13 @@ pub struct RenamePair {
     pub from: String,
     pub temp: String,
     pub to: String,
+    /// What the file held when it was moved, to tell it from another one that
+    /// has either name now.
+    #[serde(default)]
+    pub content: Option<String>,
+    /// The visible name it was given because neither of its own was free.
+    #[serde(default)]
+    pub spare: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -452,6 +459,24 @@ impl SaveStore {
         Ok(record)
     }
 
+    /// End a save that can no longer be accounted for, because the collector
+    /// removed its album: what has no outcome is unverified, and there is
+    /// nothing left to see.
+    pub fn give_up(&self, save_id: &str, now: &str) -> io::Result<()> {
+        let Some(mut record) = self.get(save_id).filter(|r| r.state.open()) else {
+            return Ok(());
+        };
+        for s in record.steps.iter_mut().filter(|s| s.outcome.is_none()) {
+            s.outcome = Some(Outcome::Unverified);
+            s.reason = Some(Reason::FileGone);
+            s.at = Some(now.to_string());
+        }
+        record.state = record.summed();
+        record.finished_at = Some(now.to_string());
+        record.dismissed_at = Some(now.to_string());
+        self.save(&record)
+    }
+
     pub fn get(&self, save_id: &str) -> Option<SaveRecord> {
         lock(&self.index).saves.get(save_id).cloned()
     }
@@ -486,11 +511,14 @@ impl SaveStore {
     }
 
     /// The albums a scan must leave alone: those of this library's running and
-    /// unfinished saves (N22).
+    /// unfinished saves (N22). Not one whose folder is not there: it has no
+    /// files to protect, and only a scan can say that it is Missing.
     pub fn held(&self, root: Option<&str>) -> crate::scan::HeldAlbums {
         let mut held = crate::scan::HeldAlbums::default();
         for r in lock(&self.index).saves.values() {
-            if r.state.open() && same_root(&r.library.root, root) {
+            let gone = std::fs::metadata(&r.album.path)
+                .is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+            if r.state.open() && !gone && same_root(&r.library.root, root) {
                 held.ids.insert(r.album.id.clone());
                 held.paths.insert(r.album.path.clone());
             }

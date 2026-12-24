@@ -384,6 +384,17 @@ pub fn convert(env: &mut ConvertEnv<'_>, finding_id: i64, digest: &str) -> Resul
         ));
     };
     let _slots = claim_set(env.gate, &album_id, Some(&preview))?;
+    // Another writer may have ended between the two: derived again under the
+    // slots, which is what the digest is compared with.
+    let Some(preview) =
+        multi_disc::derive_conversion(env.conn, &album_id, Some(env.logs)).map_err(db)?
+    else {
+        return Err(Refusal::new(
+            404,
+            Reason::AlbumNotFound.code(),
+            "This album is no longer in the library, so nothing was converted.",
+        ));
+    };
     match preview.state {
         PreviewState::OneFolder | PreviewState::Folders => {}
         PreviewState::Incomplete | PreviewState::NotASet => {

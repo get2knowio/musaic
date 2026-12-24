@@ -26,12 +26,15 @@ use musaic_tags::apply::write_exact;
 use musaic_tags::{FlacFile, Picture, build_picture, normalize_to_jpeg, write_cover_file};
 use rusqlite::Connection;
 
+use crate::album_save_names::{
+    Landed, land, put_back_blocked, spare_name, spare_warning, sync_dir, sync_file, take_spare,
+};
 use crate::album_save_record::{
     AlbumLabel, Held, Library, Outcome, Reason, RenamePair, RenamePass, Renames, SaveRecord,
     SaveState, SaveStore, SourceRef, Step, Unticked, VERSION,
 };
 use crate::album_write::{CoverFrom, Op, PlannedStep, Refused, WriteList, write_list};
-use crate::approval::{Parts, add_file, content_fingerprint, files_digest};
+use crate::approval::{Parts, add_file, content_fingerprint, files_digest, flac_fingerprint};
 use crate::change_plan::{
     Approval, Blocked, ChangeKind, ChangePlan, Group, Kind, Others, PlanRequest, SaveRequest,
     derive, derive_save, library_digest, release_of,
@@ -42,6 +45,8 @@ use crate::error::{Details, OpError, Subject};
 const LOG: &str = "musaic.album_saves";
 const COVER_FILE: &str = "cover.jpg";
 const JPEG_QUALITY: u8 = 95;
+/// The new picture, among the bytes kept with a record.
+const KEPT_COVER: &str = "cover.jpg";
 
 /// Where the full-size cover of a release comes from.
 pub trait FullCovers {
@@ -106,6 +111,10 @@ pub struct ApproveRequest {
     pub only: Option<BTreeSet<String>>,
     pub kinds: Vec<Kind>,
     pub staged: Option<StagedArt>,
+    /// The rest of what was asked, as it was sent: the sources, the ticks, the
+    /// kinds, the staged image. For telling a repeat from another request, so
+    /// nothing that the save itself or time changes belongs here.
+    pub asked: Vec<String>,
     pub approval: Approval,
     pub mode: String,
     /// The earlier save whose outstanding changes these are, in place of an
@@ -127,8 +136,8 @@ impl ApproveRequest {
         ] {
             parts.add(p);
         }
-        for source in other_sources(self) {
-            parts.add(format!("{source:?}"));
+        for part in &self.asked {
+            parts.add(part);
         }
         if let Some(save) = &self.save {
             parts.add(save);
@@ -422,6 +431,14 @@ pub fn begin(env: &mut SaveEnv<'_>, request: &ApproveRequest) -> Result<Begun, O
         .collect();
 
     keep_replaced(env.store, &save_id, &dir, &list)
+        .and_then(|()| {
+            // The collector's own image is held in memory only: a stop before
+            // the cover is written must not lose it.
+            match supplied(&list, staged.as_ref()) {
+                Some(image) => env.store.keep(&save_id, KEPT_COVER, &supplied_bytes(image)),
+                None => Ok(()),
+            }
+        })
         .and_then(|()| env.store.save(&record))
         .map_err(|e| OpError::Internal {
             message: format!("The save could not be recorded, so nothing was written: {e}"),
@@ -457,9 +474,26 @@ fn other_sources(request: &ApproveRequest) -> Vec<SourceRef> {
     .collect()
 }
 
+/// The staged image `list` writes, when its cover is one.
+fn supplied<'a>(list: &WriteList, staged: Option<&'a StagedArt>) -> Option<&'a StagedArt> {
+    match &list.cover {
+        Some(CoverFrom::Supplied { token }) => staged.filter(|s| &s.token == token),
+        _ => None,
+    }
+}
+
+/// A supplied JPEG is saved as supplied, any other image as a JPEG.
+fn supplied_bytes(image: &StagedArt) -> Vec<u8> {
+    if image.mime == "image/jpeg" {
+        image.bytes.to_vec()
+    } else {
+        normalize_to_jpeg(&image.bytes, JPEG_QUALITY)
+    }
+}
+
 /// The picture an earlier save fetched and kept, to save again as it is.
 pub fn kept_cover(store: &SaveStore, save_id: &str) -> Option<StagedArt> {
-    let bytes = std::fs::read(store.files_dir(save_id).join("cover.jpg")).ok()?;
+    let bytes = std::fs::read(store.files_dir(save_id).join(KEPT_COVER)).ok()?;
     Some(StagedArt {
         token: format!("save-{save_id}"),
         bytes: bytes.into(),
@@ -626,6 +660,22 @@ fn io_reason(e: &io::Error) -> Reason {
     }
 }
 
+fn rename_reason(e: &io::Error) -> Reason {
+    match e.kind() {
+        io::ErrorKind::AlreadyExists => Reason::NameTaken,
+        _ => io_reason(e),
+    }
+}
+
+/// Note in the record the spare name `pair`'s file is about to get.
+pub(crate) fn name_spare(record: &mut SaveRecord, pair: &RenamePair, name: Option<&str>) {
+    for p in record.rename.iter_mut().flat_map(|r| &mut r.pairs) {
+        if p.from == pair.from {
+            p.spare = name.map(str::to_string);
+        }
+    }
+}
+
 fn cover_reason(e: &CoverError) -> Reason {
     match e {
         CoverError::Refused(_) => Reason::CoverNotPublic,
@@ -669,11 +719,15 @@ impl Run<'_, '_> {
             );
             return Err(Stopped);
         }
+        self.publish_changed();
+        Ok(())
+    }
+
+    fn publish_changed(&self) {
         self.env.bus.publish(&BusEvent::AlbumSaveChanged {
             save_id: self.p.record.save_id.clone(),
             album_id: self.p.record.album.id.clone(),
         });
-        Ok(())
     }
 
     fn set(&mut self, id: &str, outcome: Outcome, reason: Option<Reason>) {
@@ -728,30 +782,19 @@ impl Run<'_, '_> {
 
     /// The full-size or supplied image, ready to embed.
     fn fetch(&self, from: &CoverFrom) -> Result<Vec<u8>, Reason> {
-        let (bytes, mime) = match from {
+        match from {
             CoverFrom::Edition { release_id } => {
                 let image = self
                     .env
                     .covers
                     .full_front(release_id)
                     .map_err(|e| cover_reason(&e))?;
-                (image.bytes, image.mime)
+                Ok(normalize_to_jpeg(&image.bytes, JPEG_QUALITY))
             }
-            CoverFrom::Supplied { token } => {
-                let staged = self
-                    .p
-                    .staged
-                    .as_ref()
-                    .filter(|s| &s.token == token)
-                    .ok_or(Reason::CoverFetchFailed)?;
-                (staged.bytes.to_vec(), staged.mime.clone())
-            }
-        };
-        // A supplied JPEG is saved as supplied.
-        if matches!(from, CoverFrom::Supplied { .. }) && mime == "image/jpeg" {
-            return Ok(bytes);
+            CoverFrom::Supplied { .. } => supplied(&self.p.list, self.p.staged.as_ref())
+                .map(supplied_bytes)
+                .ok_or(Reason::CoverFetchFailed),
         }
-        Ok(normalize_to_jpeg(&bytes, JPEG_QUALITY))
     }
 
     fn cover(&mut self) -> Result<(), Stopped> {
@@ -761,7 +804,7 @@ impl Run<'_, '_> {
         let fetched = self.fetch(&from).and_then(|bytes| {
             self.env
                 .store
-                .keep(&self.p.record.save_id, "cover.jpg", &bytes)
+                .keep(&self.p.record.save_id, KEPT_COVER, &bytes)
                 .map_err(|e| io_reason(&e))?;
             Ok(bytes)
         });
@@ -840,7 +883,10 @@ impl Run<'_, '_> {
             self.p.record.warnings.extend(named);
         }
         self.stop(StopAt::AfterWriteBeforeRecord)?;
-        let failure = written.as_ref().err().map(io_reason);
+        let failure = written
+            .and_then(|_| sync_file(&path))
+            .err()
+            .map(|e| io_reason(&e));
         match flac(&path) {
             Ok(audio) => {
                 for s in &steps {
@@ -906,12 +952,10 @@ impl Run<'_, '_> {
                 continue;
             };
             any = true;
-            if !self.ready(&s) {
-                self.set(&s.id, Outcome::Skipped, None);
-            } else if let Some(reason) = self.unchanged(from) {
-                self.set(&s.id, Outcome::Failed, Some(reason));
-            } else {
+            if self.ready(&s) {
                 moving.push((s.id.clone(), from.clone(), to.clone()));
+            } else {
+                self.set(&s.id, Outcome::Skipped, None);
             }
         }
         if !any {
@@ -934,6 +978,8 @@ impl Run<'_, '_> {
                 from: from.clone(),
                 temp,
                 to: to.clone(),
+                content: flac_fingerprint(&self.p.dir.join(from)).ok(),
+                spare: None,
             })
             .collect();
         self.p.record.rename = Some(Renames {
@@ -943,28 +989,46 @@ impl Run<'_, '_> {
         self.record()?;
 
         let dir = self.p.dir.clone();
-        let mut staged = Vec::new();
+        let mut waiting: Vec<RenamePair> = Vec::new();
+        let ids: BTreeMap<String, String> = moving
+            .iter()
+            .map(|(id, from, _)| (from.clone(), id.clone()))
+            .collect();
         for (i, ((id, _, _), pair)) in moving.iter().zip(&pairs).enumerate() {
             self.stop(StopAt::InFirstPass(i))?;
+            if let Some(reason) = self.unchanged(&pair.from) {
+                self.set(id, Outcome::Failed, Some(reason));
+                continue;
+            }
             match move_in_place(&dir.join(&pair.from), &dir.join(&pair.temp)) {
                 Ok(()) => {
                     // Its rows wait under the temporary name too: in a swap
                     // another file takes this one's name first.
                     self.move_rows(&pair.from, &pair.temp);
-                    staged.push((id.clone(), pair.clone()));
+                    waiting.push(pair.clone());
                 }
                 Err(e) => self.set(id, Outcome::Failed, Some(io_reason(&e))),
             }
         }
+        sync_dir(&dir);
         self.stop(StopAt::BetweenPasses)?;
         if let Some(r) = &mut self.p.record.rename {
             r.pass = RenamePass::ToFinal;
         }
         self.record()?;
-        for (i, (id, pair)) in staged.iter().enumerate() {
+        for pair in put_back_blocked(&dir, &mut waiting) {
+            self.move_rows(&pair.temp, &pair.from);
+            self.set(&ids[&pair.from], Outcome::Failed, Some(Reason::NameTaken));
+        }
+        self.record()?;
+        for (i, pair) in waiting.iter().enumerate() {
             self.stop(StopAt::InSecondPass(i))?;
-            match move_in_place(&dir.join(&pair.temp), &dir.join(&pair.to)) {
-                Ok(()) => {
+            if let Some(hook) = self.env.before_write {
+                hook(&pair.temp);
+            }
+            let id = &ids[&pair.from];
+            match land(&dir, pair) {
+                Landed::New => {
                     self.wrote_files = true;
                     let listed = listed(&dir, &pair.to);
                     self.move_rows(&pair.temp, &listed);
@@ -972,32 +1036,45 @@ impl Run<'_, '_> {
                     self.intend(id, Held::Name(listed));
                     self.set(id, Outcome::Confirmed, None);
                 }
-                Err(e) => {
-                    let reason = if e.kind() == io::ErrorKind::AlreadyExists {
-                        Reason::NameTaken
-                    } else {
-                        io_reason(&e)
-                    };
-                    match move_in_place(&dir.join(&pair.temp), &dir.join(&pair.from)) {
-                        Ok(()) => {
-                            self.move_rows(&pair.temp, &pair.from);
-                            self.set(id, Outcome::Failed, Some(reason));
-                        }
-                        // The file is at its temporary name, which the record
-                        // holds: reconciling finds it there.
-                        Err(back) => {
-                            musaic_log::error(
-                                LOG,
-                                &format!("A file could not be put back after a rename: {back}"),
-                            );
-                            self.set(id, Outcome::Unverified, Some(reason));
-                        }
-                    }
+                Landed::Back(e) => {
+                    self.move_rows(&pair.temp, &pair.from);
+                    self.set(id, Outcome::Failed, Some(rename_reason(&e)));
                 }
+                Landed::Neither(e) => self.spare(id, pair, &e)?,
             }
+            sync_dir(&dir);
             self.record()?;
         }
         self.record()
+    }
+
+    /// A track that can have neither of its names gets a visible one of its
+    /// own. One that cannot even be moved there has no outcome yet: the save
+    /// stays unfinished, and is tried again.
+    fn spare(&mut self, id: &str, pair: &RenamePair, e: &io::Error) -> Result<(), Stopped> {
+        let dir = self.p.dir.clone();
+        let Some(name) = spare_name(&dir, &pair.from) else {
+            return Ok(());
+        };
+        name_spare(&mut self.p.record, pair, Some(&name));
+        self.record()?;
+        match take_spare(&dir, pair, &name) {
+            Ok(()) => {
+                self.wrote_files = true;
+                self.move_rows(&pair.temp, &name);
+                self.renamed.insert(pair.from.clone(), name.clone());
+                self.p.record.warnings.push(spare_warning(pair, &name));
+                self.set(id, Outcome::Unverified, Some(rename_reason(e)));
+            }
+            Err(e) => {
+                musaic_log::error(
+                    LOG,
+                    &format!("A file is left under its temporary name: {e}"),
+                );
+                name_spare(&mut self.p.record, pair, None);
+            }
+        }
+        Ok(())
     }
 
     fn beside(&mut self) -> Result<(), Stopped> {
@@ -1037,8 +1114,16 @@ impl Run<'_, '_> {
                     self.record()?;
                 }
                 Op::TagsSidecar => {
+                    // As it was when the approval was compared, or left.
+                    let now = match &s.file {
+                        Some(name) => file_digest(&dir.join(name)).map(Held::Digest).ok(),
+                        None => None,
+                    };
+                    let same = now.is_some() && now.as_ref() == self.step(&s.id).map(|r| &r.before);
                     let (outcome, reason) = if self.renamed.is_empty() {
                         (Outcome::Skipped, None)
+                    } else if !same {
+                        (Outcome::Failed, Some(Reason::FileChanged))
                     } else {
                         match musaic_fsops::sidecar::resync_after_renames(
                             self.env.conn,
@@ -1067,9 +1152,11 @@ impl Run<'_, '_> {
         let Some((bytes, _)) = &self.cover else {
             return (Outcome::Skipped, None);
         };
-        let written = write_cover_file(&self.p.dir, bytes);
+        let written = write_cover_file(&self.p.dir, bytes)
+            .and_then(|_| sync_file(&self.p.dir.join(COVER_FILE)));
+        sync_dir(&self.p.dir);
         self.wrote_files = true;
-        let failure = written.as_ref().err().map(io_reason);
+        let failure = written.err().map(|e| io_reason(&e));
         let now = match file_digest(&self.p.dir.join(COVER_FILE)) {
             Ok(d) => Held::Digest(d),
             Err(e) => return (Outcome::Unverified, Some(io_reason(&e))),
@@ -1177,20 +1264,18 @@ pub(crate) fn listed(dir: &Path, name: &str) -> String {
         .map_or_else(|| name.to_string(), |n| n.to_string_lossy().into_owned())
 }
 
-/// Scan the album's folder again and store what it holds.
+/// Scan the album's folder again and store what it holds. A folder that cannot
+/// be read now leaves the row as it is: only a scan says an album is Missing.
 pub(crate) fn refresh_row(
     env: &mut SaveEnv<'_>,
     album_id: &str,
     dir: &Path,
 ) -> Result<(), OpError> {
     let Some(fresh) = musaic_scan::scan_album(dir, env.track_order) else {
-        let since = (env.now)();
-        if musaic_db::albums::mark_album_missing(env.conn, album_id, &since)? {
-            env.bus.publish(&BusEvent::AlbumMarkedMissing {
-                album_id: album_id.to_string(),
-                missing_since: since,
-            });
-        }
+        musaic_log::warning(
+            LOG,
+            &format!("Album {album_id} could not be read again after a save"),
+        );
         return Ok(());
     };
     if let Some(lib) = env.library_dir.filter(|l| !l.is_empty()) {
@@ -1216,13 +1301,15 @@ pub fn run(env: &mut SaveEnv<'_>, prepared: Box<Prepared>) -> SaveRecord {
         if run.env.stop_at.is_none() {
             run.p.record.state = SaveState::Unfinished;
             run.env.store.note(&run.p.record);
+            run.publish_changed();
         }
         return run.p.record;
     }
     run.p.record.state = run.p.record.summed();
-    run.p.record.finished_at = Some((run.env.now)());
+    run.p.record.finished_at = (!run.p.record.state.open()).then(|| (run.env.now)());
     if run.record().is_err() {
         run.env.store.note(&run.p.record);
+        run.publish_changed();
     }
     run.p.record
 }

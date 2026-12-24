@@ -423,7 +423,9 @@ nothing and nobody is marked Missing from a partial walk.
 - A scan holds in the same way the albums with a running or unfinished save of the current
   library (`<config dir>/album-saves/`, one JSON record each, outside the database so a
   restore does not lose it). What a stopped save did is read back from the files at the next
-  start or when asked (`album_save::reconcile`); a record is never carried out again.
+  start or when asked (`album_save_reconcile::reconcile`); a record is never carried out
+  again. The scan saves the rows of held albums as they are by then, not as it read them.
+  An unfinished save whose folder is gone holds nothing, and removing its album ends it.
   Changes left over are previewed and approved like any other.
 - A merge keeps the collector's chosen match (`mb_anchor_chosen`); two different chosen
   releases clear the release and the mark, and are reported.

@@ -61,14 +61,20 @@ fn read_at(file: &mut File, from: u64, len: u64) -> io::Result<Vec<u8>> {
 /// its metadata blocks; with no signature, the ends of the file instead. Any
 /// other file: all of it.
 pub fn content_fingerprint(path: &Path) -> io::Result<String> {
-    let mut parts = Parts::default();
     let flac = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("flac"));
     if !flac {
+        let mut parts = Parts::default();
         parts.add(std::fs::read(path)?);
         return Ok(parts.hex());
     }
+    flac_fingerprint(path)
+}
+
+/// [`content_fingerprint`] of a FLAC under any name, also a temporary one.
+pub(crate) fn flac_fingerprint(path: &Path) -> io::Result<String> {
+    let mut parts = Parts::default();
     let meta = musaic_scan::flacmeta::read(path).map_err(|e| io::Error::other(e.to_string()))?;
     let audio = FlacFile::open(path)
         .map_err(|e| io::Error::other(e.to_string()))?

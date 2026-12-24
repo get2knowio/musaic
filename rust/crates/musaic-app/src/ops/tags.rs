@@ -207,7 +207,9 @@ impl Tags<'_> {
         tag: &str,
         strip_from_tracks: bool,
     ) -> Result<VocabularyDeleted, OpError> {
-        self.editing(|conn, _| vocabulary::delete_vocabulary_entry(conn, tag, strip_from_tracks))
+        self.editing(|conn, _| {
+            vocabulary::delete_vocabulary_entry(conn, Some(self.app.gate()), tag, strip_from_tracks)
+        })
     }
 
     /// Change an entry's fields; an unknown tag changes nothing, a tag several
@@ -230,7 +232,9 @@ impl Tags<'_> {
         tag: &str,
         into_tag: &str,
     ) -> Result<VocabularyMerged, OpError> {
-        self.editing(|conn, _| vocabulary::merge_vocabulary_entry(conn, tag, into_tag))
+        self.editing(|conn, _| {
+            vocabulary::merge_vocabulary_entry(conn, Some(self.app.gate()), tag, into_tag)
+        })
     }
 
     /// Rename an entry and its track rows; the new name taken by another entry
@@ -240,6 +244,8 @@ impl Tags<'_> {
         tag: &str,
         new_tag: &str,
     ) -> Result<VocabularyRenamed, OpError> {
-        self.editing(|conn, _| vocabulary::rename_vocabulary_entry(conn, tag, new_tag))
+        self.editing(|conn, _| {
+            vocabulary::rename_vocabulary_entry(conn, Some(self.app.gate()), tag, new_tag)
+        })
     }
 }

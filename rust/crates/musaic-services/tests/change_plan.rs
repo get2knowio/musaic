@@ -848,7 +848,7 @@ fn derived_from_follows_the_state_read_and_nothing_else() {
 }
 
 #[test]
-fn a_stored_match_that_is_the_edition_gives_no_match_change() {
+fn a_stored_match_that_is_the_edition_is_only_marked_as_the_choice() {
     let w = night_world();
     musaic_db::mb_anchor::set_album_mb_anchor(
         &w.conn,
@@ -860,11 +860,24 @@ fn a_stored_match_that_is_the_edition_gives_no_match_change() {
     )
     .unwrap();
     let p = w.plan(NIGHT_ORIGINAL);
-    assert!(of_kind(&p, ChangeKind::Match).is_empty());
+    let m = of_kind(&p, ChangeKind::Match);
+    assert_eq!(m.len(), 1, "approving makes it the collector's");
+    assert_eq!(m[0].old, m[0].new);
+    assert!(m[0].marks.is_empty(), "{:?}", m[0].marks);
     let title = tag(&p, Some(&night_file(1)), "title");
     assert_eq!(title.source, Source::StoredMatch);
     assert!(title.requires.is_empty());
     assert_eq!(title.certainty, Certainty::Verified, "a complete copy");
+    // Marked already: nothing about it is left to write.
+    musaic_db::mb_anchor::set_chosen_mb_anchor(
+        &w.conn,
+        &w.ids[0],
+        NIGHT_GROUP,
+        NIGHT_ORIGINAL,
+        "2030-01-01T00:00:00Z",
+    )
+    .unwrap();
+    assert!(of_kind(&w.plan(NIGHT_ORIGINAL), ChangeKind::Match).is_empty());
 }
 
 #[test]

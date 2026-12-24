@@ -235,6 +235,7 @@ impl Library<'_> {
     pub fn remove_album(&self, id: &str) -> Result<DeletedAlbum, OpError> {
         let _guard = self.app.gate().begin_work()?;
         let _slot = super::album_saves::album_slot(self.app, id)?;
+        let unaccounted = super::album_saves::before_removal(self.app, id);
         let conn = self.conn()?;
         library_ops::delete_album(
             conn,
@@ -243,6 +244,9 @@ impl Library<'_> {
             self.app.library_dir().as_deref(),
             id,
         )?;
+        if let Some(save_id) = unaccounted {
+            super::album_saves::after_removal(self.app, &save_id);
+        }
         Ok(DeletedAlbum {
             album_id: id.to_string(),
         })

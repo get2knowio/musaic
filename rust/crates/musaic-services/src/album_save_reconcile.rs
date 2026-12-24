@@ -9,50 +9,103 @@ use std::path::{Path, PathBuf};
 
 use musaic_events::Event as BusEvent;
 use musaic_fsops::multi_disc::is_rename_temp;
-use musaic_fsops::rename::move_in_place;
 
 use crate::album_save::{
-    SaveEnv, anchor, file_digest, flac, listed, move_rows, pictures_digest, refresh_row, values,
+    SaveEnv, anchor, file_digest, flac, listed, move_rows, name_spare, pictures_digest,
+    refresh_row, values,
+};
+use crate::album_save_names::{
+    Landed, exists, holds, land, put_back_blocked, spare_name, spare_warning, sync_dir, take_spare,
+    undo_half_move,
 };
 use crate::album_save_record::{
-    Held, Outcome, Reason, RenamePair, RenamePass, SaveRecord, Step, StepGroup, same_root,
+    Held, Outcome, Reason, RenamePass, SaveRecord, Step, StepGroup, same_root,
 };
 use crate::error::{Details, OpError, Subject};
 
 const LOG: &str = "musaic.album_saves";
-
-fn exists(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok()
-}
 
 /// What happened to the renames a stop caught.
 #[derive(Default)]
 struct Caught {
     completed: BTreeSet<String>,
     reversed: BTreeSet<String>,
-    /// Still at the temporary name: neither name was free.
-    stuck: BTreeMap<String, String>,
+    /// Under a visible name of their own: neither other name was free.
+    spare: BTreeMap<String, String>,
+    /// Still at the temporary name, which nothing could be done about.
+    stuck: bool,
 }
 
 /// Finish each rename the record names as caught under its temporary name, or
-/// put it back when the target is taken.
-fn recover(dir: &Path, pairs: &[RenamePair]) -> Caught {
+/// put it back when the target is taken. A name that neither is, is written
+/// to the record before it is used.
+fn recover(env: &SaveEnv<'_>, dir: &Path, record: &mut SaveRecord) -> Result<Caught, OpError> {
     let mut caught = Caught::default();
+    let pairs = record
+        .rename
+        .as_ref()
+        .map_or(Vec::new(), |r| r.pairs.clone());
+    let mut waiting = Vec::new();
     for pair in pairs {
-        let temp = dir.join(&pair.temp);
-        if !is_rename_temp(&pair.temp) || !exists(&temp) {
+        if !is_rename_temp(&pair.temp) {
             continue;
         }
-        if move_in_place(&temp, &dir.join(&pair.to)).is_ok() {
-            caught.completed.insert(pair.from.clone());
-        } else if move_in_place(&temp, &dir.join(&pair.from)).is_ok() {
+        if !exists(&dir.join(&pair.temp)) {
+            // Moved on before the stop, also to a spare name.
+            if let Some(name) = pair.spare.clone().filter(|n| exists(&dir.join(n))) {
+                caught.spare.insert(pair.from.clone(), name);
+            }
+        } else if undo_half_move(dir, &pair) {
             caught.reversed.insert(pair.from.clone());
         } else {
-            musaic_log::warning(LOG, "A file is left under its temporary name.");
-            caught.stuck.insert(pair.from.clone(), pair.temp.clone());
+            waiting.push(pair);
         }
     }
-    caught
+    let back = put_back_blocked(dir, &mut waiting);
+    caught.reversed.extend(back.into_iter().map(|p| p.from));
+    for pair in waiting {
+        match land(dir, &pair) {
+            Landed::New => {
+                caught.completed.insert(pair.from);
+            }
+            Landed::Back(_) => {
+                caught.reversed.insert(pair.from);
+            }
+            Landed::Neither(_) => {
+                let name = pair
+                    .spare
+                    .clone()
+                    .filter(|n| {
+                        // Linked there already when the stop came.
+                        same_file::is_same_file(dir.join(n), dir.join(&pair.temp)).unwrap_or(false)
+                    })
+                    .or_else(|| spare_name(dir, &pair.from));
+                let Some(name) = name else {
+                    caught.stuck = true;
+                    continue;
+                };
+                name_spare(record, &pair, Some(&name));
+                env.store.save(record).map_err(not_recorded)?;
+                if let Err(e) = take_spare(dir, &pair, &name) {
+                    musaic_log::warning(
+                        LOG,
+                        &format!("A file is left under its temporary name: {e}"),
+                    );
+                    caught.stuck = true;
+                    continue;
+                }
+                caught.spare.insert(pair.from, name);
+            }
+        }
+    }
+    sync_dir(dir);
+    Ok(caught)
+}
+
+fn not_recorded(e: std::io::Error) -> OpError {
+    OpError::Internal {
+        message: format!("The result of the save could not be recorded: {e}"),
+    }
 }
 
 type Verdict = (Outcome, Option<Reason>);
@@ -68,21 +121,42 @@ fn renamed(record: &SaveRecord, dir: &Path, caught: &Caught, from: &str, to: &st
     if caught.reversed.contains(from) {
         return NOT_SAVED;
     }
-    if caught.stuck.contains_key(from) {
-        return (Outcome::Unverified, Some(Reason::Interrupted));
+    if caught.spare.contains_key(from) {
+        return (Outcome::Unverified, Some(Reason::NameTaken));
+    }
+    let (old, new) = (dir.join(from), dir.join(to));
+    // One file under both: the names differ only in spelling, and the folder
+    // says which it has.
+    if same_file::is_same_file(&old, &new).unwrap_or(false) {
+        return if listed(dir, to) == from {
+            NOT_SAVED
+        } else {
+            CONFIRMED
+        };
+    }
+    // Which name holds this very file, when the record can tell.
+    let pair = record
+        .rename
+        .as_ref()
+        .and_then(|r| r.pairs.iter().find(|p| p.from == from));
+    let at = |name| pair.and_then(|p| holds(dir, p, name));
+    match (at(from), at(to)) {
+        (Some(true), Some(false)) => return NOT_SAVED,
+        (Some(false), Some(true)) => return CONFIRMED,
+        _ => {}
     }
     // Never under a temporary name, or moved on from it before the stop.
     // An old name that is free says the file left it, also when an earlier
     // reconcile moved it on and did not get to record that.
     let moved_on = record.rename.as_ref().is_some_and(|r| {
-        exists(&dir.join(to))
-            && (!exists(&dir.join(from))
+        exists(&new)
+            && (!exists(&old)
                 // Or another of these files took it.
                 || (r.pass == RenamePass::ToFinal && r.pairs.iter().any(|p| p.to == from)))
     });
     if moved_on {
         CONFIRMED
-    } else if exists(&dir.join(from)) {
+    } else if exists(&old) {
         NOT_SAVED
     } else {
         (Outcome::Unverified, Some(Reason::FileGone))
@@ -157,7 +231,7 @@ pub fn reconcile(env: &mut SaveEnv<'_>, save_id: &str) -> Result<SaveRecord, OpE
                     move_rows(env.conn, &album_id, &pair.from, &pair.temp);
                 }
             }
-            recover(&dir, pairs)
+            recover(env, &dir, &mut record)?
         }
         None => Caught::default(),
     };
@@ -179,14 +253,29 @@ pub fn reconcile(env: &mut SaveEnv<'_>, save_id: &str) -> Result<SaveRecord, OpE
         };
         if verdict.0 == Outcome::Confirmed {
             names.insert(from.clone(), listed(&dir, to));
-        } else if let Some(temp) = caught.stuck.get(from) {
-            names.insert(from.clone(), temp.clone());
+        } else if let Some(name) = caught.spare.get(from) {
+            names.insert(from.clone(), name.clone());
         }
     }
     // Rows waiting under a temporary name go where their file is.
     for pair in pairs.iter().flat_map(|(_, pairs)| pairs) {
+        if exists(&dir.join(&pair.temp)) {
+            continue;
+        }
         let now_at = names.get(&pair.from).unwrap_or(&pair.from);
         move_rows(env.conn, &album_id, &pair.temp, now_at);
+    }
+    // A track still hidden is no outcome: the save stays to be tried again.
+    if caught.stuck {
+        return Ok(record);
+    }
+    for pair in record.rename.iter().flat_map(|r| &r.pairs) {
+        if let Some(name) = caught.spare.get(&pair.from) {
+            let line = spare_warning(pair, name);
+            if !record.warnings.contains(&line) {
+                record.warnings.push(line);
+            }
+        }
     }
     for (i, step) in record.steps.iter().enumerate() {
         if step.outcome.is_some() || step.group == StepGroup::Names {
@@ -219,9 +308,7 @@ pub fn reconcile(env: &mut SaveEnv<'_>, save_id: &str) -> Result<SaveRecord, OpE
     }
     record.state = record.summed();
     record.finished_at = Some(now);
-    env.store.save(&record).map_err(|e| OpError::Internal {
-        message: format!("The result of the save could not be recorded: {e}"),
-    })?;
+    env.store.save(&record).map_err(not_recorded)?;
     report(env, &record, &dir);
     Ok(record)
 }
