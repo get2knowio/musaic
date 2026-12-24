@@ -2,7 +2,8 @@
   "_meta": {
     "frontend_dist": true,
     "python_git_sha": "6902c2324d401dc4845811a3fcb8289764382b8d",
-    "tool": "tools.gen_route_order_golden"
+    "tool": "tools.gen_route_order_golden",
+    "removed_routes": "Spec 014 withdrew POST /api/albums/{album_id}/apply/stream and /cover/upload; their recorded requests are no longer replayed."
   },
   "probes": [
     {
@@ -1542,62 +1543,6 @@
       "allow": null,
       "body": "{\"detail\":\"Not Found\"}",
       "method": "GET",
-      "path": "/api/albums/x/apply/stream",
-      "status": 404
-    },
-    {
-      "allow": "POST",
-      "body": "{\"detail\":\"Method Not Allowed\"}",
-      "method": "PUT",
-      "path": "/api/albums/x/apply/stream",
-      "status": 405
-    },
-    {
-      "allow": "POST",
-      "body": "{\"detail\":\"Method Not Allowed\"}",
-      "method": "PATCH",
-      "path": "/api/albums/x/apply/stream",
-      "status": 405
-    },
-    {
-      "allow": "POST",
-      "body": "{\"detail\":\"Method Not Allowed\"}",
-      "method": "DELETE",
-      "path": "/api/albums/x/apply/stream",
-      "status": 405
-    },
-    {
-      "allow": null,
-      "body": "{\"detail\":\"Not Found\"}",
-      "method": "GET",
-      "path": "/api/albums/x/cover/upload",
-      "status": 404
-    },
-    {
-      "allow": "POST",
-      "body": "{\"detail\":\"Method Not Allowed\"}",
-      "method": "PUT",
-      "path": "/api/albums/x/cover/upload",
-      "status": 405
-    },
-    {
-      "allow": "POST",
-      "body": "{\"detail\":\"Method Not Allowed\"}",
-      "method": "PATCH",
-      "path": "/api/albums/x/cover/upload",
-      "status": 405
-    },
-    {
-      "allow": "POST",
-      "body": "{\"detail\":\"Method Not Allowed\"}",
-      "method": "DELETE",
-      "path": "/api/albums/x/cover/upload",
-      "status": 405
-    },
-    {
-      "allow": null,
-      "body": "{\"detail\":\"Not Found\"}",
-      "method": "GET",
       "path": "/api/albums/x/analyze/stream",
       "status": 404
     },
@@ -2249,20 +2194,6 @@
         "POST"
       ],
       "path": "/api/checks/{check_id}/quick-fix-all",
-      "type": "APIRoute"
-    },
-    {
-      "methods": [
-        "POST"
-      ],
-      "path": "/api/albums/{album_id}/apply/stream",
-      "type": "APIRoute"
-    },
-    {
-      "methods": [
-        "POST"
-      ],
-      "path": "/api/albums/{album_id}/cover/upload",
       "type": "APIRoute"
     },
     {

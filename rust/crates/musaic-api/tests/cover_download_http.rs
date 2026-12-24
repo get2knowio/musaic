@@ -1,4 +1,4 @@
-//! `POST /api/albums/{id}/apply/stream` with a
+//! An apply with a
 //! `cover_url` downloads under the cover preview's rule (https only,
 //! public addresses only, checked on the URL and on the address actually
 //! connected to). A refused URL ends the stream exactly as the Python app's
@@ -78,6 +78,7 @@ async fn apply_refuses_private_cover_urls_like_a_failed_download() {
         .auto_snapshot(false)
         .build()
         .unwrap();
+    let st2 = st.clone();
     let app = router(st);
     let r = call(
         &app,
@@ -96,16 +97,17 @@ async fn apply_refuses_private_cover_urls_like_a_failed_download() {
         format!("http://localhost:{}/cover.jpg", addr.port()),
         "https://nas.example.org/cover.jpg".to_owned(),
     ] {
-        let got = call(
-            &app,
-            "POST",
-            &format!("/api/albums/{id}/apply/stream"),
-            Some(&json!({"suggestions": {}, "track_suggestions": {},
-                         "cover_url": url, "dry_run": true})),
+        let text = common::apply(
+            &st2,
+            &id,
+            musaic_app::ops::apply::ApplyChanges {
+                cover_url: Some(url.clone()),
+                dry_run: true,
+                ..Default::default()
+            },
         )
-        .await;
-        assert_eq!(got.status, 200, "{url}");
-        let f = frames(&got.text());
+        .expect(&url);
+        let f = frames(&text);
         assert_eq!(
             f,
             vec![
@@ -115,8 +117,7 @@ async fn apply_refuses_private_cover_urls_like_a_failed_download() {
                     json!({"detail": format!("Failed to download cover from {url}")})
                 ),
             ],
-            "{url}: {}",
-            got.text()
+            "{url}: {text}"
         );
     }
     assert_eq!(conns.load(Ordering::SeqCst), 0, "nothing was connected to");

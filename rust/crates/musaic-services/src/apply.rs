@@ -210,6 +210,7 @@ impl ApplyEvent {
 /// How a renumbered file's prefix is written: by the number part of the
 /// filename pattern the album's row is named by, so a renumber re-applies
 /// the pattern the user has defined.
+#[derive(Debug)]
 pub(crate) enum Numbering {
     /// The settings could not be read: the track alone, two digits.
     Default,

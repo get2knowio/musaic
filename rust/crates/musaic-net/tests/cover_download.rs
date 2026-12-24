@@ -490,3 +490,28 @@ fn failed_cover_downloads_log_like_the_python() {
         assert!(lines.is_empty(), "{lines:?}");
     }
 }
+
+/// Spec 014: the image a save writes is the full-size front of the release,
+/// fetched under the same public-image rule.
+#[test]
+fn a_releases_full_front_is_fetched_under_the_public_rule() {
+    let release = "aaaaaaaa-0000-4000-8000-000000000008";
+    let front = format!("https://coverartarchive.org/release/{release}/front");
+    let end = "https://archive.example.org/full.jpg";
+    let ok = Scripted::default()
+        .ok(&front, 307, &[("location", end)], b"")
+        .ok(end, 200, &[("content-type", "image/jpeg")], JPEG);
+    let image = CoverArtClient::new(ok).full_front(release).unwrap();
+    assert_eq!(image.bytes, JPEG);
+
+    let private = Scripted::default().ok(
+        &front,
+        307,
+        &[("location", "https://127.0.0.1/full.jpg")],
+        b"",
+    );
+    assert!(matches!(
+        CoverArtClient::new(private).full_front(release),
+        Err(CoverError::Refused(_))
+    ));
+}

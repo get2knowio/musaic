@@ -63,6 +63,87 @@ fn texts(map: &Value, field: &str) -> Result<Option<Vec<String>>, ApiError> {
     }
 }
 
+/// What a preview, or the approval of one, asks for. `sources` names where
+/// the values come from; the spec 013 form, `release_id`, is one edition.
+pub(crate) fn preview_request(map: &Value) -> Result<PreviewRequest, ApiError> {
+    let text = |field: &str| match map.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(unprocessable(vec![err(
+            "string_type",
+            vec![json!("body"), json!(field)],
+            "Input should be a valid string",
+            Value::Null,
+        )])),
+    };
+    let named = match map.get("sources") {
+        None | Some(Value::Null) => Sources {
+            release_id: text("release_id")?.ok_or_else(|| missing("sources"))?,
+            ..Sources::default()
+        },
+        Some(sources) => sources_of(sources)?,
+    };
+    Ok(PreviewRequest {
+        release_id: named.release_id,
+        stored_match: named.stored_match,
+        supplied_cover: named.supplied_cover,
+        file_names: named.file_names,
+        unticked: texts(map, "unticked")?.unwrap_or_default(),
+        ticked: texts(map, "ticked")?.unwrap_or_default(),
+        kinds: texts(map, "kinds")?,
+        staged_art: text("staged_art")?,
+        derived_from: text("derived_from")?,
+        save: named.save,
+    })
+}
+
+#[derive(Default)]
+struct Sources {
+    release_id: String,
+    stored_match: bool,
+    supplied_cover: bool,
+    file_names: bool,
+    save: Option<String>,
+}
+
+/// The named sources: one edition at most; an earlier save stands alone.
+fn sources_of(sources: &Value) -> Result<Sources, ApiError> {
+    let wrong = || {
+        unprocessable(vec![err(
+            "value_error",
+            vec![json!("body"), json!("sources")],
+            "Value error, name the sources: one edition, stored_match, supplied_cover, \
+             file_names, or a save alone",
+            Value::Null,
+        )])
+    };
+    let all = sources
+        .as_array()
+        .filter(|a| !a.is_empty())
+        .ok_or_else(wrong)?;
+    let mut out = Sources::default();
+    for source in all {
+        let text = |name: &str| {
+            source
+                .get(name)
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        match text("kind").as_deref() {
+            Some("edition") if out.release_id.is_empty() => {
+                out.release_id = text("release_id").ok_or_else(wrong)?;
+            }
+            Some("stored_match") => out.stored_match = true,
+            Some("supplied_cover") => out.supplied_cover = true,
+            Some("file_names") => out.file_names = true,
+            Some("save") if all.len() == 1 => out.save = Some(text("save_id").ok_or_else(wrong)?),
+            _ => return Err(wrong()),
+        }
+    }
+    Ok(out)
+}
+
 pub async fn preview(
     State(st): State<AppState>,
     UrlPath(album_id): UrlPath<String>,
@@ -70,16 +151,9 @@ pub async fn preview(
 ) -> ApiResult {
     let parsed = parse_json_body(&body)?;
     let map = parsed.clone().unwrap_or(Value::Null);
-    let mut f = Fields::required(parsed)?;
-    let release_id = f.opt_str("release_id");
-    let staged_art = f.opt_str("staged_art");
-    f.finish()?;
-    let request = PreviewRequest {
-        release_id: release_id.ok_or_else(|| missing("release_id"))?,
-        unticked: texts(&map, "unticked")?.unwrap_or_default(),
-        kinds: texts(&map, "kinds")?,
-        staged_art,
-    };
+    // The body is an object.
+    Fields::required(parsed)?.finish()?;
+    let request = preview_request(&map)?;
     blocking(move || {
         ok_value(render::plan(
             &st.ops().editions().preview(&album_id, &request)?,
@@ -88,7 +162,7 @@ pub async fn preview(
     .await?
 }
 
-fn missing(field: &str) -> ApiError {
+pub(crate) fn missing(field: &str) -> ApiError {
     unprocessable(vec![err(
         "missing",
         vec![json!("body"), json!(field)],
@@ -119,7 +193,7 @@ async fn art_source(st: &AppState, request: Request) -> Result<CoverSource, ApiE
         return match read_part(mp, "cover", limit).await {
             Ok((_, bytes)) => Ok(CoverSource::Bytes(bytes)),
             Err(PartError::Missing) => Err(missing("cover")),
-            Err(PartError::TooLarge { .. }) => Err(too_large(limit)),
+            Err(PartError::TooLarge) => Err(too_large(limit)),
             Err(PartError::Failed(e)) => Err(e),
         };
     }

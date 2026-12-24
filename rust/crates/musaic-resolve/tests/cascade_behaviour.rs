@@ -246,7 +246,7 @@ impl AnchorStore for ReadOnly<'_> {
     fn anchor(&self, id: &str) -> Result<Option<StoredAnchor>, StoreError> {
         self.0.anchor(id)
     }
-    fn set_anchor(&self, _: &str, _: &str, _: Option<&str>, _: i64) -> Result<(), StoreError> {
+    fn set_anchor(&self, _: &str, _: &str, _: Option<&str>, _: i64) -> Result<bool, StoreError> {
         Err(StoreError("disk full (test)".into()))
     }
     fn blocked(&self, id: &str) -> Result<BTreeSet<String>, StoreError> {

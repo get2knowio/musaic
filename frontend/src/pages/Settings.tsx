@@ -29,6 +29,7 @@ import { errorText } from "@/lib/errors";
 import MyTagsSettingsPanel from "./SettingsMyTags";
 import BackupPanel from "./SettingsBackup";
 import AgentsPanel from "./SettingsAgents";
+import CleanupModePanel from "./SettingsCleanupMode";
 import FilenameTemplatesPanel from "./SettingsFilenameTemplates";
 
 /**
@@ -80,6 +81,9 @@ export default function SettingsPage() {
         <KeyStorageNotices />
         <SettingsSection id="library-folder" title="Library folder">
           <LibrarySection />
+        </SettingsSection>
+        <SettingsSection id="cleanup-mode" title="Cleanup mode">
+          <CleanupModePanel />
         </SettingsSection>
         <SettingsSection id="tags" title="Tags">
           <MyTagsSettingsPanel />

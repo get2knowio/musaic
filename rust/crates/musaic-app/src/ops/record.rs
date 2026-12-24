@@ -149,6 +149,13 @@ impl SettingsRecord {
         SettingsRecord(out)
     }
 
+    /// The cleanup mode goes last (a deliberate addition to the Python app's
+    /// shape, spec 014).
+    pub(crate) fn with_cleanup_mode(mut self, mode: &str) -> Self {
+        self.0.insert("cleanup_mode".into(), mode.into());
+        self
+    }
+
     pub fn bool(&self, name: &str) -> Option<bool> {
         self.0.get(name).and_then(serde_json::Value::as_bool)
     }

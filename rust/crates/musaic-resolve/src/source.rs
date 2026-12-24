@@ -228,14 +228,20 @@ pub struct StoreError(pub String);
 /// Anchor columns, blocklist and fingerprint rows (`musaic/cache.py`).
 pub trait AnchorStore {
     fn anchor(&self, album_id: &str) -> Result<Option<StoredAnchor>, StoreError>;
+    /// The release the collector approved for the album, which a resolve
+    /// answers from and never replaces.
+    fn chosen_release(&self, _album_id: &str) -> Result<Option<String>, StoreError> {
+        Ok(None)
+    }
     /// `set_album_mb_anchor`; the store stamps `last_checked_at` itself.
+    /// `false`: nothing was written because the collector chose the match.
     fn set_anchor(
         &self,
         album_id: &str,
         release_group_mbid: &str,
         release_mbid: Option<&str>,
         score: i64,
-    ) -> Result<(), StoreError>;
+    ) -> Result<bool, StoreError>;
     fn blocked(&self, album_id: &str) -> Result<BTreeSet<String>, StoreError>;
     fn fingerprints(&self, album_id: &str) -> Result<Vec<FingerprintRow>, StoreError>;
 }

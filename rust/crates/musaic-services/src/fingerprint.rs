@@ -374,7 +374,7 @@ pub const LOOKUP_RETRY_FIRST_S: i64 = 3600;
 pub const LOOKUP_RETRY_MAX_S: i64 = 7 * 86_400;
 
 /// `YYYY-MM-DDTHH:MM:SSZ` (the services' timestamp format) to Unix seconds.
-fn parse_iso_utc(s: &str) -> Option<i64> {
+pub(crate) fn parse_iso_utc(s: &str) -> Option<i64> {
     let b = s.as_bytes();
     if b.len() != 20
         || b[4] != b'-'

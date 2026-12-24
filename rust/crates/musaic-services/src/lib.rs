@@ -57,9 +57,15 @@
 pub mod agent_changes;
 pub mod agent_proposal;
 pub mod agent_read;
+pub mod album_save;
+mod album_save_names;
+pub mod album_save_reconcile;
+pub mod album_save_record;
+pub mod album_write;
 pub mod albums;
 pub mod analyze;
 pub mod apply;
+pub mod approval;
 pub mod change_plan;
 pub mod check_fixes;
 pub mod check_ops;

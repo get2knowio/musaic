@@ -13,12 +13,13 @@ use common::{build_album, connect, flac_bytes, fresh_db};
 use fixture::*;
 use musaic_events::Bus;
 use musaic_resolve::compare::{Art, Edition, EditionTrack};
+use musaic_resolve::{AlbumResolution, FieldFact, TrackResolution};
 use musaic_scan::{TrackOrder, flacmeta};
 use musaic_services::OpError;
 use musaic_services::apply::{ApplyEnv, ApplyEvent, ApplyRequest, NoCovers, apply_album_changes};
 use musaic_services::change_plan::{
-    Certainty, Change, ChangeKind, ChangePlan, EffectKind, Group, Kind, Mark, PlanRequest, Reason,
-    Source, derive,
+    Approval, Blocked, Certainty, Change, ChangeKind, ChangePlan, EffectKind, Group, Kind, Mark,
+    Others, PlanRequest, Reason, Source, derive,
 };
 use musaic_services::editions::{LookupRequest, StagedArt, look_up};
 use rusqlite::Connection;
@@ -84,6 +85,8 @@ struct Ask {
     kinds: Option<Vec<Kind>>,
     staged: Option<StagedArt>,
     revision: u64,
+    /// Manual mode: nothing is selected but these.
+    only: Option<BTreeSet<String>>,
 }
 
 impl World {
@@ -96,8 +99,10 @@ impl World {
         let request = PlanRequest {
             album_id: &self.ids[album],
             release_id: release,
+            others: Default::default(),
             editions: &self.editions,
             unticked: &ask.unticked,
+            only: ask.only.as_ref(),
             kinds: &kinds,
             staged: ask.staged.as_ref(),
             held_revision: ask.revision.max(1),
@@ -750,8 +755,10 @@ fn two_albums_give_the_plans_each_gives_alone() {
     let request = |album: usize, release: &'static str| PlanRequest {
         album_id: &w.ids[album],
         release_id: release,
+        others: Default::default(),
         editions: &w.editions,
         unticked: &none,
+        only: None,
         kinds: &Kind::ALL,
         staged: None,
         held_revision: 1,
@@ -841,7 +848,7 @@ fn derived_from_follows_the_state_read_and_nothing_else() {
 }
 
 #[test]
-fn a_stored_match_that_is_the_edition_gives_no_match_change() {
+fn a_stored_match_that_is_the_edition_is_only_marked_as_the_choice() {
     let w = night_world();
     musaic_db::mb_anchor::set_album_mb_anchor(
         &w.conn,
@@ -853,11 +860,24 @@ fn a_stored_match_that_is_the_edition_gives_no_match_change() {
     )
     .unwrap();
     let p = w.plan(NIGHT_ORIGINAL);
-    assert!(of_kind(&p, ChangeKind::Match).is_empty());
+    let m = of_kind(&p, ChangeKind::Match);
+    assert_eq!(m.len(), 1, "approving makes it the collector's");
+    assert_eq!(m[0].old, m[0].new);
+    assert!(m[0].marks.is_empty(), "{:?}", m[0].marks);
     let title = tag(&p, Some(&night_file(1)), "title");
     assert_eq!(title.source, Source::StoredMatch);
     assert!(title.requires.is_empty());
     assert_eq!(title.certainty, Certainty::Verified, "a complete copy");
+    // Marked already: nothing about it is left to write.
+    musaic_db::mb_anchor::set_chosen_mb_anchor(
+        &w.conn,
+        &w.ids[0],
+        NIGHT_GROUP,
+        NIGHT_ORIGINAL,
+        "2030-01-01T00:00:00Z",
+    )
+    .unwrap();
+    assert!(of_kind(&w.plan(NIGHT_ORIGINAL), ChangeKind::Match).is_empty());
 }
 
 #[test]
@@ -1070,4 +1090,383 @@ fn the_plan_is_what_an_apply_does() {
         NIGHT_ORIGINAL,
     );
     let _ = flac_bytes;
+}
+
+// Spec 014: in Manual nothing is selected until it is named.
+#[test]
+fn manual_ticks_only_what_is_named_and_lists_everything() {
+    let w = night_world();
+    let assisted = w.plan(NIGHT_REISSUE);
+    let none = w.plan_with(
+        NIGHT_REISSUE,
+        Ask {
+            only: Some(BTreeSet::new()),
+            ..Ask::default()
+        },
+    );
+    assert!(
+        none.changes.iter().all(|c| !c.ticked),
+        "{:#?}",
+        none.changes
+    );
+    assert!(none.removed.is_empty());
+    let ids = |p: &ChangePlan| {
+        p.changes
+            .iter()
+            .map(|c| c.id.clone())
+            .collect::<BTreeSet<_>>()
+    };
+    assert_eq!(ids(&none), ids(&assisted));
+
+    let artist = tag(&assisted, None, "album_artist").id.clone();
+    let named = |only: BTreeSet<String>| {
+        w.plan_with(
+            NIGHT_REISSUE,
+            Ask {
+                only: Some(only),
+                ..Ask::default()
+            },
+        )
+    };
+    // Without the change it needs, a named change is not selected.
+    let alone = named([artist.clone()].into());
+    assert!(!tag(&alone, None, "album_artist").ticked);
+    let both = named([artist.clone(), match_id(&assisted)].into());
+    assert!(tag(&both, None, "album_artist").ticked);
+    assert_eq!(
+        both.changes.iter().filter(|c| c.ticked).count(),
+        2,
+        "{:#?}",
+        both.changes
+    );
+}
+
+// ---------- spec 014: the approval a preview is bound by (T029) ----------
+
+impl World {
+    fn approval(&self, ask: &Ask) -> Approval {
+        self.try_plan(0, NIGHT_ORIGINAL, ask)
+            .unwrap()
+            .approval
+            .expect("an approval")
+    }
+}
+
+/// Only the title of the second track ("Ring road") is selected.
+fn one_track(w: &World) -> Ask {
+    let p = w.plan(NIGHT_ORIGINAL);
+    let keep = tag(&p, Some(&night_file(1)), "title").id.clone();
+    let needed = of_kind(&p, ChangeKind::Match)[0].id.clone();
+    Ask {
+        only: Some(BTreeSet::from([keep, needed])),
+        ..Ask::default()
+    }
+}
+
+/// Put another file at `path`: same name, size and time, other bytes.
+fn replace_keeping_size_and_time(path: &Path) {
+    let meta = std::fs::metadata(path).unwrap();
+    let mut bytes = std::fs::read(path).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0x01;
+    let other = path.with_extension("swap");
+    std::fs::write(&other, bytes).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&other)
+        .unwrap()
+        .set_modified(meta.modified().unwrap())
+        .unwrap();
+    std::fs::rename(&other, path).unwrap();
+    assert_eq!(std::fs::metadata(path).unwrap().len(), meta.len());
+}
+
+#[test]
+fn the_five_digests_are_stable_and_hex() {
+    let w = night_world();
+    let a = w.approval(&Ask::default());
+    let b = w.approval(&Ask::default());
+    assert_eq!(a, b);
+    for d in [a.library, a.files, a.settings, a.evidence, a.selection] {
+        assert_eq!(d.len(), 64, "{d}");
+        assert!(d.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')), "{d}");
+    }
+}
+
+#[test]
+fn each_input_changes_its_own_part_only() {
+    let w = night_world();
+    let ask = one_track(&w);
+    let before = w.approval(&ask);
+    let differing = |w: &World, ask: &Ask| before.differing(&w.approval(ask));
+
+    musaic_db::settings::set_raw(
+        &w.conn,
+        "filename_template_single_artist",
+        "{number}. {title}",
+    )
+    .unwrap();
+    assert_eq!(differing(&w, &ask), ["settings"]);
+    w.conn
+        .execute(
+            "DELETE FROM settings WHERE key = 'filename_template_single_artist'",
+            [],
+        )
+        .unwrap();
+
+    let held = Ask {
+        only: ask.only.clone(),
+        revision: 2,
+        ..Ask::default()
+    };
+    assert_eq!(differing(&w, &held), ["evidence"]);
+
+    let path = w.dir(NIGHT_DIR).join(night_file(1));
+    replace_keeping_size_and_time(&path);
+    assert_eq!(differing(&w, &ask), ["files"]);
+}
+
+#[test]
+fn another_library_changes_the_library_part_only() {
+    let w = night_world();
+    let before = w.approval(&Ask::default());
+    musaic_db::delegated_work::rotate_epoch(&w.conn, None, 100).unwrap();
+    assert_eq!(before.differing(&w.approval(&Ask::default())), ["library"]);
+}
+
+#[test]
+fn a_cover_beside_the_music_is_part_of_the_files() {
+    let w = night_world();
+    let ask = one_track(&w);
+    let before = w.approval(&ask);
+    std::fs::write(w.dir(NIGHT_DIR).join("cover.jpg"), ART_GREEN).unwrap();
+    assert_eq!(before.differing(&w.approval(&ask)), ["files"]);
+}
+
+#[test]
+fn unticking_changes_the_selection_and_an_unticked_file_is_not_bound() {
+    let w = night_world();
+    let ask = one_track(&w);
+    let all = w.approval(&Ask::default());
+    let one = w.approval(&ask);
+    assert_eq!(all.differing(&one), ["files", "selection"]);
+    // The first track is not written, so it may change under the approval.
+    replace_keeping_size_and_time(&w.dir(NIGHT_DIR).join(night_file(0)));
+    assert_eq!(one, w.approval(&ask));
+    assert_eq!(all.differing(&w.approval(&Ask::default())), ["files"]);
+}
+
+#[test]
+fn a_supplied_cover_is_part_of_the_selection() {
+    let w = night_world();
+    let staged = |bytes: &[u8]| Ask {
+        staged: Some(StagedArt {
+            token: "one".into(),
+            bytes: bytes.into(),
+            mime: "image/jpeg".into(),
+            width: 8,
+            height: 8,
+        }),
+        ..Ask::default()
+    };
+    let a = w.approval(&staged(ART_BLUE));
+    assert_eq!(a.differing(&w.approval(&staged(ART_GREEN))), ["selection"]);
+}
+
+#[test]
+fn a_plan_says_why_it_cannot_be_approved_and_what_it_affects() {
+    let w = night_world();
+    let p = w.plan(NIGHT_ORIGINAL);
+    assert_eq!(p.blocked, None);
+    let e = p.effects;
+    assert_eq!((e.catalog, e.tags, e.names, e.beside), (1, 8, 0, 1));
+    let none = w.plan_with(
+        NIGHT_ORIGINAL,
+        Ask {
+            only: Some(BTreeSet::new()),
+            ..Ask::default()
+        },
+    );
+    assert_eq!(none.blocked, Some(Blocked::NothingSelected));
+    assert_eq!(none.approval, None);
+    musaic_db::albums::mark_album_missing(&w.conn, &w.ids[0], "2030-01-02T00:00:00Z").unwrap();
+    let p = w.plan(NIGHT_ORIGINAL);
+    assert_eq!(p.blocked, Some(Blocked::AlbumMissing));
+    assert_eq!(p.approval, None);
+}
+
+// ---------- T075: the other sources (spec 014) ----------
+
+fn fact(v: &str, confidence: f64) -> Option<FieldFact> {
+    Some(FieldFact::new(v, "musicbrainz", confidence))
+}
+
+fn stored_for(w: &World) -> AlbumResolution {
+    let mut r = AlbumResolution::new(&w.ids[0]);
+    r.canonical_album_artist = fact("The Invented", 0.95);
+    r.canonical_year = fact("2001", 0.95);
+    r.canonical_genre = fact("Electronic", 0.55);
+    r.tracks = vec![TrackResolution {
+        filename: night_file(1),
+        recording_mbid: None,
+        fingerprint_score: None,
+        fingerprinted: false,
+        canonical_title: fact("Ring Road", 0.95),
+        canonical_artist: fact("The Invented", 0.95),
+        canonical_tracknumber: fact("2", 0.95),
+        canonical_duration_s: None,
+    }];
+    r
+}
+
+fn from_others(
+    w: &World,
+    release: &str,
+    others: Others<'_>,
+    ticked: Option<&BTreeSet<String>>,
+    staged: Option<&StagedArt>,
+) -> ChangePlan {
+    let none = BTreeSet::new();
+    let request = PlanRequest {
+        album_id: &w.ids[0],
+        release_id: release,
+        others,
+        editions: &w.editions,
+        unticked: &none,
+        only: ticked,
+        kinds: &Kind::ALL,
+        staged,
+        held_revision: 1,
+    };
+    derive(&w.conn, &w.lib.to_string_lossy(), &[request])
+        .unwrap()
+        .remove(0)
+}
+
+#[test]
+fn the_stored_match_gives_old_and_new_and_genre_starts_unticked() {
+    let w = night_world();
+    let stored = stored_for(&w);
+    let others = Others {
+        stored: Some(&stored),
+        ..Others::default()
+    };
+    let p = from_others(&w, "", others, None, None);
+    assert!(of_kind(&p, ChangeKind::Match).is_empty(), "stored already");
+    assert!(of_kind(&p, ChangeKind::Cover).is_empty());
+
+    let artist = tag(&p, None, "album_artist");
+    assert_eq!(artist.old.as_deref(), Some("Invented"));
+    assert_eq!(artist.new.as_deref(), Some("The Invented"));
+    assert_eq!(artist.files.len(), 8);
+    assert_eq!(artist.source, Source::StoredMatch);
+    let title = tag(&p, Some(&night_file(1)), "title");
+    assert_eq!(title.old.as_deref(), Some("Ring road"));
+    assert_eq!(title.new.as_deref(), Some("Ring Road"));
+    let genre = tag(&p, None, "genre");
+    assert!(!genre.ticked && title.ticked && artist.ticked);
+    assert!(p.approval.is_some());
+
+    // Ticked by naming it, with everything else that is wanted.
+    let wanted: BTreeSet<String> = p.changes.iter().map(|c| c.id.clone()).collect();
+    let all = from_others(&w, "", others, Some(&wanted), None);
+    assert!(tag(&all, None, "genre").ticked);
+    // In Manual nothing is ticked, genre included.
+    let manual = from_others(&w, "", others, Some(&BTreeSet::new()), None);
+    assert!(manual.changes.iter().all(|c| !c.ticked));
+}
+
+#[test]
+fn a_source_has_its_own_ids_and_edition_ids_are_unchanged() {
+    let w = night_world();
+    let stored = stored_for(&w);
+    let edition = w.plan(NIGHT_REISSUE);
+    let others = Others {
+        stored: Some(&stored),
+        ..Others::default()
+    };
+    let alone = from_others(&w, "", others, None, None);
+    let id = |p: &ChangePlan| tag(p, None, "album_artist").id.clone();
+    assert_ne!(id(&edition), id(&alone));
+
+    // One value from two sources is one change, under the edition's id.
+    let both = from_others(&w, NIGHT_REISSUE, others, None, None);
+    assert_eq!(id(&both), id(&edition));
+    assert_eq!(
+        of_kind(&both, ChangeKind::Tag)
+            .iter()
+            .filter(|c| c.field.as_deref() == Some("album_artist"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn two_values_for_one_field_are_a_conflict() {
+    let w = night_world();
+    let mut stored = stored_for(&w);
+    stored.canonical_album_artist = fact("Invented, The", 0.95);
+    let others = Others {
+        stored: Some(&stored),
+        ..Others::default()
+    };
+    let p = from_others(&w, NIGHT_REISSUE, others, None, None);
+    let artist = tag(&p, None, "album_artist");
+    assert_eq!(artist.group, Group::Conflict);
+    assert_eq!(artist.reason, Some(Reason::SourcesDisagree));
+    assert!(!artist.ticked && artist.effects.is_empty());
+}
+
+#[test]
+fn a_supplied_cover_needs_no_edition() {
+    let w = night_world();
+    let staged = StagedArt {
+        token: "staged-1".into(),
+        bytes: fixture::ART_BLUE.to_vec().into(),
+        mime: "image/jpeg".into(),
+        width: 4,
+        height: 4,
+    };
+    let others = Others {
+        supplied_cover: true,
+        ..Others::default()
+    };
+    let p = from_others(&w, "", others, None, Some(&staged));
+    assert_eq!(p.changes.len(), 1, "{:#?}", p.changes);
+    let c = cover(&p);
+    assert_eq!(c.source, Source::Collector);
+    assert_eq!(p.effects.tags, 8);
+    assert!(c.requires.is_empty());
+    assert!(p.approval.is_some());
+}
+
+#[test]
+fn file_names_are_the_templates_without_the_folder() {
+    let w = night_world();
+    let others = Others {
+        file_names: true,
+        ..Others::default()
+    };
+    let p = from_others(&w, "", others, None, None);
+    let derived = musaic_fsops::plan::derive_plan(&w.conn, &w.ids[0])
+        .unwrap()
+        .unwrap();
+    let expected: Vec<(String, String)> = derived
+        .renames
+        .iter()
+        .map(|r| (r.filename.clone(), r.expected.clone()))
+        .collect();
+    assert!(!expected.is_empty());
+    let shown: Vec<(String, String)> = p
+        .changes
+        .iter()
+        .map(|c| (c.old.clone().unwrap(), c.new.clone().unwrap()))
+        .collect();
+    assert_eq!(shown, expected);
+    assert!(
+        p.changes
+            .iter()
+            .all(|c| c.kind == ChangeKind::File && c.source == Source::Files && c.ticked)
+    );
+    assert_eq!(p.effects.names, expected.len());
 }

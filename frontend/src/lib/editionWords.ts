@@ -96,6 +96,7 @@ const sentence = (s: string) => (s.endsWith(".") ? s : `${s}.`);
 const CHANGE_REASON: Record<ChangeReasonCode, (r: { with: string | null; detail: string | null }) => string> = {
   rename_collision: (r) => sentence(`Another file already has the new name: ${r.with ?? "unknown"}`),
   value_disagrees: () => "Your value and the edition's disagree; neither is chosen for you.",
+  sources_disagree: () => "Two sources disagree; neither is chosen for you.",
   art_unavailable: (r) =>
     sentence(
       `The artwork is not available: ${r.detail === "not_asked" || !r.detail ? "it has not been looked up" : r.detail}`,

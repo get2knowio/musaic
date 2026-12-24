@@ -21,14 +21,16 @@ pub struct MbAnchorRow {
     pub release_mbid: Option<String>,
     pub score: Option<i64>,
     pub last_checked_at: Option<String>,
+    /// The collector approved this match: only another approval replaces it.
+    pub chosen: bool,
 }
 
 /// `None` when the album does not exist or has no release-group anchor.
 pub fn get_album_mb_anchor(conn: &Connection, album_id: &str) -> Result<Option<MbAnchorRow>> {
     let row = conn
         .query_row(
-            "SELECT mb_release_group_mbid, mb_release_mbid, mb_match_score, mb_last_checked_at \
-             FROM albums WHERE id = ?1",
+            "SELECT mb_release_group_mbid, mb_release_mbid, mb_match_score, mb_last_checked_at, \
+             mb_anchor_chosen FROM albums WHERE id = ?1",
             [album_id],
             |r| {
                 Ok((
@@ -36,22 +38,25 @@ pub fn get_album_mb_anchor(conn: &Connection, album_id: &str) -> Result<Option<M
                     r.get::<_, Option<String>>(1)?,
                     r.get::<_, Option<i64>>(2)?,
                     r.get::<_, Option<String>>(3)?,
+                    r.get::<_, bool>(4)?,
                 ))
             },
         )
         .optional()?;
-    Ok(row.and_then(|(rg, rel, score, checked)| {
+    Ok(row.and_then(|(rg, rel, score, checked, chosen)| {
         rg.map(|release_group_mbid| MbAnchorRow {
             release_group_mbid,
             release_mbid: rel,
             score,
             last_checked_at: checked,
+            chosen,
         })
     }))
 }
 
 /// `set_album_mb_anchor`: writes all four columns, `last_checked_at = now_iso`.
-/// Returns whether a row was updated (the Python app ignores a missing album).
+/// Returns whether a row was updated: not for a missing album (which the
+/// Python app ignores), and not for a match the collector chose.
 pub fn set_album_mb_anchor(
     conn: &Connection,
     album_id: &str,
@@ -62,7 +67,8 @@ pub fn set_album_mb_anchor(
 ) -> Result<bool> {
     Ok(conn.execute(
         "UPDATE albums SET mb_release_group_mbid = ?1, mb_release_mbid = ?2, \
-         mb_match_score = ?3, mb_last_checked_at = ?4 WHERE id = ?5",
+         mb_match_score = ?3, mb_last_checked_at = ?4 \
+         WHERE id = ?5 AND mb_anchor_chosen = 0",
         params![release_group_mbid, release_mbid, score, now_iso, album_id],
     )? > 0)
 }
@@ -72,7 +78,8 @@ pub fn set_album_mb_anchor(
 /// resolver read before it went to MusicBrainz; `None` = unanchored) and
 /// `release_group_mbid` is not blocked for the album. So a "Wrong match" or a
 /// cleared anchor made meanwhile wins over the resolve that started before
-/// it. Returns whether the row was written.
+/// it, and a match the collector chose is never replaced. Returns whether the
+/// row was written.
 pub fn set_album_mb_anchor_if(
     conn: &Connection,
     album_id: &str,
@@ -85,7 +92,7 @@ pub fn set_album_mb_anchor_if(
     Ok(conn.execute(
         "UPDATE albums SET mb_release_group_mbid = ?1, mb_release_mbid = ?2, \
          mb_match_score = ?3, mb_last_checked_at = ?4 \
-         WHERE id = ?5 AND mb_release_group_mbid IS ?6 \
+         WHERE id = ?5 AND mb_release_group_mbid IS ?6 AND mb_anchor_chosen = 0 \
            AND NOT EXISTS (SELECT 1 FROM album_blocked_mb_release_groups b \
                            WHERE b.album_id = ?5 AND b.release_group_mbid = ?1)",
         params![
@@ -99,11 +106,29 @@ pub fn set_album_mb_anchor_if(
     )? > 0)
 }
 
+/// The match an approval stores: it replaces whatever is there, the
+/// collector's earlier choice included, and marks it as their choice. Only a
+/// save calls this.
+pub fn set_chosen_mb_anchor(
+    conn: &Connection,
+    album_id: &str,
+    release_group_mbid: &str,
+    release_mbid: &str,
+    now_iso: &str,
+) -> Result<bool> {
+    Ok(conn.execute(
+        "UPDATE albums SET mb_release_group_mbid = ?1, mb_release_mbid = ?2, \
+         mb_match_score = 100, mb_last_checked_at = ?3, mb_anchor_chosen = 1 WHERE id = ?4",
+        params![release_group_mbid, release_mbid, now_iso, album_id],
+    )? > 0)
+}
+
 /// `clear_album_mb_anchor`: resets every anchor column.
 pub fn clear_album_mb_anchor(conn: &Connection, album_id: &str) -> Result<bool> {
     Ok(conn.execute(
         "UPDATE albums SET mb_release_group_mbid = NULL, mb_release_mbid = NULL, \
-         mb_match_score = NULL, mb_last_checked_at = NULL WHERE id = ?1",
+         mb_match_score = NULL, mb_last_checked_at = NULL, mb_anchor_chosen = 0 \
+         WHERE id = ?1",
         [album_id],
     )? > 0)
 }

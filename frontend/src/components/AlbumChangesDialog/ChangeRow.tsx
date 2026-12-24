@@ -15,6 +15,9 @@ function Values({ change }: { change: PlanChange }) {
   if (change.old === null && change.new === null) return null;
   // A match names a catalog id: said, not shown.
   if (change.kind === "match") {
+    if (change.old !== null && change.old === change.new) {
+      return <p className="text-xs">Keeps the saved match as your choice, so no later lookup replaces it.</p>;
+    }
     return <p className="text-xs">{change.old ? "Saves this edition's work in place of the saved match." : "Saves the catalog match."}</p>;
   }
   const rename = change.kind === "file";
@@ -75,12 +78,15 @@ function Effects({ effects }: { effects: PlanChange["effects"] }) {
 export default function ChangeRow({
   change,
   albumId,
+  outstanding,
   ticked,
   disabled,
   onToggle,
 }: {
   change: PlanChange;
   albumId: string;
+  /** What is left of an earlier save. */
+  outstanding?: boolean;
   ticked: boolean;
   disabled: boolean;
   onToggle: (ticked: boolean) => void;
@@ -133,13 +139,19 @@ export default function ChangeRow({
                 Now: {cover.embedded ? "artwork in the files" : "no artwork in the files"}
                 {cover.sidecars.length > 0 ? `, ${cover.sidecars.join(", ")}` : ""}
               </p>
-              {cover.new && <EditionArt albumId={albumId} reference={cover.new.ref} alt="The new artwork" />}
+              {/* A save's own image is kept with its record and has no preview. */}
+              {cover.new &&
+                (outstanding ? (
+                  <p>The artwork you approved earlier.</p>
+                ) : (
+                  <EditionArt albumId={albumId} reference={cover.new.ref} alt="The new artwork" />
+                ))}
             </div>
           )}
           <Effects effects={change.effects} />
           {change.inseparable && <p className="text-xs text-fg-3">{INSEPARABLE[change.inseparable] ?? change.inseparable}</p>}
           <p className="text-xs text-fg-4">
-            From {SOURCE[change.source]} · {CERTAINTY[change.certainty]}
+            {outstanding ? "From your earlier approval" : `From ${SOURCE[change.source]} · ${CERTAINTY[change.certainty]}`}
           </p>
         </div>
       </div>

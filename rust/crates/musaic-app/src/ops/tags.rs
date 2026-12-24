@@ -73,12 +73,14 @@ impl Tags<'_> {
         self.app.with_tag_env(&mut conn, f)
     }
 
-    /// The same under the work guard, taken first.
+    /// The same under the work guard, taken first, and the album's writer.
     fn writing<R>(
         &self,
+        album_id: &str,
         f: impl FnOnce(&mut TagEnv<'_>) -> Result<R, OpError>,
     ) -> Result<R, OpError> {
         let _guard = self.app.gate().begin_work()?;
+        let _slot = super::album_saves::album_slot(self.app, album_id)?;
         self.with_env(f)
     }
 
@@ -108,8 +110,10 @@ impl Tags<'_> {
         album_id: &str,
         track_tags: &[(String, Vec<String>)],
     ) -> Result<AlbumTags, OpError> {
-        self.writing(|env| track_tags::replace_album_tags(env, album_id, track_tags))
-            .map(Into::into)
+        self.writing(album_id, |env| {
+            track_tags::replace_album_tags(env, album_id, track_tags)
+        })
+        .map(Into::into)
     }
 
     /// Add `tag` to the named tracks, or to every track when `filenames` is
@@ -121,14 +125,18 @@ impl Tags<'_> {
         tag: &str,
         filenames: Option<&[String]>,
     ) -> Result<AlbumTags, OpError> {
-        self.writing(|env| track_tags::add_album_tag(env, album_id, tag, filenames))
-            .map(Into::into)
+        self.writing(album_id, |env| {
+            track_tags::add_album_tag(env, album_id, tag, filenames)
+        })
+        .map(Into::into)
     }
 
     /// Remove `tag` from every track of the album.
     pub fn remove_album_tag(&self, album_id: &str, tag: &str) -> Result<AlbumTags, OpError> {
-        self.writing(|env| track_tags::remove_album_tag(env, album_id, tag))
-            .map(Into::into)
+        self.writing(album_id, |env| {
+            track_tags::remove_album_tag(env, album_id, tag)
+        })
+        .map(Into::into)
     }
 
     /// Add `tag` to one track. The answer is the album's whole tag state.
@@ -138,8 +146,10 @@ impl Tags<'_> {
         filename: &str,
         tag: &str,
     ) -> Result<AlbumTags, OpError> {
-        self.writing(|env| track_tags::add_track_tag(env, album_id, filename, tag))
-            .map(Into::into)
+        self.writing(album_id, |env| {
+            track_tags::add_track_tag(env, album_id, filename, tag)
+        })
+        .map(Into::into)
     }
 
     /// Remove `tag` from one track (a file the album only has rows for is
@@ -150,8 +160,10 @@ impl Tags<'_> {
         filename: &str,
         tag: &str,
     ) -> Result<AlbumTags, OpError> {
-        self.writing(|env| track_tags::remove_track_tag(env, album_id, filename, tag))
-            .map(Into::into)
+        self.writing(album_id, |env| {
+            track_tags::remove_track_tag(env, album_id, filename, tag)
+        })
+        .map(Into::into)
     }
 
     /// Every tag in use, with its track count.
@@ -195,7 +207,9 @@ impl Tags<'_> {
         tag: &str,
         strip_from_tracks: bool,
     ) -> Result<VocabularyDeleted, OpError> {
-        self.editing(|conn, _| vocabulary::delete_vocabulary_entry(conn, tag, strip_from_tracks))
+        self.editing(|conn, _| {
+            vocabulary::delete_vocabulary_entry(conn, Some(self.app.gate()), tag, strip_from_tracks)
+        })
     }
 
     /// Change an entry's fields; an unknown tag changes nothing, a tag several
@@ -218,7 +232,9 @@ impl Tags<'_> {
         tag: &str,
         into_tag: &str,
     ) -> Result<VocabularyMerged, OpError> {
-        self.editing(|conn, _| vocabulary::merge_vocabulary_entry(conn, tag, into_tag))
+        self.editing(|conn, _| {
+            vocabulary::merge_vocabulary_entry(conn, Some(self.app.gate()), tag, into_tag)
+        })
     }
 
     /// Rename an entry and its track rows; the new name taken by another entry
@@ -228,6 +244,8 @@ impl Tags<'_> {
         tag: &str,
         new_tag: &str,
     ) -> Result<VocabularyRenamed, OpError> {
-        self.editing(|conn, _| vocabulary::rename_vocabulary_entry(conn, tag, new_tag))
+        self.editing(|conn, _| {
+            vocabulary::rename_vocabulary_entry(conn, Some(self.app.gate()), tag, new_tag)
+        })
     }
 }

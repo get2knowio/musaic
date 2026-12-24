@@ -2,9 +2,9 @@
  * Per-finding resolve dialog for the filename-mismatch check.
  *
  * Shows the album, the template that's being applied, and a table
- * of current → expected filenames for every mismatched track. The
- * user confirms (Apply) and the backend renames everything on disk.
- * The copy describes the outcome for the user's files, not the
+ * of current → expected filenames for every mismatched track. The file
+ * renames are approved in the album's changes dialog; only the folder is
+ * renamed from here. The copy describes the outcome for the user's files, not the
  * mechanism (#196).
  *
  * Chain mode: when `findings` is supplied, the dialog walks through
@@ -19,6 +19,7 @@ import { AlertTriangle, FileEdit, FolderInput, Loader2, X } from "lucide-react";
 import { toast } from "sonner";
 
 import ChangedName from "@/components/ChangedName";
+import { openAlbumChanges } from "@/lib/albumChanges";
 import { applyFilenameRename, fetchFilenameRenamePreview } from "@/lib/api";
 import type {
   Finding,
@@ -229,6 +230,15 @@ export default function FilenameMismatchResolveDialog({
   const outcome =
     !applicable ? null : _describeOutcome(safe.length, !!dirRename);
 
+  // The files' new names are shown and approved in the album's changes
+  // dialog. Renaming the folder is its own act, done here.
+  const previewFiles = () => {
+    const albumId = currentFinding.album_id;
+    if (!albumId) return;
+    onClose();
+    setTimeout(() => openAlbumChanges(albumId, { kind: "file_names" }), 0);
+  };
+
   // Switching findings drops everything that belonged to the previous one.
   useEffect(() => {
     setStale(false);
@@ -237,11 +247,11 @@ export default function FilenameMismatchResolveDialog({
   }, [currentFinding.id]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   const onApply = () => {
-    if (!applicable || (safe.length === 0 && !dirRename)) return;
+    if (!applicable || !dirRename) return;
     mutation.mutate({
       findingId: currentFinding.id,
-      plan: safe.map((r) => ({ old: r.filename, new: r.expected })),
-      dirRename: dirRename ? { old: dirRename.old, new: dirRename.new } : undefined,
+      plan: [],
+      dirRename: { old: dirRename.old, new: dirRename.new },
     });
   };
 
@@ -418,7 +428,7 @@ export default function FilenameMismatchResolveDialog({
                   />
                 </div>
                 <div className="mt-1.5 text-[11px] text-fg-3 leading-relaxed">
-                  The folder is renamed first, then the files inside it.
+                  Renaming the folder is separate from the file names.
                 </div>
               </div>
             )}
@@ -480,21 +490,28 @@ export default function FilenameMismatchResolveDialog({
                 Skip →
               </button>
             )}
+            {dirRename && applicable && (
+              <button
+                onClick={onApply}
+                disabled={mutation.isPending}
+                className="h-8 px-3 rounded border border-line text-sm hover:bg-bg-3 transition disabled:opacity-60 inline-flex items-center gap-1.5"
+              >
+                {mutation.isPending ? (
+                  <><Loader2 className="w-3.5 h-3.5 spin" /> Renaming…</>
+                ) : (
+                  <>Rename folder{hasNext ? " & next" : ""}</>
+                )}
+              </button>
+            )}
             <button
-              onClick={onApply}
-              disabled={
-                mutation.isPending
-                || !applicable
-                || (safe.length === 0 && !dirRename)
-              }
+              onClick={previewFiles}
+              disabled={mutation.isPending || !applicable || safe.length === 0}
               className="h-8 px-3 rounded bg-accent text-accent-fg text-sm font-medium hover:opacity-90 transition disabled:opacity-60 inline-flex items-center gap-1.5"
             >
-              {mutation.isPending ? (
-                <><Loader2 className="w-3.5 h-3.5 spin" /> Renaming…</>
-              ) : preview.isFetching && !verified ? (
+              {preview.isFetching && !verified ? (
                 <><Loader2 className="w-3.5 h-3.5 spin" /> Loading…</>
               ) : (
-                <>{applicable || previewIsEmpty || albumMissing ? _buildApplyLabel(safe.length, !!dirRename, hasNext) : "Rename files"}</>
+                <>Preview file renames…</>
               )}
             </button>
           </div>
@@ -504,26 +521,14 @@ export default function FilenameMismatchResolveDialog({
   );
 }
 
-function _buildApplyLabel(
-  fileCount: number,
-  hasDirRename: boolean,
-  hasNext: boolean,
-): string {
-  const parts: string[] = [];
-  if (hasDirRename) parts.push("folder");
-  if (fileCount > 0) parts.push(`${fileCount} file${fileCount === 1 ? "" : "s"}`);
-  if (parts.length === 0) return hasNext ? "Skip" : "Nothing to rename";
-  return `Rename ${parts.join(" and ")}${hasNext ? " & next" : ""}`;
-}
-
-/** One sentence saying what Apply will do to the user's files. Null when
+/** One sentence saying what can be done to the user's files. Null when
  *  there is nothing to do (the empty / missing banners say so). */
 function _describeOutcome(fileCount: number, hasDirRename: boolean): string | null {
   const files = `${fileCount} file${fileCount === 1 ? "" : "s"}`;
   if (fileCount > 0 && hasDirRename) {
-    return `Rename the album folder and ${files} in it to match your templates.`;
+    return `${files} and the album folder do not match your templates. Preview the file renames first; the folder is renamed separately.`;
   }
-  if (fileCount > 0) return `Rename ${files} in this album to match your filename template.`;
+  if (fileCount > 0) return `${files} in this album do not match your filename template.`;
   if (hasDirRename) return "Rename the album folder to match your folder template.";
   return null;
 }

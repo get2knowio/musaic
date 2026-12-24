@@ -17,6 +17,7 @@ use axum::body::Body;
 use axum::http::Request;
 use common::{Sandbox, call, send};
 use musaic_api::lax::KeyOrder;
+use musaic_app::ops::apply::ApplyChanges;
 use musaic_events::{Event, EventKind, Subscriber, Topic};
 use serde_json::{Value, json};
 
@@ -25,7 +26,31 @@ const ALBUM: &str = "Aurora Fields - First Light [FLAC]";
 
 /// The recorded `apply` request body, as the Python app received it (the
 /// raw text: key order is the point).
-const APPLY_BODY: &str = r#"{"suggestions": {"genre": "Verify Ambient", "year": "2001", "album_artist_sort": "Fields, Aurora", "artist_sort": "   ", "album_sort": ""}, "track_suggestions": {"01 - Dawn Chorus.flac": {"title": "Dawn Chorus (Edit)"}, "03 - Meridian.flac": {"tracknumber": "6"}}, "cover_url": null, "dry_run": false}"#;
+/// The capture's apply, its fields in the order its body had them.
+fn apply_changes() -> ApplyChanges {
+    let pairs = |p: &[(&str, &str)]| -> Vec<(String, String)> {
+        p.iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    };
+    ApplyChanges {
+        suggestions: pairs(&[
+            ("genre", "Verify Ambient"),
+            ("year", "2001"),
+            ("album_artist_sort", "Fields, Aurora"),
+            ("artist_sort", "   "),
+            ("album_sort", ""),
+        ]),
+        track_suggestions: vec![
+            (
+                "01 - Dawn Chorus.flac".into(),
+                pairs(&[("title", "Dawn Chorus (Edit)")]),
+            ),
+            ("03 - Meridian.flac".into(), pairs(&[("tracknumber", "6")])),
+        ],
+        ..ApplyChanges::default()
+    }
+}
 
 fn capture(rel: &str) -> Value {
     musaic_testdata::public_json(format!("{CAPTURE}/{rel}"))
@@ -97,13 +122,8 @@ async fn apply_keeps_payload_key_order() {
         .unwrap()
         .to_string();
     seen.lock().unwrap().clear();
-    let req = Request::post(format!("/api/albums/{id}/apply/stream"))
-        .header("content-type", "application/json")
-        .body(Body::from(APPLY_BODY))
-        .unwrap();
-    let got = send(&app, common::with_host(req)).await;
-    assert_eq!(got.status, 200);
-    assert!(got.text().contains("event: done"), "{}", got.text());
+    let got = common::apply(&st, &id, apply_changes()).expect("an apply");
+    assert!(got.contains("event: done"), "{got}");
 
     // The Python app's AlbumTagsChanged for this apply.
     let ev = capture("library-events.json");
@@ -174,33 +194,6 @@ fn key_order_follows_json_loads() {
     assert_eq!(o.child("b").keys().collect::<Vec<_>>(), ["k2", "k1"]);
     assert_eq!(o.child("a").child("y").keys().count(), 0);
     assert_eq!(KeyOrder::of_body(b"not json").keys().count(), 0);
-}
-
-/// A 422 for a bad dict entry lists the errors in body
-/// order, as pydantic validates dict items in insertion order.
-#[tokio::test]
-async fn dict_entry_errors_in_body_order() {
-    let sb = Sandbox::new();
-    let app = musaic_api::router(sb.state_no_lifespan());
-    let req = Request::post("/api/albums/0000000000000000/apply/stream")
-        .header("content-type", "application/json")
-        .body(Body::from(r#"{"suggestions": {"zeta": 1, "alpha": 2}}"#))
-        .unwrap();
-    let got = send(&app, common::with_host(req)).await;
-    assert_eq!(got.status, 422);
-    let locs: Vec<Value> = got.json()["detail"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|e| e["loc"].clone())
-        .collect();
-    assert_eq!(
-        locs,
-        [
-            json!(["body", "suggestions", "zeta"]),
-            json!(["body", "suggestions", "alpha"])
-        ]
-    );
 }
 
 /// `PUT /api/albums/{id}/tags`: the Python app walks

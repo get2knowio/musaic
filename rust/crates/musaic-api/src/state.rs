@@ -219,6 +219,10 @@ impl AppStateBuilder {
     pub fn auto_snapshot(self, on: bool) -> Self {
         self.with(|b| b.auto_snapshot(on))
     }
+    /// [`AppBuilder::save_stop_at`].
+    pub fn save_stop_at(self, at: musaic_services::album_save::StopAt) -> Self {
+        self.with(|b| b.save_stop_at(at))
+    }
     pub fn track_order(self, o: TrackOrder) -> Self {
         self.with(|b| b.track_order(o))
     }

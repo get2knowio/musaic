@@ -116,6 +116,7 @@ fn reason(r: &Reason) -> Value {
     let (code, with, detail) = match r {
         Reason::RenameCollision(with) => ("rename_collision", Some(with), None),
         Reason::ValueDisagrees => ("value_disagrees", None, None),
+        Reason::SourcesDisagree => ("sources_disagree", None, None),
         Reason::ArtUnavailable(why) => ("art_unavailable", None, Some(why)),
         Reason::NotRequested(needed) => ("not_requested", Some(needed), None),
         Reason::FolderRenameSeparate => ("folder_rename_separate", None, None),
@@ -206,5 +207,20 @@ pub fn plan(p: &ChangePlan) -> Value {
         "derived_from": p.derived_from,
         "changes": p.changes.iter().map(change).collect::<Vec<_>>(),
         "removed": p.removed.iter().map(removed).collect::<Vec<_>>(),
+        "approval": p.approval.as_ref().map(|a| json!({
+            "library": a.library,
+            "files": a.files,
+            "settings": a.settings,
+            "evidence": a.evidence,
+            "selection": a.selection,
+        })),
+        "effects": {
+            "catalog": p.effects.catalog,
+            "tags": p.effects.tags,
+            "names": p.effects.names,
+            "beside": p.effects.beside,
+        },
+        "blocked": p.blocked.map(|b| b.code()),
+        "unfinished_save": p.unfinished_save,
     })
 }

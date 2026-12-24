@@ -203,6 +203,7 @@ impl ApplyChanges {
 #[must_use = "nothing is written until the run is run"]
 pub struct ApplyRun {
     app: App,
+    slot: musaic_services::gate::AlbumSlot,
     guard: musaic_services::gate::WorkGuard,
     req: ApplyRequest,
 }
@@ -214,7 +215,12 @@ impl ApplyRun {
         self,
         sink: &mut dyn FnMut(ApplyEvent) -> Listening,
     ) -> Result<ApplyOutcome, OpError> {
-        let ApplyRun { app, guard, req } = self;
+        let ApplyRun {
+            app,
+            guard,
+            req,
+            slot: _slot,
+        } = self;
         let _guard = guard;
         let mut listening = true;
         let mut forward = |event: Step| {
@@ -381,9 +387,11 @@ impl Apply<'_> {
             let conn = musaic_db::open_connection(self.app.db_path())?;
             resolve_album(&conn, library.as_deref(), album_id, self.app.0.track_order)?
         };
+        let slot = super::album_saves::album_slot(self.app, &album.id)?;
         Ok(ApplyRun {
             app: self.app.clone(),
             guard,
+            slot,
             req: request(album.id, album.path, library.unwrap_or_default()),
         })
     }

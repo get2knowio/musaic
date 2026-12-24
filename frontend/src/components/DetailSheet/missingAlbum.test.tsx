@@ -16,7 +16,6 @@ vi.mock("sonner", () => ({
 import AlbumPanel from "./index";
 import { noteScanEvent, resetScanActivity } from "@/lib/scanActivity";
 import { resetScanSession } from "@/lib/scanSession";
-import { resetApplyRegistryForTests } from "@/lib/applyRegistry";
 import { makeAlbum, makeJob } from "@/test/fixtures";
 import type { Album, AppConfig, Job } from "@/lib/types";
 import { toast } from "sonner";
@@ -41,7 +40,6 @@ let research: unknown[];
 let stored: Album;
 
 beforeEach(() => {
-  resetApplyRegistryForTests();
   resetScanActivity();
   resetScanSession();
   scanStatus = "idle";

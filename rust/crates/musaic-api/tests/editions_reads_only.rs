@@ -61,14 +61,16 @@ fn state(db: &Path, library: &Path, keys: &Keys) -> State {
     let mut files = Files::new();
     common::files(library, &mut files);
     // Thumbnails, records, `config.json`. Not the database, whose file a
-    // reader's WAL changes (its rows are compared), nor the log.
-    let mut config = Files::new();
-    common::files(db.parent().unwrap(), &mut config);
-    config.retain(|p, _| {
-        let name = p.file_name().unwrap().to_string_lossy();
-        !name.starts_with("library.db") && !name.starts_with("server.log")
-    });
-    files.extend(config);
+    // reader's WAL changes (its rows are compared) and which cannot be read
+    // on Windows while a connection holds its locks, nor the log.
+    common::files_where(
+        db.parent().unwrap(),
+        &|p| {
+            let name = p.file_name().unwrap().to_string_lossy();
+            !name.starts_with("library.db") && !name.starts_with("server.log")
+        },
+        &mut files,
+    );
     (tables(db), files, keys.0.lock().unwrap().clone())
 }
 
@@ -330,14 +332,7 @@ async fn a_session_of_comparing_and_previewing_writes_nothing() {
     assert_eq!(*events.lock().unwrap(), Vec::<Event>::new());
 
     // The same comparison does see a write.
-    let r = call(
-        &app,
-        "POST",
-        &format!("/api/albums/{night}/apply/stream"),
-        Some(&json!({"suggestions": {"title": "Changed"}, "track_suggestions": {}})),
-    )
-    .await;
-    assert_eq!(r.status, 200, "{}", r.text());
+    common::apply(&st, &night, common::set_fields(&[("title", "Changed")])).expect("an apply");
     settle(&st, &lib, &keys);
     let applied = state(st.db_path(), &lib, &keys);
     assert!(applied.0 != before.0, "the apply wrote no row");

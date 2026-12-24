@@ -1368,3 +1368,56 @@ fn a_scan_between_the_moves_and_the_fold_is_covered_by_emptied() {
     assert_eq!(r.albums_deleted, 2);
     t.assert_foreign_keys_hold();
 }
+
+// ---------------- the collector's choice (spec 014) ----------------
+
+fn choose(t: &T, album: &str, release: &str) {
+    t.anchor(album, "rg", Some(release), 100);
+    t.c()
+        .execute(
+            "UPDATE albums SET mb_anchor_chosen = 1 WHERE id = ?1",
+            [album],
+        )
+        .unwrap();
+}
+
+fn choice_of(t: &T) -> Vec<String> {
+    t.rows("SELECT mb_release_mbid, mb_anchor_chosen FROM albums WHERE id = 't'")
+}
+
+#[test]
+fn a_chosen_release_wins_over_an_unchosen_one_and_stays_chosen() {
+    let t = T::new();
+    t.album("t").album("x");
+    t.anchor("t", "rg", Some("rel-a"), 95);
+    choose(&t, "x", "rel-b");
+    let from = ids(&["x"]);
+    let r = merge_album_rows(t.c(), &req(&from, "t")).unwrap();
+    assert_eq!(r.release.as_deref(), Some("rel-b"));
+    assert!(!r.release_cleared);
+    assert_eq!(choice_of(&t), ["'rel-b'|1"]);
+}
+
+#[test]
+fn two_choices_of_the_same_release_stay_chosen() {
+    let t = T::new();
+    t.album("t").album("x");
+    choose(&t, "t", "rel");
+    choose(&t, "x", "rel");
+    let from = ids(&["x"]);
+    merge_album_rows(t.c(), &req(&from, "t")).unwrap();
+    assert_eq!(choice_of(&t), ["'rel'|1"]);
+}
+
+#[test]
+fn two_different_choices_clear_the_release_and_the_mark() {
+    let t = T::new();
+    t.album("t").album("x");
+    choose(&t, "t", "rel-a");
+    choose(&t, "x", "rel-b");
+    let from = ids(&["x"]);
+    let r = merge_album_rows(t.c(), &req(&from, "t")).unwrap();
+    assert!(r.release_cleared);
+    assert_eq!(r.release_group.as_deref(), Some("rg"));
+    assert_eq!(choice_of(&t), ["NULL|0"]);
+}

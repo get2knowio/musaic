@@ -1,15 +1,24 @@
 //! Edition comparison and the change preview (spec 013). Nothing here writes a
 //! file, a row or a key, publishes an event or takes the work guard: an
-//! operation of this group that needed the guard would be a mistake. What an
-//! explicit lookup saw is held in memory only.
+//! operation of this group that needed the guard would be a mistake. The one
+//! thing a preview does first is account for an interrupted save of its album
+//! (spec 014), which is `album_saves.reconcile` and takes what that takes. What an
+//! explicit lookup saw is held in memory only. A preview carries the approval
+//! it would be saved under (spec 014); saving it is `album_saves.approve`.
 
 use musaic_net::preview::{PreviewError, check_public_url, fetch_preview};
 use musaic_resolve::compare::{Art, Compared, Comparison, DiskTrack, Edition, Reason, compare};
+use musaic_services::album_save;
+use musaic_services::album_save_record::SaveState;
 use musaic_services::albums::AlbumRow;
 use musaic_services::apply::MAX_COVER_UPLOAD_BYTES;
-use musaic_services::change_plan::{ChangePlan, Kind, PlanRequest, derive};
+use musaic_services::change_plan::{
+    Blocked, ChangePlan, Kind, Others, PlanRequest, SaveRequest, derive, derive_save,
+};
 use musaic_services::editions::{LookupRequest, Truncated, disk_tracks, look_up};
+use musaic_services::error::Details;
 use musaic_services::library_ops;
+use musaic_services::settings_patch::CleanupMode;
 use musaic_services::sources::cached_album;
 use rusqlite::Connection;
 
@@ -76,13 +85,67 @@ pub struct StagedCover {
 /// Which changes a preview is asked for.
 #[derive(Debug, Clone, Default)]
 pub struct PreviewRequest {
+    /// The edition the values come from; empty when they come from the other
+    /// sources alone.
     pub release_id: String,
+    /// The corrections of the stored match, as they are held.
+    pub stored_match: bool,
+    /// The staged image as the cover, with no edition behind it.
+    pub supplied_cover: bool,
+    /// Track file names from the naming template.
+    pub file_names: bool,
     /// Change ids the collector unticked; unknown ones are ignored.
     pub unticked: Vec<String>,
+    /// Change ids the collector ticked, which only Manual reads; unknown ones
+    /// are ignored.
+    pub ticked: Vec<String>,
     /// `match`, `tags`, `cover`, `files`; `None` for all of them.
     pub kinds: Option<Vec<String>>,
     /// The token of a staged image to use as the cover.
     pub staged_art: Option<String>,
+    /// The `derived_from` of the preview on screen: when the state is no
+    /// longer that, the answer cannot be approved.
+    pub derived_from: Option<String>,
+    /// In place of an edition: the outstanding changes of this save (N4).
+    pub save: Option<String>,
+}
+
+/// The kinds a request names.
+pub(super) fn kinds_of(request: &PreviewRequest) -> Result<Vec<Kind>, OpError> {
+    match &request.kinds {
+        None => Ok(Kind::ALL.to_vec()),
+        Some(codes) => codes
+            .iter()
+            .map(|c| {
+                Kind::from_code(c)
+                    .ok_or_else(|| invalid("kinds", format!("{c} is not a kind of change")))
+            })
+            .collect(),
+    }
+}
+
+impl PreviewRequest {
+    /// Whether a source other than an edition or an earlier save is named.
+    pub(super) fn other_sources(&self) -> bool {
+        self.stored_match || self.supplied_cover || self.file_names
+    }
+
+    /// Whether the ticked changes named are the whole selection: always in
+    /// Manual; else when the sources offer changes that start unticked.
+    pub(super) fn selects_only(&self, manual: bool) -> bool {
+        manual || ((self.save.is_some() || self.other_sources()) && !self.ticked.is_empty())
+    }
+
+    /// Refused when no source is named, or a supplied cover without one.
+    pub(super) fn check_sources(&self) -> Result<(), OpError> {
+        if self.release_id.is_empty() && self.save.is_none() && !self.other_sources() {
+            return Err(invalid("sources", "Name where the values come from."));
+        }
+        if self.supplied_cover && self.staged_art.is_none() {
+            return Err(invalid("staged_art", "Supply the image first."));
+        }
+        Ok(())
+    }
 }
 
 /// The `editions` operations.
@@ -252,17 +315,25 @@ impl Editions<'_> {
     /// What choosing a held edition would change. A read: it contacts nobody,
     /// writes nothing and publishes nothing.
     pub fn preview(&self, album_id: &str, request: &PreviewRequest) -> Result<ChangePlan, OpError> {
-        let kinds = match &request.kinds {
-            None => Kind::ALL.to_vec(),
-            Some(codes) => codes
-                .iter()
-                .map(|c| {
-                    Kind::from_code(c)
-                        .ok_or_else(|| invalid("kinds", format!("{c} is not a kind of change")))
-                })
-                .collect::<Result<_, _>>()?,
-        };
+        let kinds = kinds_of(request)?;
+        if !request.ticked.is_empty() && !request.unticked.is_empty() {
+            return Err(invalid(
+                "ticked",
+                "name the ticked changes or the unticked ones, not both",
+            ));
+        }
+        request.check_sources()?;
         let library = library_ops::configured_library(self.app.library_dir())?;
+        // Opening an album accounts for its interrupted save first; one that
+        // cannot be accounted for yet blocks the preview below.
+        if let Some(cut) = self.unfinished_save(album_id)
+            && let Err(e) = self.app.ops().album_saves().reconcile(&cut)
+        {
+            musaic_log::warning(
+                "musaic.album_saves",
+                &format!("An interrupted save could not be accounted for: {e}"),
+            );
+        }
         let held = self.app.0.editions.snapshot(album_id).unwrap_or_default();
         let staged =
             match &request.staged_art {
@@ -275,8 +346,17 @@ impl Editions<'_> {
                     })?)
                 }
             };
-        let unticked = request.unticked.iter().cloned().collect();
+        let stored = if request.stored_match {
+            let held = self.app.ops().library().stored_resolution(album_id)?;
+            Some(held.ok_or_else(|| OpError::conflict(Details::LookupNeeded))?)
+        } else {
+            None
+        };
+        let unticked: std::collections::BTreeSet<String> =
+            request.unticked.iter().cloned().collect();
+        let ticked: std::collections::BTreeSet<String> = request.ticked.iter().cloned().collect();
         self.with_db(|conn| {
+            let manual = CleanupMode::read(conn)? == CleanupMode::Manual;
             let blocked = musaic_db::mb_anchor::get_blocked_mb_release_groups(conn, album_id)?;
             let editions: Vec<Edition> = held
                 .editions
@@ -286,15 +366,70 @@ impl Editions<'_> {
             let plan = PlanRequest {
                 album_id,
                 release_id: &request.release_id,
+                others: Others {
+                    stored: stored.as_ref(),
+                    supplied_cover: request.supplied_cover,
+                    file_names: request.file_names,
+                },
                 editions: &editions,
                 unticked: &unticked,
+                only: request.selects_only(manual).then_some(&ticked),
                 kinds: &kinds,
                 staged: staged.as_ref(),
                 held_revision: held.revision,
             };
-            let mut plans = derive(conn, &library, &[plan])?;
-            Ok(plans.remove(0))
+            let mut plan = match &request.save {
+                None => derive(conn, &library, &[plan])?.remove(0),
+                Some(save_id) => {
+                    let saves = &self.app.0.saves;
+                    let earlier = saves
+                        .get(save_id)
+                        .filter(|r| r.album.id == album_id)
+                        .ok_or_else(|| OpError::NotFound {
+                            what: Subject::Save,
+                            id: save_id.clone(),
+                            message: "Save not found".into(),
+                            details: None,
+                        })?;
+                    let kept = album_save::kept_cover(saves, save_id);
+                    derive_save(
+                        conn,
+                        &library,
+                        &SaveRequest {
+                            record: &earlier,
+                            album_id,
+                            unticked: &unticked,
+                            only: request.selects_only(manual).then_some(&ticked),
+                            kept_cover: kept.as_ref(),
+                        },
+                    )?
+                }
+            };
+            if let Some(save_id) = self.unfinished_save(album_id) {
+                plan.unfinished_save = Some(save_id);
+                plan.blocked = Some(Blocked::SaveUnfinished);
+            } else if plan.blocked.is_none()
+                && request
+                    .derived_from
+                    .as_ref()
+                    .is_some_and(|d| *d != plan.derived_from)
+            {
+                plan.blocked = Some(Blocked::Stale);
+            }
+            if plan.blocked.is_some() {
+                plan.approval = None;
+            }
+            Ok(plan)
         })
+    }
+
+    fn unfinished_save(&self, album_id: &str) -> Option<String> {
+        self.app
+            .0
+            .saves
+            .open_save(album_id)
+            .filter(|r| r.state == SaveState::Unfinished)
+            .map(|r| r.save_id)
     }
 
     /// A held edition's art, or a staged image, by release id or token. Never

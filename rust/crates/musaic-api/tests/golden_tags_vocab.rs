@@ -299,15 +299,16 @@ fn dispatch(
         )
         .map(|v| render::vocabulary(&v)),
         "rename_vocabulary_entry" => {
-            vocabulary::rename_vocabulary_entry(env.conn, s(a, "tag"), s(a, "new_tag"))
+            vocabulary::rename_vocabulary_entry(env.conn, None, s(a, "tag"), s(a, "new_tag"))
                 .map(|r| render::renamed(&r))
         }
         "merge_vocabulary_entry" => {
-            vocabulary::merge_vocabulary_entry(env.conn, s(a, "tag"), s(a, "into_tag"))
+            vocabulary::merge_vocabulary_entry(env.conn, None, s(a, "tag"), s(a, "into_tag"))
                 .map(|m| render::merged(&m))
         }
         "delete_vocabulary_entry" => vocabulary::delete_vocabulary_entry(
             env.conn,
+            None,
             s(a, "tag"),
             a["strip_from_tracks"].as_bool().unwrap(),
         )

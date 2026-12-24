@@ -53,7 +53,7 @@ pub struct DirMigration {
 /// | check_runs.scope | no (JSON text of ids) | no: a historical record of what a run covered | no, for the same reason |
 ///
 /// Per-album columns of `albums` that a scan does not own (the
-/// MusicBrainz anchor, `metadata_ai_acted_on_at`, `missing_since`) move
+/// MusicBrainz anchor and its `mb_anchor_chosen` mark, `metadata_ai_acted_on_at`, `missing_since`) move
 /// with the row here; for a merge see [`crate::merge::merge_album_rows`].
 ///
 /// Deliberate change: the Python app did not repoint

@@ -76,6 +76,18 @@ describe("useLibraryEventsStream", () => {
     expect(keysOf(invalidate)).toEqual([["agent", "changes"], ["albums-snapshot"]]);
   });
 
+  it("AlbumSaveChanged refreshes the album saves and nothing else", () => {
+    const { invalidate, es } = setup();
+    es.emit("AlbumSaveChanged", { album_id: "a1", save_id: "s_1" });
+    expect(allKeysOf(invalidate)).toEqual([["album-saves"]]);
+  });
+
+  it("every (re)connect asks for the album saves again", () => {
+    const { invalidate, es } = setup();
+    es.emit("open", {});
+    expect(keysOf(invalidate)).toContainEqual(["album-saves"]);
+  });
+
   it("AlbumMbAnchorSet invalidates snapshot + that album's resolution", () => {
     const { invalidate, es } = setup();
     es.emit("AlbumMbAnchorSet", { album_id: "a1" });
@@ -190,6 +202,7 @@ describe("useLibraryEventsStream", () => {
       ["tracks"],
       ["album-resolution"],
       ["agent"],
+      ["album-saves"],
     ]);
   });
 

@@ -345,6 +345,29 @@ fn spelled_on_disk(dir: &Path, name: &str) -> PathBuf {
         .unwrap_or(path)
 }
 
+/// The temporary names a two-pass rename of `names` within `dir` will use,
+/// chosen before anything moves so that a record can name them (spec 014,
+/// N20): none in use, no two alike.
+pub fn temp_names(dir: &Path, names: &[String]) -> std::io::Result<Vec<String>> {
+    let mut chosen: Vec<String> = Vec::new();
+    for name in names {
+        let free = (1..1000)
+            .map(|n| temp_name(name, n))
+            .find(|t| !chosen.contains(t) && std::fs::symlink_metadata(dir.join(t)).is_err())
+            .ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no free temporary name")
+            })?;
+        chosen.push(free);
+    }
+    Ok(chosen)
+}
+
+/// One step of such a rename: move a file within its folder, never onto
+/// another one.
+pub fn move_in_place(src: &Path, dst: &Path) -> std::io::Result<()> {
+    rename_noclobber(src, dst)
+}
+
 /// A free temporary name next to `old`: `.<name>.renaming.tmp`, then
 /// `.<name>.renaming.<n>.tmp`; moved there without replacing anything.
 fn stage(old: &Path) -> std::io::Result<PathBuf> {
@@ -1348,6 +1371,34 @@ mod tests {
         assert!(snap.newly_missing.is_empty(), "{snap:?}");
         assert!(snap.inserted.is_empty(), "{snap:?}");
         assert_eq!(rows(db.connection()), want(NFD_FILE));
+    }
+
+    /// The collector's choice of match moves with the album and outlives the
+    /// next scan.
+    #[test]
+    fn a_renamed_album_keeps_its_chosen_match() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = musaic_testdata::canonical(tmp.path());
+        let (mut db, lib, id) = library(&base);
+        musaic_db::mb_anchor::set_chosen_mb_anchor(db.connection(), &id, "g", "r", NOW).unwrap();
+        let out = execute_renames(
+            db.connection_mut(),
+            &env(&lib),
+            &id,
+            &[],
+            Some(&entry("abba - x", "abba - y")),
+        );
+        assert!(out.ok, "{}", out.message);
+        let new_id = out.album_renamed.expect("AlbumRenamed").new_album_id;
+        let chosen = |conn: &Connection| {
+            musaic_db::mb_anchor::get_album_mb_anchor(conn, &new_id)
+                .unwrap()
+                .is_some_and(|a| a.chosen)
+        };
+        assert!(chosen(db.connection()));
+        let scanned = scan_library(Path::new(&lib), TrackOrder::Filename);
+        albums::save_snapshot(db.connection_mut(), &lib, NOW, NOW, &scanned).unwrap();
+        assert!(chosen(db.connection()));
     }
 
     /// The file is put back under its old name and reported as not

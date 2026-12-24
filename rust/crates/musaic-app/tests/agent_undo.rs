@@ -665,3 +665,46 @@ fn an_unknown_change_is_not_found() {
     assert_eq!(agent_err_code(&e), "NOT_FOUND");
     assert!(c.w.app.ops().agent().list_changes(None).unwrap().is_empty());
 }
+
+/// One writer per album (spec 014, FR-015): an agent's apply and undo are
+/// refused while another writer has the album, and write nothing.
+#[test]
+fn a_held_album_is_neither_applied_to_nor_undone() {
+    let c = case();
+    let dir = Path::new(&c.path);
+    let slot = c.w.app.gate().album_slot(&[&c.album]).unwrap();
+    let before = digest(dir);
+    let rev =
+        c.w.call(&c.p, "musaic_album_get", json!({"albumId": c.album}))
+            .unwrap()
+            .to_json()["revision"]
+            .clone();
+    let preview =
+        c.w.call(
+            &c.p,
+            "musaic_fix_preview",
+            json!({"albumId": c.album, "baseRevision": rev,
+                   "proposedPatch": {"tags": {"album": {"genre": "Held"}}}}),
+        )
+        .unwrap()
+        .to_json();
+    let applied = c.w.call(
+        &c.p,
+        "musaic_fix_apply",
+        json!({"proposalId": preview["proposalId"], "digest": preview["digest"],
+               "idempotencyKey": "key-held-0001"}),
+    );
+    match applied {
+        Err(e) => assert_eq!(e.code.as_str(), "BUSY", "{e:?}"),
+        Ok(h) => assert_ne!(h.to_json()["state"], "succeeded"),
+    }
+    assert_eq!(digest(dir), before);
+    drop(slot);
+
+    c.apply(json!({"tags": {"album": {"genre": "Changed"}}}));
+    let id = c.change_id();
+    let _slot = c.w.app.gate().album_slot(&[&c.album]).unwrap();
+    let after = digest(dir);
+    assert_eq!(agent_err_code(&c.undo(&id).unwrap_err()), "BUSY");
+    assert_eq!(digest(dir), after);
+}

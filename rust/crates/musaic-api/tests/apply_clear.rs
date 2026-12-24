@@ -1,122 +1,67 @@
-//! `clear` / `track_clear` on `POST /api/albums/{id}/apply/stream`
-//! (issue #210): the explicit request that removes a tag, its dry-run
-//! preview, and the 422s for requests that cannot be honoured.
+//! `clear` / `track_clear` on an apply (issue #210): the explicit request
+//! that removes a tag, its dry-run preview, and the refusals of requests that
+//! cannot be honoured.
 
 mod common;
 
 use std::time::Duration;
 
-use axum::body::Body;
-use axum::http::Request;
-use common::{Got, Sandbox, call, send};
+use common::{Sandbox, call};
+use musaic_app::ops::OpError;
+use musaic_app::ops::apply::ApplyChanges;
 use serde_json::{Value, json};
 
 const ALBUM: &str = "Mono Harbor - Sorted [FLAC]";
 
-async fn post(app: &axum::Router, id: &str, body: Value) -> Got {
-    let req = Request::post(format!("/api/albums/{id}/apply/stream"))
-        .header("content-type", "application/json")
-        .body(Body::from(body.to_string()))
-        .unwrap();
-    send(app, common::with_host(req)).await
-}
-
-/// A 422's `(type, loc, msg)` triples.
-fn errors(got: &Got) -> Vec<(String, Value, String)> {
-    assert_eq!(got.status, 422, "{}", got.text());
-    got.json()["detail"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|e| {
-            (
-                e["type"].as_str().unwrap().to_string(),
-                e["loc"].clone(),
-                e["msg"].as_str().unwrap().to_string(),
-            )
-        })
-        .collect()
+fn clear(fields: &[&str]) -> ApplyChanges {
+    ApplyChanges {
+        clear: fields.iter().map(|f| f.to_string()).collect(),
+        ..ApplyChanges::default()
+    }
 }
 
 #[tokio::test]
 async fn refused_before_anything_runs() {
     let sb = Sandbox::new();
-    let app = musaic_api::router(sb.state_no_lifespan());
+    let st = sb.state_no_lifespan();
     // Validation comes before the album lookup: an unknown id is fine here.
-    let id = "0000000000000000";
+    let refused = |changes: ApplyChanges| match common::apply(&st, "0000000000000000", changes) {
+        Err(OpError::InvalidInput { field, message }) => (field.to_string(), message),
+        other => panic!("{other:?}"),
+    };
+    let (field, message) = refused(clear(&["comment", "genre"]));
+    assert_eq!(field, "clear");
+    assert!(message.contains("title"), "{message}");
 
-    let got = post(&app, id, json!({"clear": ["comment", "genre"]})).await;
-    let e = errors(&got);
-    assert_eq!(e.len(), 1);
-    assert_eq!(e[0].0, "literal_error");
-    assert_eq!(e[0].1, json!(["body", "clear", 0]));
-    assert!(
-        e[0].2
-            .starts_with("Input should be 'title', 'album_artist'"),
-        "{}",
-        e[0].2
-    );
-
-    let got = post(
-        &app,
-        id,
-        json!({"track_clear": {"01 - Ordered.flac": ["tracknumber", "isrc"]}}),
-    )
-    .await;
-    let e = errors(&got);
+    let (field, message) = refused(ApplyChanges {
+        track_clear: vec![(
+            "01 - Ordered.flac".into(),
+            vec!["tracknumber".into(), "isrc".into()],
+        )],
+        ..ApplyChanges::default()
+    });
+    assert_eq!(field, "track_clear");
     assert_eq!(
-        e.iter()
-            .map(|x| (x.0.as_str(), x.1.clone()))
-            .collect::<Vec<_>>(),
-        [
-            (
-                "value_error",
-                json!(["body", "track_clear", "01 - Ordered.flac", 0])
-            ),
-            (
-                "literal_error",
-                json!(["body", "track_clear", "01 - Ordered.flac", 1])
-            ),
-        ]
-    );
-    assert_eq!(
-        e[0].2,
-        "Value error, tracknumber cannot be removed; set a value instead"
+        message,
+        "tracknumber cannot be removed; set a value instead"
     );
 
     // Both set and removed for the same target: ambiguous, refused.
-    let got = post(
-        &app,
-        id,
-        json!({
-            "suggestions": {"genre": "Krautrock"},
-            "clear": ["genre"],
-            "track_suggestions": {"01 - Ordered.flac": {"title": "Ordered Again"}},
-            "track_clear": {"01 - Ordered.flac": ["title"], "02 - Indexed.flac": ["title"]},
-        }),
-    )
-    .await;
-    let e = errors(&got);
-    assert_eq!(
-        e.iter().map(|x| x.1.clone()).collect::<Vec<_>>(),
-        [
-            json!(["body", "clear", 0]),
-            json!(["body", "track_clear", "01 - Ordered.flac", 0])
-        ]
-    );
-
-    // Wrong types are the usual pydantic 422s.
-    let got = post(
-        &app,
-        id,
-        json!({"clear": "genre", "track_clear": {"a.flac": "title"}}),
-    )
-    .await;
-    let e = errors(&got);
-    assert_eq!(
-        e.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(),
-        ["list_type", "list_type"]
-    );
+    let problems = ApplyChanges {
+        suggestions: vec![("genre".into(), "Krautrock".into())],
+        clear: vec!["genre".into()],
+        track_suggestions: vec![(
+            "01 - Ordered.flac".into(),
+            vec![("title".into(), "Ordered Again".into())],
+        )],
+        track_clear: vec![
+            ("01 - Ordered.flac".into(), vec!["title".into()]),
+            ("02 - Indexed.flac".into(), vec!["title".into()]),
+        ],
+        ..ApplyChanges::default()
+    }
+    .removal_problems();
+    assert_eq!(problems.len(), 2, "{problems:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -147,10 +92,11 @@ async fn clear_previews_then_removes() {
     let id = row["id"].as_str().unwrap().to_string();
     assert_eq!(row["album_artist_sort"], json!("Harbor, Mono"));
 
-    let body = json!({"clear": ["album_artist_sort"], "dry_run": true});
-    let got = post(&app, &id, body).await;
-    assert_eq!(got.status, 200);
-    let text = got.text();
+    let dry = ApplyChanges {
+        dry_run: true,
+        ..clear(&["album_artist_sort"])
+    };
+    let text = common::apply(&st, &id, dry).expect("a dry run");
     assert!(
         text.contains(r#""albumartistsort": {"old": "Harbor, Mono", "new": null}"#),
         "{text}"
@@ -162,12 +108,8 @@ async fn clear_previews_then_removes() {
     let row = album(&call(&app, "GET", "/api/albums", None).await.json());
     assert_eq!(row["album_artist_sort"], json!("Harbor, Mono"));
 
-    let got = post(&app, &id, json!({"clear": ["album_artist_sort"]})).await;
-    assert!(
-        got.text().contains("event: updated_album"),
-        "{}",
-        got.text()
-    );
+    let text = common::apply(&st, &id, clear(&["album_artist_sort"])).expect("an apply");
+    assert!(text.contains("event: updated_album"), "{text}");
     let row = album(&call(&app, "GET", "/api/albums", None).await.json());
     assert_eq!(row["album_artist_sort"], Value::Null);
     // Other fields are untouched.

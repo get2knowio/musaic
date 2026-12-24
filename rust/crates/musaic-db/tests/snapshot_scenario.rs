@@ -88,6 +88,11 @@ fn assert_db(norm: &Norm, conn: &Connection, step: &Value) {
         let o = a.as_object_mut().unwrap();
         let discs = o.remove("track_discs_json").expect("v20 column");
         o.remove("tag_disc_total").expect("v20 column");
+        assert_eq!(
+            o.remove("mb_anchor_chosen"),
+            Some(Value::from(0)),
+            "v25 column"
+        );
         let discs: Value = serde_json::from_str(discs.as_str().expect("scanned rows are filled"))
             .expect("a JSON list");
         let numbers: Value =

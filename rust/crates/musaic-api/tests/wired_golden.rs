@@ -49,25 +49,37 @@ fn deltas() -> Vec<(
              members over the same 4 albums",
         ),
     ];
+    // Track gaps are previewed and approved (spec 014): the one-finding fix
+    // is refused and asks for no research.
+    let why = "deliberate change: the fix of a previewed check is refused";
+    v.push((
+        "fix track-gaps",
+        "/status",
+        json!(200),
+        Some(json!(400)),
+        why,
+    ));
+    v.push((
+        "fix track-gaps",
+        "/json",
+        json!({
+            "job_id": "<JOB>",
+            "message": "Asking Claude to verify the track sequence and propose a fix",
+            "ok": true,
+        }),
+        Some(json!({
+            "detail": "Open the album and use Preview changes; nothing is written before you approve.",
+        })),
+        why,
+    ));
     // The desktop now sends unresolved research to paired assistants.
-    for (case, python_msg) in [
-        (
-            "fix track-gaps",
-            "Asking Claude to verify the track sequence and propose a fix",
-        ),
-        (
-            "fix unidentified",
-            "Asking Claude to identify this album on MusicBrainz",
-        ),
-    ] {
-        v.push((
-            case,
-            "/json/message",
-            json!(python_msg),
-            Some(json!("Research requested. You can follow it in Review.")),
-            "research delegated to an assistant",
-        ));
-    }
+    v.push((
+        "fix unidentified",
+        "/json/message",
+        json!("Asking Claude to identify this album on MusicBrainz"),
+        Some(json!("Research requested. You can follow it in Review.")),
+        "research delegated to an assistant",
+    ));
     v
 }
 

@@ -124,8 +124,6 @@ pub const PYTHON_ROUTES: &[(&str, &str)] = &[
         "POST",
     ),
     ("/api/checks/{check_id}/quick-fix-all", "POST"),
-    ("/api/albums/{album_id}/apply/stream", "POST"),
-    ("/api/albums/{album_id}/cover/upload", "POST"),
     ("/api/albums/{album_id}/analyze/stream", "POST"),
     ("/", "GET"),
     ("/{full_path:path}", "GET"),

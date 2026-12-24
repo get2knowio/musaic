@@ -89,9 +89,11 @@ impl Analyze<'_> {
         let library = self.app.library_dir();
         let album =
             analyze::resolve_album(&conn, library.as_deref(), album_id, self.app.0.track_order)?;
+        let slot = super::album_saves::album_slot(self.app, &album.id)?;
         Ok(AnalyzeRun {
             app: self.app.clone(),
             guard,
+            slot,
             req: AnalyzeRequest {
                 album_id: album.id,
                 album_path: album.path,
@@ -108,6 +110,7 @@ impl Analyze<'_> {
 pub struct AnalyzeRun {
     app: App,
     guard: musaic_services::gate::WorkGuard,
+    slot: musaic_services::gate::AlbumSlot,
     req: AnalyzeRequest,
 }
 
@@ -127,7 +130,12 @@ impl AnalyzeRun {
         cancel: Option<&AtomicBool>,
         sink: &mut dyn FnMut(AnalyzeEvent) -> Listening,
     ) -> Result<AnalyzeOutcome, OpError> {
-        let AnalyzeRun { app, guard, req } = self;
+        let AnalyzeRun {
+            app,
+            guard,
+            req,
+            slot: _slot,
+        } = self;
         let _guard = guard;
         let what = req.what;
         let mut conn = musaic_db::open_connection(app.db_path())?;

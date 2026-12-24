@@ -5,10 +5,20 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { vi } from "vitest";
 
-import EditionsDialog from "@/components/EditionsDialog";
+import AlbumChangesDialog from "@/components/AlbumChangesDialog";
+import type { ChangesSource } from "@/lib/albumChanges";
 import { useLibraryEventsStream } from "@/hooks/useLibraryEventsStream";
 import { makeAlbum } from "@/test/fixtures";
-import type { ChangePlan, Edition, EditionComparison, HeldEditions, PlanChange } from "@/lib/types";
+import type {
+  AlbumSave,
+  ChangePlan,
+  Edition,
+  EditionComparison,
+  HeldEditions,
+  PlanChange,
+  SaveState,
+  SaveStep,
+} from "@/lib/types";
 
 export const comparison = (extra: Partial<EditionComparison> = {}): EditionComparison => ({
   reading: "complete",
@@ -97,6 +107,8 @@ export const change = (id: string, extra: Partial<PlanChange> = {}): PlanChange 
   ...extra,
 });
 
+export const APPROVAL = { library: "l", files: "f", settings: "s", evidence: "e", selection: "x" };
+
 export const plan = (release: string, changes: PlanChange[], extra: Partial<ChangePlan> = {}): ChangePlan => ({
   album_id: "a1",
   release_id: release,
@@ -106,6 +118,10 @@ export const plan = (release: string, changes: PlanChange[], extra: Partial<Chan
   derived_from: "d1",
   changes,
   removed: [],
+  approval: APPROVAL,
+  effects: { catalog: 0, tags: 0, names: 0, beside: 0 },
+  blocked: null,
+  unfinished_save: null,
   ...extra,
 });
 
@@ -131,11 +147,43 @@ export const HELD = "GET /api/albums/a1/editions";
 export const LOOK_UP = "POST /api/albums/a1/editions/look-up";
 export const PREVIEW = "POST /api/albums/a1/editions/preview";
 export const ART = "POST /api/albums/a1/editions/art";
+export const APPROVE = "POST /api/albums/a1/saves";
+export const CURRENT = "GET /api/albums/a1/saves/current";
+
+export const step = (id: string, extra: Partial<SaveStep> = {}): SaveStep => ({
+  id,
+  group: "tags",
+  file: "01 - Dusk.flac",
+  change_ids: ["title"],
+  summary: { field: "title", old: "Old title", new: "Night Drive" },
+  outcome: null,
+  reason: null,
+  ...extra,
+});
+
+export const save = (state: SaveState, steps: SaveStep[] = [step("s1")], extra: Partial<AlbumSave> = {}): AlbumSave => ({
+  save_id: "s_1",
+  album_id: "a1",
+  album: { title: "Night Drive", artist: "Invented" },
+  state,
+  mode: "assisted",
+  approved_at: "2026-01-02T00:00:00Z",
+  finished_at: null,
+  other_library: false,
+  dismissed: false,
+  counts: { confirmed: 0, skipped: 0, failed: 0, unverified: 0, pending: 0 },
+  steps,
+  ...extra,
+});
 
 export function serve(answers: Record<string, Answer>): World {
   const world: World = {
     sent: [],
-    answers: { "GET /api/albums": { albums: [makeAlbum({ id: "a1", title: "Night Drive" })] }, ...answers },
+    answers: {
+      "GET /api/albums": { albums: [makeAlbum({ id: "a1", title: "Night Drive" })] },
+      [CURRENT]: { save: null },
+      ...answers,
+    },
     calls: (method, path) => world.sent.filter((s) => s.method === method && s.url === path),
   };
   vi.stubGlobal(
@@ -160,7 +208,7 @@ function Stream({ children }: { children: ReactNode }) {
   return children;
 }
 
-export function open(albumId = "a1", onClose: () => void = () => {}) {
+export function open(albumId = "a1", onClose: () => void = () => {}, source?: ChangesSource) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = (id: string | null) =>
     createElement(
@@ -169,7 +217,7 @@ export function open(albumId = "a1", onClose: () => void = () => {}) {
       createElement(
         MemoryRouter,
         null,
-        createElement(Stream, null, createElement(EditionsDialog, { albumId: id, onClose })),
+        createElement(Stream, null, createElement(AlbumChangesDialog, { albumId: id, source, onClose })),
       ),
     );
   const utils = render(view(albumId));

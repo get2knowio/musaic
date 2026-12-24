@@ -270,7 +270,8 @@ fn add_dependents(c: &Connection, id: &str, path: &str) {
         .unwrap();
     c.execute(
         "UPDATE albums SET mb_release_group_mbid = 'rg-1', mb_release_mbid = 'rel-1', \
-         mb_match_score = 97, mb_last_checked_at = '2030-01-01T00:00:00Z' WHERE id = ?1",
+         mb_match_score = 97, mb_last_checked_at = '2030-01-01T00:00:00Z', \
+         mb_anchor_chosen = 1 WHERE id = ?1",
         [id],
     )
     .unwrap();
@@ -366,7 +367,7 @@ fn dependents(c: &Connection, id: &str) -> Value {
         "agent_changes": n("SELECT COUNT(*) FROM agent_changes WHERE album_id = ?1 \
                             AND json_extract(after, '$.albumId') = ?1"),
         "anchor": n("SELECT COUNT(*) FROM albums WHERE id = ?1 AND mb_release_group_mbid = 'rg-1' \
-                     AND mb_release_mbid = 'rel-1' AND mb_match_score = 97"),
+                     AND mb_release_mbid = 'rel-1' AND mb_match_score = 97 AND mb_anchor_chosen = 1"),
     })
 }
 

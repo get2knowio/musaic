@@ -426,13 +426,50 @@ pub fn tables(db: &Path) -> BTreeMap<String, Vec<String>> {
 
 /// Each file's bytes and modification time.
 pub fn files(dir: &Path, out: &mut BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)>) {
+    files_where(dir, &|_| true, out);
+}
+
+/// [`files`] for the files `keep` accepts; the others are never opened (an
+/// open database's files cannot be read on Windows while a connection holds
+/// its locks).
+pub fn files_where(
+    dir: &Path,
+    keep: &dyn Fn(&Path) -> bool,
+    out: &mut BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)>,
+) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         if path.is_dir() {
-            files(&path, out);
-        } else {
+            files_where(&path, keep, out);
+        } else if keep(&path) {
             let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
             out.insert(path.clone(), (std::fs::read(&path).unwrap(), modified));
         }
+    }
+}
+
+/// An apply through `ops().apply()` (no route streams it), answered as the
+/// SSE frames it renders.
+pub fn apply(
+    st: &AppState,
+    id: &str,
+    changes: musaic_app::ops::apply::ApplyChanges,
+) -> Result<String, musaic_app::ops::OpError> {
+    let mut out = String::new();
+    st.ops().apply().apply_changes(id, &changes, &mut |e| {
+        out.push_str(&musaic_api::render::apply::frame(&e));
+        musaic_app::ops::Listening::Yes
+    })?;
+    Ok(out)
+}
+
+/// Album-level fields to set, as an apply request.
+pub fn set_fields(fields: &[(&str, &str)]) -> musaic_app::ops::apply::ApplyChanges {
+    musaic_app::ops::apply::ApplyChanges {
+        suggestions: fields
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        ..Default::default()
     }
 }

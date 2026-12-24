@@ -281,12 +281,13 @@ fn guarded_rerun(
     run_post_scan_guarded(|| fx.run_post_scan_checks(lib, album_ids)).unwrap_or(Ok(()))
 }
 
-/// Events that only report something already done: a finished rerun, and a
-/// change of the agent state. Neither changes an input of any check.
+/// Events that only report something already done: a finished rerun, a
+/// change of the agent state, and an album save's progress (its writes publish
+/// their own events). None changes an input of any check.
 fn is_rerun_finished(ev: &Event) -> bool {
     matches!(
         ev.kind(),
-        EventKind::ChecksRerunFinished | EventKind::AgentStateChanged
+        EventKind::ChecksRerunFinished | EventKind::AgentStateChanged | EventKind::AlbumSaveChanged
     )
 }
 

@@ -334,7 +334,6 @@ fn a_fresh_database_has_the_v23_objects() {
     let (_dir, db) = db();
     let conn = db.connection();
     assert_eq!(db.schema_version().unwrap(), musaic_db::SCHEMA_VERSION);
-    assert_eq!(musaic_db::SCHEMA_VERSION, 24);
     let t = tables(conn);
     for name in [
         "delegation_events",

@@ -7,7 +7,8 @@ import ScanStatus, { useScanStatus } from "@/components/ScanStatus";
 import TileGrid from "@/components/TileGrid";
 import AlbumList from "@/components/AlbumList";
 import AlbumPanel from "@/components/DetailSheet";
-import EditionsDialog from "@/components/EditionsDialog";
+import AlbumChangesDialog from "@/components/AlbumChangesDialog";
+import { closeAlbumChanges, openAlbumChanges, useAlbumChanges } from "@/lib/albumChanges";
 import {
   firstAlbumInView,
   focusAlbumEntry,
@@ -61,7 +62,7 @@ export default function LibraryPage() {
   usePageTitle("Library");
   const config = useLibraryConfig();
   const enabled = config.data?.exists === true;
-  const { albums: scannedAlbums, scan, libraryDir, loaded, snapshotSyncs } = useScanStream({
+  const { albums: scannedAlbums, scan, libraryDir, loaded } = useScanStream({
     enabled,
     folder: config.data?.library_dir,
   });
@@ -72,30 +73,7 @@ export default function LibraryPage() {
     folder: config.data?.library_dir ?? "",
   });
 
-  // Local overrides from apply flow — when the sheet emits an updated album,
-  // we splice it into the scanned list so the tile reflects the change without
-  // a full re-render. Keyed by album id.
-  const [overrides, setOverrides] = useState<Map<string, Album>>(() => new Map());
-
-  const albums = useMemo(() => {
-    if (overrides.size === 0) return scannedAlbums;
-    return scannedAlbums.map((a) => overrides.get(a.id) ?? a);
-  }, [scannedAlbums, overrides]);
-
-  // A newer server snapshot replaced the list: it already holds whatever
-  // an override carried, and an override kept longer would mask later
-  // changes (apply, then a cover upload).
-  useEffect(() => {
-    if (snapshotSyncs > 0) setOverrides((prev) => (prev.size === 0 ? prev : new Map()));
-  }, [snapshotSyncs]);
-
-  const onAlbumUpdated = useCallback((updated: Album) => {
-    setOverrides((prev) => {
-      const next = new Map(prev);
-      next.set(updated.id, updated);
-      return next;
-    });
-  }, []);
+  const albums = scannedAlbums;
 
   const [params] = useSearchParams();
   const query = (params.get("q") ?? "").trim().toLowerCase();
@@ -199,7 +177,8 @@ export default function LibraryPage() {
 
   // The comparison of editions belongs to the page: the panel goes when its
   // album is renamed or removed.
-  const [comparing, setComparing] = useState<string | null>(null);
+  const changes = useAlbumChanges();
+  useEffect(() => () => closeAlbumChanges(), []);
   const focusAfterComparing = () => {
     const heading = panelRef.current?.querySelector<HTMLElement>("[data-panel-heading]");
     if (heading) heading.focus();
@@ -403,16 +382,20 @@ export default function LibraryPage() {
             focusRequestId={requestId}
             onClose={closePanel}
             onRemoved={closeRemoved}
-            onCompare={setComparing}
+            onCompare={(id: string) => openAlbumChanges(id)}
             returnLabel={returnLabel}
-            onAlbumUpdated={onAlbumUpdated}
             lastScanned={scan.scannedAt}
             availableWidth={rowWidth}
             listMinWidth={GRID_MIN_WIDTH}
           />
         )}
       </div>
-      <EditionsDialog albumId={comparing} onClose={() => setComparing(null)} fallbackFocus={focusAfterComparing} />
+      <AlbumChangesDialog
+        albumId={changes?.albumId ?? null}
+        source={changes?.source}
+        onClose={closeAlbumChanges}
+        fallbackFocus={focusAfterComparing}
+      />
     </>
   );
 }

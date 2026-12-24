@@ -66,7 +66,7 @@ window to give the agent descriptor its owner-only access control list, and, on 
 
 ### Quitting while work runs
 
-Quitting while something is in progress (a scan, an apply, an analysis, a
+Quitting while something is in progress (a scan, an approved save of an album, an apply, an analysis, a
 restore, a check run, a bulk quick fix, the fingerprint pool, any other
 write, or research an assistant has claimed) first asks "Quit anyway?" with **Quit** / **Keep running**; an idle app
 quits at once. The rule lives in `musaic_api::WorkSnapshot::quit_prompt` and
@@ -88,6 +88,12 @@ app a chance to ask. Dock → Quit and logout go through a path the shell cannot
 without unsafe Objective-C calls (the workspace forbids `unsafe`), so they quit
 without asking; their teardown is the same clean path. Windows and Linux have no
 app menu, so there only the close button, the last window and signals apply.
+
+A save still running when the app is told to quit is waited for, up to 30 seconds. What it
+had not written by then, or what a killed process left, is read back from the files at the
+next start, without holding up the window: each change is then listed as saved or not
+saved, and nothing is written again. The album shows the unfinished save until it is
+accounted for, and a folder that cannot be read leaves it so.
 
 ## Security
 
@@ -282,7 +288,7 @@ Corrections… and Add Cover… / Change Cover….
 
 | What | Where |
 |---|---|
-| Database, settings (including the theme and tile size), logs, thumbnails, trash, window state, the record of each multi-disc conversion (`conversions/`, one JSON file each; kept outside the database so a restore does not lose it) | the config dir: `--config-dir`, else `MUSAIC_CONFIG_DIR`, else `~/.musaic` (Windows: `%USERPROFILE%\.musaic`) |
+| Database, settings (including the theme and tile size), logs, thumbnails, trash, window state, the record of each multi-disc conversion (`conversions/`, one JSON file each; kept outside the database so a restore does not lose it), the record of each approved album save (`album-saves/`, one JSON file each, with the images it needs beside it; resolved ones are deleted after 90 days) | the config dir: `--config-dir`, else `MUSAIC_CONFIG_DIR`, else `~/.musaic` (Windows: `%USERPROFILE%\.musaic`) |
 | API keys | the OS keyring, service name `musaic` |
 | Agent pairing secrets (one per pairing, plus an index of the active pairing ids; no key is ever written to a file) | the OS keyring, service name `musaic-agent`, account `<config dir id>:<pairing id>` (a development run with in-memory secrets writes `<config>/agent-dev-credentials/<pairing id>` at mode 0600 instead) |
 | Where an agent's CLI finds the running app (`{instanceId, port, pid, ...}`; holds no credential; written at start, removed at teardown only if it still names this instance) | `<config>/agent-instance.json`, mode 0600 (Windows: an access control list for the current user alone, not inherited) |

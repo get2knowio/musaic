@@ -87,3 +87,25 @@ fn a_blocked_release_group_is_never_written() {
     store.set_anchor("a", OTHER, None, 95).unwrap();
     assert_eq!(anchor(&c).unwrap().0, OTHER);
 }
+
+/// The collector's choice: not written over, and not an error, so a resolve
+/// goes on quietly (spec 014).
+#[test]
+fn a_chosen_match_is_left_alone_without_an_error() {
+    let (_d, c) = db();
+    musaic_db::mb_anchor::set_chosen_mb_anchor(&c, "a", RG, "rel-1", "2026-11-15T00:00:00Z")
+        .unwrap();
+    let store = DbStore::new(&c, "2026-11-16T00:00:00Z".into());
+    store.anchor("a").unwrap();
+    assert_eq!(store.chosen_release("a").unwrap().as_deref(), Some("rel-1"));
+    for group in [RG, OTHER] {
+        assert!(!store.set_anchor("a", group, Some("rel-2"), 95).unwrap());
+    }
+    let a = musaic_db::mb_anchor::get_album_mb_anchor(&c, "a")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (a.release_group_mbid.as_str(), a.release_mbid.as_deref()),
+        (RG, Some("rel-1"))
+    );
+}

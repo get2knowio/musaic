@@ -653,10 +653,11 @@ fn v19_is_migrated_to_v20_without_a_backup() {
     };
     let migrated_cols = cols(c);
     assert_eq!(
-        migrated_cols[migrated_cols.len() - 2..],
+        migrated_cols[migrated_cols.len() - 3..],
         [
             ("track_discs_json".to_string(), "TEXT".to_string()),
-            ("tag_disc_total".to_string(), "INTEGER".to_string())
+            ("tag_disc_total".to_string(), "INTEGER".to_string()),
+            ("mb_anchor_chosen".to_string(), "INTEGER".to_string())
         ]
     );
     let dump = rows_of(c, "SELECT * FROM albums ORDER BY rowid");
@@ -743,6 +744,7 @@ fn v20_is_migrated_to_current_without_a_backup() {
         // ... and v20 still had the old job table.
         c.execute_batch(
             "DROP TABLE work_batches;
+             ALTER TABLE albums DROP COLUMN mb_anchor_chosen;
              CREATE TABLE ai_jobs (
                  id TEXT PRIMARY KEY, album_id TEXT NOT NULL, album_path TEXT NOT NULL,
                  album_title TEXT, job_type TEXT NOT NULL, hint TEXT NOT NULL DEFAULT '',

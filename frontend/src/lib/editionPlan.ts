@@ -32,6 +32,27 @@ export function toggle(ticks: Ticks, id: string, ticked: boolean, changes: reado
   return next;
 }
 
+/** The same in Manual, where the set holds what they do want: ticking takes
+ *  what the change needs along, unticking what depends on it. */
+export function toggleOnly(ticks: Ticks, id: string, ticked: boolean, changes: readonly PlanChange[]): Ticks {
+  const next = new Set(ticks);
+  if (ticked) {
+    const add = (wanted: string) => {
+      if (next.has(wanted)) return;
+      next.add(wanted);
+      for (const r of changes.find((c) => c.id === wanted)?.requires ?? []) add(r);
+    };
+    add(id);
+    return next;
+  }
+  const drop = (gone: string) => {
+    if (!next.delete(gone)) return;
+    for (const c of changes) if (c.requires.includes(gone)) drop(c.id);
+  };
+  drop(id);
+  return next;
+}
+
 /** As the request sends it: sorted, so one selection has one query key. */
 export function untickedFor(ticks: Ticks): string[] {
   return [...ticks].sort();

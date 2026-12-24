@@ -23,7 +23,6 @@ vi.mock("@/lib/sse", async (importOriginal) => ({
 
 import AlbumPanel from "./index";
 import { toast } from "sonner";
-import { resetApplyRegistryForTests } from "@/lib/applyRegistry";
 import { makeAlbum, makeJob } from "@/test/fixtures";
 import type { DelegatedWorkItem } from "@/lib/api";
 import type { Album, AppConfig, Job } from "@/lib/types";
@@ -59,7 +58,6 @@ let fetchMock: ReturnType<typeof vi.fn>;
 let cancelAnswer: () => Response;
 
 beforeEach(() => {
-  resetApplyRegistryForTests();
   cancelAnswer = () => json({ id: "j1", cancelled: 1 });
   fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     if (url.endsWith("/cancel") && init?.method === "POST") return cancelAnswer();

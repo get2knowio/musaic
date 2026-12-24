@@ -30,6 +30,7 @@
 //! tests/golden_tags_vocab.rs.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use musaic_core::pycompat::strip;
 pub use musaic_db::track_tags::VocabEntry;
@@ -37,6 +38,7 @@ use musaic_db::track_tags::{self as db, MergeResult, RenameResult};
 use rusqlite::Connection;
 
 use crate::error::OpError;
+use crate::gate::WorkGate;
 use crate::track_tags::{conflict, db_err, rejected};
 
 /// The tag vocabulary: its entries in display order, the tags in use that
@@ -52,7 +54,8 @@ pub struct Vocabulary {
 
 /// What a rename or a delete did to the track rows. `albums` are the albums
 /// whose rows changed, sorted; `sidecars_not_written` those among them whose
-/// sidecar could not be (a Missing album's folder is not touched).
+/// sidecar could not be (a Missing album's folder is not touched, nor one that
+/// another operation is writing).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TagRewrite {
     /// A vocabulary row was renamed (deleted, for a delete).
@@ -123,7 +126,14 @@ fn rewrite(r: RenameResult, sidecars_not_written: Vec<String>) -> TagRewrite {
 /// old tags. If its rows were all stripped meanwhile, the scan that finds it
 /// again imports that stale sidecar (the import runs for albums with no
 /// rows), bringing the stripped tags back.
-pub fn resync_sidecars_for_albums(conn: &Connection, album_ids: &[String]) -> Vec<String> {
+///
+/// An album another writer holds (`gate`: a save, an apply) is left to it and
+/// counts as not written.
+pub fn resync_sidecars_for_albums(
+    conn: &Connection,
+    gate: Option<&Arc<WorkGate>>,
+    album_ids: &[String],
+) -> Vec<String> {
     let Ok(rows) = db::albums_for_resync(conn, album_ids) else {
         let mut all = album_ids.to_vec();
         all.sort();
@@ -133,7 +143,9 @@ pub fn resync_sidecars_for_albums(conn: &Connection, album_ids: &[String]) -> Ve
         .into_iter()
         .filter(|(id, path, missing_since)| {
             let missing = missing_since.as_deref().is_some_and(|m| !m.is_empty());
+            let slot = gate.map(|g| g.album_slot(&[id]));
             missing
+                || matches!(slot, Some(None))
                 || !match db::album_track_tags(conn, id) {
                     Ok(map) => musaic_fsops::sidecar::write_sidecar(Path::new(path), &map),
                     Err(_) => false,
@@ -187,6 +199,7 @@ pub fn patch_vocabulary_entry(
 /// conflict when another entry already has the new name.
 pub fn rename_vocabulary_entry(
     conn: &mut Connection,
+    gate: Option<&Arc<WorkGate>>,
     tag: &str,
     new_tag: &str,
 ) -> Result<VocabularyRenamed, OpError> {
@@ -197,7 +210,7 @@ pub fn rename_vocabulary_entry(
     let r = db::rename_vocabulary_entry(conn, tag, new_tag)
         .map_err(db_err)?
         .map_err(|e| conflict(e.0))?;
-    let not_written = resync_sidecars_for_albums(conn, &r.albums);
+    let not_written = resync_sidecars_for_albums(conn, gate, &r.albums);
     Ok(VocabularyRenamed {
         vocabulary: list_vocabulary(conn)?,
         renamed: rewrite(r, not_written),
@@ -207,6 +220,7 @@ pub fn rename_vocabulary_entry(
 /// `POST /api/vocabulary/{tag}/merge`: every refusal is a `Rejected`.
 pub fn merge_vocabulary_entry(
     conn: &mut Connection,
+    gate: Option<&Arc<WorkGate>>,
     tag: &str,
     into_tag: &str,
 ) -> Result<VocabularyMerged, OpError> {
@@ -217,7 +231,7 @@ pub fn merge_vocabulary_entry(
     let MergeResult { moved, albums } = db::merge_vocabulary_entries(conn, tag, into_tag)
         .map_err(db_err)?
         .map_err(|e| rejected(e.0))?;
-    let sidecars_not_written = resync_sidecars_for_albums(conn, &albums);
+    let sidecars_not_written = resync_sidecars_for_albums(conn, gate, &albums);
     Ok(VocabularyMerged {
         vocabulary: list_vocabulary(conn)?,
         merged: TagMerge {
@@ -231,6 +245,7 @@ pub fn merge_vocabulary_entry(
 /// `DELETE /api/vocabulary/{tag}?strip_from_tracks=`.
 pub fn delete_vocabulary_entry(
     conn: &mut Connection,
+    gate: Option<&Arc<WorkGate>>,
     tag: &str,
     strip_from_tracks: bool,
 ) -> Result<VocabularyDeleted, OpError> {
@@ -242,7 +257,7 @@ pub fn delete_vocabulary_entry(
         .map_err(db_err)?
         .map_err(|e| rejected(e.0))?;
     let not_written = if strip_from_tracks {
-        resync_sidecars_for_albums(conn, &r.albums)
+        resync_sidecars_for_albums(conn, gate, &r.albums)
     } else {
         Vec::new()
     };
