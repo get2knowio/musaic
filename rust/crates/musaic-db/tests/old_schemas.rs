@@ -576,7 +576,11 @@ fn compare_with_python(v: i64, ours: &Value, used: &mut Used) {
                 .iter()
                 .map(|c| c[1].as_str().unwrap())
                 .collect();
-            assert_eq!(added, ["track_discs_json", "tag_disc_total"], "v{v}");
+            assert_eq!(
+                added,
+                ["track_discs_json", "tag_disc_total", "mb_anchor_chosen"],
+                "v{v}"
+            );
             let trows = t["rows"].as_array().unwrap();
             let orows = o["rows"].as_array().unwrap();
             assert_eq!(orows.len(), trows.len(), "v{v} albums rows");
@@ -584,6 +588,8 @@ fn compare_with_python(v: i64, ours: &Value, used: &mut Used) {
                 let mut want = tr.as_array().unwrap().clone();
                 want.push(json!("NULL"));
                 want.push(json!("NULL"));
+                // v25: no match is the collector's choice.
+                want.push(json!("0"));
                 assert_eq!(or.as_array().unwrap(), &want, "v{v} albums row");
             }
             if !trows.is_empty() {
@@ -737,6 +743,9 @@ fn track_fingerprints_and_albums_sql_is_the_python_apps_plus_the_added_columns()
                 }
                 if let Some(d) = c[4].as_str() {
                     def.push_str(&format!(" DEFAULT {d}"));
+                }
+                if c[1] == "mb_anchor_chosen" {
+                    def.push_str("\n                 CHECK (mb_anchor_chosen IN (0, 1))");
                 }
                 scratch
                     .execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {def}"))

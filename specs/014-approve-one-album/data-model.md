@@ -24,6 +24,10 @@ Source = {kind: "edition", release_id}
        | {kind: "file_names"}
 ```
 
+A fifth source, `{kind: "save", save_id}`, rebuilds a preview from a save record's
+outstanding intended values against the present files (N4): held editions do not outlive the
+process. It needs its own approval like any other.
+
 A request carries one or more sources. Two sources proposing different values for one
 field of one file is a conflict the plan reports as today's conflicts are.
 
@@ -34,8 +38,11 @@ field of one file is a conflict the plan reports as today's conflicts are.
 | `library` | library epoch, album id |
 | `files` | per touched file: listed name, file identity, size, modification time, content fingerprint; the folder's cover files |
 | `settings` | naming templates, numbering settings |
-| `evidence` | the sources, the held revision, the stored match |
+| `evidence` | a random id of the running process (N6), the sources, the held revision, the stored match |
 | `selection` | selected change ids with old and new values; supplied cover hash or artwork identity |
+
+The file identity is the `same_file::Handle` of the file fed into the digest through its
+`Hash` (N8); it is never stored.
 
 Each is a lower-case hex SHA-256. `request_digest` = SHA-256 over the five and the sources.
 
@@ -48,7 +55,7 @@ WriteList = { match: null | {group_id, release_id},
               sidecar_cover: bool }
 ```
 
-Order of a save: fetch cover (if any) → record → per file: check, write tags and picture,
+Order of a save: record → fetch cover (if any) → per file: check, write tags and picture,
 read back → renames (two passes, recorded) → cover beside the music → match → refresh row
 and publish. A step whose prerequisite did not succeed is skipped.
 
@@ -59,8 +66,10 @@ and publish. A step whose prerequisite did not succeed is skipped.
   library: {epoch, root},            // root as the filesystem lists it; matched by same-file
   album: {id, path, title, artist},  // labels only; never the source of what to write
   mode, approved_at, sources,
+  unticked: [{kind, file|null, field|null}],          // what was declined (N3)
   steps: [{ id, change_ids: [], group: "catalog"|"tags"|"names"|"beside",
             file: null|name, before, intended,           // values or fingerprints
+            write: null|key,                             // steps of one file write
             requires: [step id],
             outcome: null|"confirmed"|"skipped"|"failed"|"unverified",
             reason: null|code, at: null|time }],
@@ -70,6 +79,11 @@ and publish. A step whose prerequisite did not succeed is skipped.
 ```
 
 - Written and fsynced before the first write and after every step.
+- A step is one change in one file. The steps of one file write (all its fields and its
+  picture) share `write` and are recorded together, so a stop leaves at most one file's write
+  in doubt (N2). A change's result is the combination of its steps.
+- The bytes of every picture a save replaces, and the cover it writes, are kept in
+  `album-saves/<save id>.files/` and deleted with the record (N5).
 - `state`: `running` while the process that started it is alive; found at startup with a
   step lacking an outcome → `unfinished` until reconciled; all confirmed → `confirmed`; all
   failed or skipped with nothing confirmed → `failed`; otherwise `partly_saved`.
@@ -91,7 +105,10 @@ unfinished save`. Built from the folder at startup; the album id of a record fol
 | `unverified` | the file holds neither the earlier nor the intended value, or could not be read |
 
 Reason codes: `file_changed`, `not_writable`, `name_taken`, `cover_fetch_failed`,
-`cover_not_public`, `offline`, `file_gone`, `interrupted`, `io`.
+`cover_not_public`, `cover_too_large`, `offline`, `file_gone`, `interrupted`, `io`.
+
+"Not saved" (a change found holding its earlier value after a stop) is `failed` with reason
+`interrupted`; the UI words it "not saved" (N1).
 
 ## Event
 

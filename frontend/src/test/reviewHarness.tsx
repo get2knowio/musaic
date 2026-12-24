@@ -61,6 +61,8 @@ export interface HarnessOptions {
   albums?: Album[];
   approvals?: AgentApproval[];
   work?: DelegatedWorkItem[];
+  /** The cleanup mode the settings hold (spec 014). */
+  mode?: "assisted" | "manual";
   /** Answers by path; everything else is 404. */
   answers?: Record<string, unknown>;
 }
@@ -107,6 +109,7 @@ export function renderReview(s: ReviewSnapshot, opts: HarnessOptions = {}): Harn
   qc.setQueryData(["research", "work"], opts.work ?? []);
   qc.setQueryData(["research", "batches"], []);
   qc.setQueryData(["check-sweep-status"], { status: "idle" });
+  qc.setQueryData(["settings"], { cleanup_mode: opts.mode ?? "assisted" });
   qc.setQueryData(
     ["albums-snapshot"],
     opts.albums ?? albumsOfSnapshot(ids, s.albums.filter((a) => a.missing).map((a) => a.albumId)),

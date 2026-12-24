@@ -18,6 +18,7 @@ export default function Preview({
   plan,
   missing,
   ticks,
+  manual,
   disabled,
   onRelease,
   onToggle,
@@ -28,6 +29,8 @@ export default function Preview({
   plan: ChangePlan | null;
   missing: boolean;
   ticks: Ticks;
+  /** `ticks` holds what is wanted, not what is not. */
+  manual: boolean;
   disabled: boolean;
   onRelease: (releaseId: string) => void;
   onToggle: (id: string, ticked: boolean) => void;
@@ -84,7 +87,7 @@ export default function Preview({
                       key={c.id}
                       change={c}
                       albumId={plan.album_id}
-                      ticked={!ticks.has(c.id)}
+                      ticked={manual ? ticks.has(c.id) : !ticks.has(c.id)}
                       disabled={disabled}
                       onToggle={(t) => onToggle(c.id, t)}
                     />

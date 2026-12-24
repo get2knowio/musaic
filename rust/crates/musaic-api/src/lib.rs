@@ -134,6 +134,11 @@ pub const EXTRA_ROUTES: &[(&str, &str, &str)] = &[
         "change those preferences; not a route of the Python app",
     ),
     (
+        "PUT",
+        CLEANUP_MODE_ROUTE,
+        "choose Assisted or Manual (spec 014); not a route of the Python app",
+    ),
+    (
         "GET",
         "/api/research/groups/{group}",
         "read a desktop research group; not a route of the Python app",
@@ -347,6 +352,9 @@ pub const AGENT_SKILL_ARCHIVE_ROUTE: &str = "/api/agent/skill-archive";
 /// `GET` / `PUT /api/ui-prefs` ([`EXTRA_ROUTES`]).
 pub const UI_PREFS_ROUTE: &str = "/api/ui-prefs";
 
+/// `PUT /api/settings/cleanup-mode` ([`EXTRA_ROUTES`]).
+pub const CLEANUP_MODE_ROUTE: &str = "/api/settings/cleanup-mode";
+
 /// `GET /api/checks/multi-disc-layout/findings/{finding_id}/conversion-preview`
 /// ([`EXTRA_ROUTES`]).
 pub const MULTI_DISC_PREVIEW_ROUTE: &str =
@@ -505,6 +513,7 @@ fn routes() -> (Router<AppState>, Vec<RouteRow>) {
             UI_PREFS_ROUTE,
             get(settings::ui_prefs).put(settings::put_ui_prefs),
         )
+        .route(CLEANUP_MODE_ROUTE, put(settings::put_cleanup_mode))
         .route("/api/db/info", get(settings::db_info))
         .route("/api/db/backup", get(settings::db_backup))
         .route(

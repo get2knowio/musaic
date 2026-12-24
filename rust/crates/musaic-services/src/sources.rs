@@ -173,7 +173,7 @@ pub fn find_release_for_fix(
             *score,
             now_iso,
         );
-        if written.is_ok() {
+        if matches!(written, Ok(true)) {
             bus.publish(&Event::AlbumMbAnchorSet {
                 album_id: album_id.clone(),
                 source: "musicbrainz".into(),

@@ -72,8 +72,8 @@ const dbInfo = {
   path: "/x/library.db",
   exists: true,
   size_bytes: 1024,
-  schema_version: 24,
-  current_schema: 24,
+  schema_version: 25,
+  current_schema: 25,
   modified_at: null,
   counts: {
     albums: 3,

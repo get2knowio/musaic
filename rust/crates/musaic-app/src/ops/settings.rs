@@ -7,7 +7,8 @@
 //! ever reported as set or not.
 
 use musaic_events::Event;
-pub use musaic_services::settings_patch::{SettingsPatch, TEMPLATE_KEYS};
+use musaic_services::settings_patch::CLEANUP_MODE;
+pub use musaic_services::settings_patch::{CleanupMode, SettingsPatch, TEMPLATE_KEYS};
 
 use super::error::OpError;
 pub use super::record::SettingsRecord;
@@ -58,7 +59,32 @@ impl Settings<'_> {
     pub fn get(&self) -> Result<SettingsRecord, OpError> {
         let conn = self.conn()?;
         let view = musaic_secrets::all_settings(&conn, self.app.0.secrets.as_ref())?;
-        Ok(SettingsRecord::new(view, self.app.key_scrub_pending()))
+        let mode = CleanupMode::read(&conn)?;
+        Ok(SettingsRecord::new(view, self.app.key_scrub_pending()).with_cleanup_mode(mode.code()))
+    }
+
+    /// The cleanup mode (`assisted` when never chosen).
+    pub fn cleanup_mode(&self) -> Result<CleanupMode, OpError> {
+        Ok(CleanupMode::read(&self.conn()?)?)
+    }
+
+    /// Choose the cleanup mode: `assisted` or `manual`. Anything else is
+    /// `InvalidInput` and stores nothing, before the guard is looked at; then
+    /// the guard (`Busy`), the write and `SettingsChanged`. Permissions, queued
+    /// and running work are not touched.
+    pub fn set_cleanup_mode(&self, mode: &str) -> Result<CleanupMode, OpError> {
+        let mode = CleanupMode::from_code(mode).ok_or_else(|| OpError::InvalidInput {
+            field: "mode".into(),
+            message: "mode must be \"assisted\" or \"manual\"".into(),
+        })?;
+        let _guard = self.app.gate().begin_work()?;
+        let conn = self.conn()?;
+        musaic_db::settings::set_raw(&conn, CLEANUP_MODE, mode.code())?;
+        drop(conn);
+        self.app.bus().publish(&Event::SettingsChanged {
+            keys: vec![CLEANUP_MODE.to_owned()],
+        });
+        Ok(mode)
     }
 
     /// Apply the fields of `patch` that are present, in the Python app's order.

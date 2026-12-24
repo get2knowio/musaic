@@ -84,6 +84,8 @@ struct Ask {
     kinds: Option<Vec<Kind>>,
     staged: Option<StagedArt>,
     revision: u64,
+    /// Manual mode: nothing is selected but these.
+    only: Option<BTreeSet<String>>,
 }
 
 impl World {
@@ -98,6 +100,7 @@ impl World {
             release_id: release,
             editions: &self.editions,
             unticked: &ask.unticked,
+            only: ask.only.as_ref(),
             kinds: &kinds,
             staged: ask.staged.as_ref(),
             held_revision: ask.revision.max(1),
@@ -752,6 +755,7 @@ fn two_albums_give_the_plans_each_gives_alone() {
         release_id: release,
         editions: &w.editions,
         unticked: &none,
+        only: None,
         kinds: &Kind::ALL,
         staged: None,
         held_revision: 1,
@@ -1070,4 +1074,53 @@ fn the_plan_is_what_an_apply_does() {
         NIGHT_ORIGINAL,
     );
     let _ = flac_bytes;
+}
+
+// Spec 014: in Manual nothing is selected until it is named.
+#[test]
+fn manual_ticks_only_what_is_named_and_lists_everything() {
+    let w = night_world();
+    let assisted = w.plan(NIGHT_REISSUE);
+    let none = w.plan_with(
+        NIGHT_REISSUE,
+        Ask {
+            only: Some(BTreeSet::new()),
+            ..Ask::default()
+        },
+    );
+    assert!(
+        none.changes.iter().all(|c| !c.ticked),
+        "{:#?}",
+        none.changes
+    );
+    assert!(none.removed.is_empty());
+    let ids = |p: &ChangePlan| {
+        p.changes
+            .iter()
+            .map(|c| c.id.clone())
+            .collect::<BTreeSet<_>>()
+    };
+    assert_eq!(ids(&none), ids(&assisted));
+
+    let artist = tag(&assisted, None, "album_artist").id.clone();
+    let named = |only: BTreeSet<String>| {
+        w.plan_with(
+            NIGHT_REISSUE,
+            Ask {
+                only: Some(only),
+                ..Ask::default()
+            },
+        )
+    };
+    // Without the change it needs, a named change is not selected.
+    let alone = named([artist.clone()].into());
+    assert!(!tag(&alone, None, "album_artist").ticked);
+    let both = named([artist.clone(), match_id(&assisted)].into());
+    assert!(tag(&both, None, "album_artist").ticked);
+    assert_eq!(
+        both.changes.iter().filter(|c| c.ticked).count(),
+        2,
+        "{:#?}",
+        both.changes
+    );
 }

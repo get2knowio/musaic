@@ -27,3 +27,11 @@ generator `crates/musaic-db/tests/make_job_fixtures.rs`
 and v23 the jobs went in before the v21 -> v22 step, so that step linked
 them. They are frozen on purpose: tests copy them to a temp dir before
 opening them.
+
+`v24-library.db` is a synthetic database at schema v24: five albums under a
+made-up library path (one matched to a release, one to a release group only,
+one unmatched with a queued research request, one with a blocked match, one
+Missing with a match) and two open findings. Made from `v16-empty.db` by the
+ignored generator `make_v24_library_fixture` in
+`crates/musaic-db/tests/make_job_fixtures.rs` while the build's schema was
+v24. Frozen: the v25 upgrade, backup and restore tests copy it.

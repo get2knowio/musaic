@@ -14,7 +14,8 @@ change, and reconciliation of anything left in doubt after a stop. A persistent 
 mode, a mark on a match the collector chose, an Activity section for saves, and the move of
 the older one-album shortcuts into the preview complete it. Decisions:
 [research.md](research.md); shapes: [data-model.md](data-model.md); routes:
-[contracts/album-saves.md](contracts/album-saves.md).
+[contracts/album-saves.md](contracts/album-saves.md). The gaps listed at the end of
+[tasks.md](tasks.md) are settled in `research.md`, "Settled implementation notes".
 
 ## Technical Context
 

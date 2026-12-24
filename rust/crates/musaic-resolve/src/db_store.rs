@@ -48,13 +48,18 @@ impl AnchorStore for DbStore<'_> {
         }))
     }
 
+    fn chosen_release(&self, album_id: &str) -> Result<Option<String>, StoreError> {
+        let row = musaic_db::mb_anchor::get_album_mb_anchor(self.conn, album_id).map_err(err)?;
+        Ok(row.filter(|a| a.chosen).and_then(|a| a.release_mbid))
+    }
+
     fn set_anchor(
         &self,
         album_id: &str,
         release_group_mbid: &str,
         release_mbid: Option<&str>,
         score: i64,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         // Not read yet by this store: what is there now.
         let expected = match self.read.borrow().get(album_id) {
             Some(e) => e.clone(),
@@ -73,6 +78,12 @@ impl AnchorStore for DbStore<'_> {
         )
         .map_err(err)?;
         if !written {
+            let chosen = musaic_db::mb_anchor::get_album_mb_anchor(self.conn, album_id)
+                .map_err(err)?
+                .is_some_and(|a| a.chosen);
+            if chosen {
+                return Ok(false);
+            }
             return Err(StoreError(
                 "the album's MusicBrainz match changed or was blocked meanwhile; not overwritten"
                     .into(),
@@ -81,7 +92,7 @@ impl AnchorStore for DbStore<'_> {
         self.read
             .borrow_mut()
             .insert(album_id.to_string(), Some(release_group_mbid.to_string()));
-        Ok(())
+        Ok(true)
     }
 
     fn blocked(&self, album_id: &str) -> Result<BTreeSet<String>, StoreError> {

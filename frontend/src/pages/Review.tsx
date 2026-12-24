@@ -13,6 +13,7 @@ import { ReviewGroupRow } from "@/components/ReviewGroupRow";
 import { useAgentApprovals } from "@/hooks/useAgents";
 import { useAlbumsSnapshot } from "@/hooks/useAlbumsSnapshot";
 import { useChecks, useFindings, useIgnoredFindings } from "@/hooks/useChecks";
+import { useCleanupMode } from "@/hooks/useCleanupMode";
 import { useCheckSweepStatus } from "@/hooks/useCheckSweepStatus";
 import { useDelegatedWork } from "@/hooks/useDelegatedWork";
 import { useJobs, useQueueState } from "@/hooks/useJobs";
@@ -266,7 +267,9 @@ export default function ReviewPage() {
   const filter: Filter = view.kind === "inbox" ? view.filter : { kind: "all" };
   const key = viewKey(view, album);
   // Dropped the moment the view differs, so it cannot come back with it.
-  if (bulk && bulk.view !== key) setBulk(null);
+  // Manual offers nothing that changes several albums at once (spec 014).
+  const manual = useCleanupMode() === "manual";
+  if (bulk && (bulk.view !== key || manual)) setBulk(null);
 
   const albumDecisions = snapshot?.albums ?? [];
   const groups = snapshot?.groups ?? [];
@@ -971,7 +974,7 @@ export default function ReviewPage() {
                   {showIgnored ? "Hide ignored" : "Show ignored"}
                 </button>
               )}
-              {offer.kind === "offer" && check && (
+              {offer.kind === "offer" && check && !manual && (
                 <button
                   type="button"
                   onClick={() => setBulk({ check, notShown: offer.notShown, view: key })}
@@ -999,7 +1002,7 @@ export default function ReviewPage() {
             </>
           }
           note={
-            offer.kind === "withheld"
+            offer.kind === "withheld" && !manual
               ? `${check?.meta.bulk_action_label} isn't offered: the number of open findings isn't known.`
               : null
           }

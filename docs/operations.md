@@ -55,10 +55,10 @@ requirement FR-019.
 ## The inventory
 
 The table below has one row per row of `musaic_api::route_table()`, in registration order.
-**119 rows**: 66 routes of the Python app (its provider list, queue resume, job retry and
+**120 rows**: 66 routes of the Python app (its provider list, queue resume, job retry and
 acted-on routes are removed: Musaic has no built-in model, research goes to an assistant
-the user added; its `GET /api/scan/stream`, which started a scan on connect, is retired), the 51 `EXTRA_ROUTES` (the agent bridge's routes among them), and 2 routing aliases
-(`DELETE /api/ai/jobs/stream`, `POST /api/ai/jobs/active/{album_id}`). **115 rows are
+the user added; its `GET /api/scan/stream`, which started a scan on connect, is retired), the 52 `EXTRA_ROUTES` (the agent bridge's routes among them), and 2 routing aliases
+(`DELETE /api/ai/jobs/stream`, `POST /api/ai/jobs/active/{album_id}`). **116 rows are
 operation-bearing** (each names exactly one operation, which `operations_inventory.rs`
 checks); 4 are HTTP face only (the two aliases and the two static-file routes).
 **10 rows are streamed**: the scan (`scan.follow`), 5 runs (apply, cover upload, analyze, quick-fix-all and
@@ -110,6 +110,7 @@ is `{*full_path}` and a path parameter keeps its name). Further cells are free t
 | `PATCH` | `/api/settings` | settings | carries behaviour | guard; range validation (in the service); fingerprint pool kick when an AcoustID key was set; body construction; a retired model-provider, queue or key name is ignored like any unknown key (nothing written, no `SettingsChanged`) | `settings.patch` | SettingsRecord | Rejected, Busy, Unavailable, Internal | no | body 422, guard, apply, kick pool, body. Values are checked after the guard (a restore running answers 409 even for a bad value, as the route always did) |
 | `GET` | `/api/ui-prefs` | settings | thin adapter | body construction (range filtering of stored values) | `settings.ui_prefs` | UiPrefs | Internal | no | default |
 | `PUT` | `/api/ui-prefs` | settings | carries behaviour | meaning validation (400s) before the guard; guard; writes; publish `SettingsChanged` only when something was written; body construction | `settings.set_ui_prefs` | UiPrefs | Rejected, Busy, Internal | no | body must be an object (400, stays in the handler), field meaning (400, in the operation, in body order), guard, write, publish |
+| `PUT` | `/api/settings/cleanup-mode` | settings | thin adapter | value validation (422) before the guard; guard; write; publish `SettingsChanged` | `settings.set_cleanup_mode` | CleanupMode | InvalidInput, Busy, Internal | no | value, guard, write, publish |
 | `GET` | `/api/db/info` | database | carries behaviour | takes the database gate for reading; body construction | `database.info` | DbInfo | Internal | no | default |
 | `GET` | `/api/db/backup` | database | carries behaviour | backup copy and its filename (in `db_admin`), written into a scratch directory of its own, removed when the result drops. Stays HTTP: Content-Disposition, file response | `database.backup` | Backup (the BackupFile: path, suggested name) | Internal | no | default |
 | `POST` | `/api/db/restore` | database | carries behaviour | restore guard; early busy check before the upload is read (`database.restore_allowed`, a helper the face calls before reading the upload; `database.scratch` holds the staging); temp staging of the upload; body construction. Stays HTTP: multipart reading and the upload cap (the cap becomes TooLarge when the operation takes a reader) | `database.restore_upload` | RestoreInfo | Rejected, Busy, Internal (TooLarge stays a 413 built in the handler, which reads the upload) | no | multipart 422, early busy check (`restore_allowed`), read upload with cap (413), restore guard, restore |

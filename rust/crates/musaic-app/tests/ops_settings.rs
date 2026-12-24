@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use musaic_app::App;
 use musaic_app::ops::OpError;
-use musaic_app::ops::settings::{PrefValue, SettingsPatch};
+use musaic_app::ops::settings::{CleanupMode, PrefValue, SettingsPatch};
 use musaic_events::{Event, EventKind, Subscriber, Topic};
 
 /// Every `SettingsChanged` the bus carries, as the names it lists.
@@ -392,4 +392,119 @@ fn a_one_call_backup_and_an_upload_restore_clean_up_after_themselves() {
 
     drop(backup);
     assert!(!dir.exists(), "the backup copy goes with its value");
+}
+
+// Spec 014: the cleanup mode.
+
+fn mode(app: &App) -> String {
+    app.ops()
+        .settings()
+        .get()
+        .unwrap()
+        .str("cleanup_mode")
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn the_cleanup_mode_is_assisted_until_chosen_also_on_an_upgraded_database() {
+    let (app, _s) = common::app();
+    assert_eq!(mode(&app), "assisted");
+    assert_eq!(
+        app.ops().settings().cleanup_mode().unwrap(),
+        CleanupMode::Assisted
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::copy(
+        musaic_testdata::public("db/v16-empty.db"),
+        config.join("library.db"),
+    )
+    .unwrap();
+    let app = App::builder(&config)
+        .secrets(Arc::new(musaic_secrets::MemoryStore::new()))
+        .network(musaic_services::production::Network::Offline)
+        .build()
+        .unwrap();
+    assert_eq!(mode(&app), "assisted");
+}
+
+#[test]
+fn manual_survives_reopening_and_a_write_publishes_its_name_once() {
+    let (app, s) = common::app();
+    let seen = record_settings_events(&app);
+    let got = app.ops().settings().set_cleanup_mode("manual").unwrap();
+    assert_eq!(got, CleanupMode::Manual);
+    settle(&app);
+    assert_eq!(*seen.lock().unwrap(), [["cleanup_mode"]]);
+    drop(app);
+    let app = App::builder(&s.config)
+        .secrets(Arc::new(musaic_secrets::MemoryStore::new()))
+        .network(musaic_services::production::Network::Offline)
+        .build()
+        .unwrap();
+    assert_eq!(mode(&app), "manual");
+}
+
+#[test]
+fn other_modes_are_refused_and_a_stored_unknown_value_reads_as_assisted() {
+    let (app, _s) = common::app();
+    let seen = record_settings_events(&app);
+    for bad in ["automatic", "", "Manual", "off"] {
+        let e = app.ops().settings().set_cleanup_mode(bad).unwrap_err();
+        assert!(matches!(e, OpError::InvalidInput { .. }), "{bad}: {e:?}");
+    }
+    settle(&app);
+    assert!(seen.lock().unwrap().is_empty());
+    let conn = musaic_db::open_connection(app.db_path()).unwrap();
+    assert_eq!(
+        musaic_db::settings::get_raw(&conn, "cleanup_mode").unwrap(),
+        None
+    );
+    musaic_db::settings::set_raw(&conn, "cleanup_mode", "automatic").unwrap();
+    assert_eq!(mode(&app), "assisted");
+}
+
+#[test]
+fn switching_mode_keeps_pairings_policies_and_queued_work() {
+    let w = common::agent_world_scanned();
+    let pairing = w
+        .pair("assistant", &[musaic_commands::PermissionKind::TagsWrite])
+        .pairing
+        .id;
+    let album = w.app.ops().library().list_albums(false).unwrap().albums[0]
+        .id()
+        .to_string();
+    w.app
+        .ops()
+        .jobs()
+        .enqueue(&album, "metadata", "Which edition?", false)
+        .unwrap();
+    let state = |app: &App| {
+        let conn = musaic_db::open_connection(app.db_path()).unwrap();
+        let mut out = Vec::new();
+        for table in ["agent_pairings", "agent_policies", "delegated_work"] {
+            let mut s = conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
+            let n = s.column_count();
+            let rows: Vec<String> = s
+                .query_map([], |r| {
+                    (0..n)
+                        .map(|i| r.get::<_, rusqlite::types::Value>(i))
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .unwrap()
+                .map(|r| format!("{:?}", r.unwrap()))
+                .collect();
+            out.push(rows);
+        }
+        out
+    };
+    let before = state(&w.app);
+    assert!(!before[0].is_empty() && !before[2].is_empty(), "{pairing}");
+    for m in ["manual", "assisted"] {
+        w.app.ops().settings().set_cleanup_mode(m).unwrap();
+        assert_eq!(state(&w.app), before, "{m}");
+    }
 }

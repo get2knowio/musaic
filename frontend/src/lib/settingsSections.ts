@@ -7,6 +7,7 @@
  */
 export const SETTINGS_SECTIONS = [
   { id: "library-folder", label: "Library folder" },
+  { id: "cleanup-mode", label: "Cleanup mode" },
   { id: "tags", label: "Tags" },
   { id: "file-naming", label: "File naming" },
   { id: "matching-integrations", label: "Matching & integrations" },

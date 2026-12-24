@@ -258,3 +258,50 @@ pub fn kick_fingerprint_pool(
     pool.stop();
     pool.warm_library(&lib, deps());
 }
+
+/// How the collector wants changes proposed and approved (spec 014). A stored
+/// value this build does not know reads as the default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CleanupMode {
+    /// The app proposes and ticks the changes it trusts.
+    #[default]
+    Assisted,
+    /// Nothing is ticked, and nothing acts on several albums at once.
+    Manual,
+}
+
+/// The settings row of the cleanup mode.
+pub const CLEANUP_MODE: &str = "cleanup_mode";
+
+impl CleanupMode {
+    pub fn code(self) -> &'static str {
+        match self {
+            CleanupMode::Assisted => "assisted",
+            CleanupMode::Manual => "manual",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<CleanupMode> {
+        [CleanupMode::Assisted, CleanupMode::Manual]
+            .into_iter()
+            .find(|m| m.code() == code)
+    }
+
+    pub fn read(conn: &rusqlite::Connection) -> musaic_db::Result<CleanupMode> {
+        Ok(musaic_db::settings::get_raw(conn, CLEANUP_MODE)?
+            .and_then(|v| CleanupMode::from_code(&v))
+            .unwrap_or_default())
+    }
+
+    /// Refuse an operation on several albums in Manual, where it is carried
+    /// out.
+    pub fn allow_several_albums(conn: &rusqlite::Connection) -> Result<(), crate::OpError> {
+        match CleanupMode::read(conn)? {
+            CleanupMode::Assisted => Ok(()),
+            CleanupMode::Manual => Err(crate::OpError::Refused {
+                code: "manual_mode".into(),
+                message: "Manual mode: several albums are not changed at once.".into(),
+            }),
+        }
+    }
+}

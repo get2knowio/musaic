@@ -38,8 +38,8 @@ cargo run -p musaic-cli -- catalog --check
 
 ## Phase 1: Starting point
 
-- [ ] T001 Settle the notes at the end of this file (N1 to N32) and amend the design documents where a note changes them, before any code: `spec.md` only for wording, `data-model.md`, `contracts/album-saves.md`, `plan.md`, `research.md` in `specs/014-approve-one-album/`. A task below that cites a note assumes its recommended resolution.
-- [ ] T002 Build the UI (`npm ci` first), generate the synthetic library if absent (restore `rust/testdata/synthetic-library/library.manifest.json` afterwards), run the Gate, and record the result in `specs/014-approve-one-album/evidence/checks.md`: date, commit, test counts, and every failure that exists before this feature. `specs/013-edition-compare-preview/evidence/checks.md` lists the failures known when running as root.
+- [X] T001 Settle the notes at the end of this file (N1 to N32) and amend the design documents where a note changes them, before any code: `spec.md` only for wording, `data-model.md`, `contracts/album-saves.md`, `plan.md`, `research.md` in `specs/014-approve-one-album/`. A task below that cites a note assumes its recommended resolution.
+- [X] T002 Build the UI (`npm ci` first), generate the synthetic library if absent (restore `rust/testdata/synthetic-library/library.manifest.json` afterwards), run the Gate, and record the result in `specs/014-approve-one-album/evidence/checks.md`: date, commit, test counts, and every failure that exists before this feature. `specs/013-edition-compare-preview/evidence/checks.md` lists the failures known when running as root.
 
 ## Phase 2: Slice 1 - Mode (US5; FR-030 to FR-035)
 
@@ -49,22 +49,22 @@ cargo run -p musaic-cli -- catalog --check
 
 ### Failing tests first
 
-- [ ] T003 [P] [US5] `musaic-app/tests/ops_settings.rs`: the mode is `assisted` when absent, including on an upgraded database; `manual` survives reopening the app; `automatic`, an empty string and other values are `InvalidInput` and store nothing; a stored unknown value reads as `assisted`; a write publishes one `SettingsChanged(["cleanup_mode"])`; pairings, policies and queued work are identical before and after (FR-030, FR-033, FR-034; N27).
-- [ ] T004 [P] [US5] `musaic-app/tests/ops_fixes.rs`: in Manual `quick_fix_all` and `apply_cluster_sort` answer `Refused` with code `manual_mode`, and no file, row, research request or batch changes; in Assisted both behave as today; a bulk run already going when the mode changes finishes (FR-032, FR-033).
-- [ ] T005 [P] [US5] `musaic-app/tests/ops_editions.rs` and `musaic-services/tests/change_plan.rs`: in Manual every change has `ticked: false` except those named in `ticked`; in Assisted `unticked` behaves as in spec 013; sending both is `InvalidInput` (FR-031; N10).
-- [ ] T006 [P] [US5] `musaic-app/tests/ops_agent.rs`: one permission decision, one apply and one undo give the same result in both modes (FR-035).
-- [ ] T007 [P] [US5] `musaic-api/tests/cleanup_mode_http.rs` (new): `PUT /api/settings/cleanup-mode` answers `{mode}`; 422 for anything else; 403 `manual_mode` from both several-album routes; the settings read carries `cleanup_mode`. Add the route to `the_extra_route_list_is_exactly_this` in `musaic-api/tests/inventory.rs`.
-- [ ] T008 [P] [US5] `hooks/useCleanupMode.test.tsx` (new), `pages/settingsNavigation.test.tsx`, `components/BulkQuickFixDialog.test.tsx`, `pages/reviewRows.test.tsx`: the control shows both modes and an automatic one that is disabled and says "not available yet"; Manual removes Fix all and the artist-sort apply; a mode change clears unsent ticks in an open preview and announces it (FR-031 to FR-034).
+- [X] T003 [P] [US5] `musaic-app/tests/ops_settings.rs`: the mode is `assisted` when absent, including on an upgraded database; `manual` survives reopening the app; `automatic`, an empty string and other values are `InvalidInput` and store nothing; a stored unknown value reads as `assisted`; a write publishes one `SettingsChanged(["cleanup_mode"])`; pairings, policies and queued work are identical before and after (FR-030, FR-033, FR-034; N27).
+- [X] T004 [P] [US5] `musaic-app/tests/ops_fixes.rs`: in Manual `quick_fix_all` and `apply_cluster_sort` answer `Refused` with code `manual_mode`, and no file, row, research request or batch changes; in Assisted both behave as today; a bulk run already going when the mode changes finishes (FR-032, FR-033).
+- [X] T005 [P] [US5] `musaic-app/tests/ops_editions.rs` and `musaic-services/tests/change_plan.rs`: in Manual every change has `ticked: false` except those named in `ticked`; in Assisted `unticked` behaves as in spec 013; sending both is `InvalidInput` (FR-031; N10).
+- [X] T006 [P] [US5] `musaic-app/tests/ops_agent.rs`: one permission decision, one apply and one undo give the same result in both modes (FR-035).
+- [X] T007 [P] [US5] `musaic-api/tests/cleanup_mode_http.rs` (new): `PUT /api/settings/cleanup-mode` answers `{mode}`; 422 for anything else; 403 `manual_mode` from both several-album routes; the settings read carries `cleanup_mode`. Add the route to `the_extra_route_list_is_exactly_this` in `musaic-api/tests/inventory.rs`.
+- [X] T008 [P] [US5] `hooks/useCleanupMode.test.tsx` (new), `pages/settingsNavigation.test.tsx`, `components/BulkQuickFixDialog.test.tsx`, `pages/reviewRows.test.tsx`: the control shows both modes and an automatic one that is disabled and says "not available yet"; Manual removes Fix all and the artist-sort apply; a mode change clears unsent ticks in an open preview and announces it (FR-031 to FR-034).
 
 ### Implementation
 
-- [ ] T009 [US5] Add `Refused { code, message }` to `OpError` in `musaic-services/src/error.rs` and map it to 403 in `musaic-api/src/render/mod.rs` (N9).
-- [ ] T010 [US5] Add `cleanup_mode` to `musaic-app/src/ops/settings.rs` (`cleanup_mode`, `set_cleanup_mode`: validate, guard, write, publish) and to `SettingsRecord` in `musaic-app/src/ops/record.rs`. Say in the same change why the settings body of `rust/testdata/golden/settings-defaults.json` or its comparison gains a key (N26).
-- [ ] T011 [US5] Refuse in Manual in `musaic-app/src/ops/fixes.rs` (`quick_fix_all`, `apply_cluster_sort`), before anything is read for the run.
-- [ ] T012 [US5] Mode-aware ticks in `musaic-services/src/change_plan.rs` and `musaic-app/src/ops/editions.rs`; the request's `ticked` in `musaic-api/src/routes/editions.rs`.
-- [ ] T013 [US5] Route in `musaic-api/src/routes/` and `EXTRA_ROUTES` in `musaic-api/src/lib.rs`; row and totals in `docs/operations.md` (119 → 120 rows, 51 → 52 extra routes, 115 → 116 naming an operation; correct them if the baseline differs).
-- [ ] T014 [US5] `hooks/useCleanupMode.ts` (new), the control in `pages/Settings.tsx` and `lib/settingsSections.ts`, the mode refresh on `SettingsChanged` in `hooks/useLibraryEventsStream.ts`, and hidden bulk controls in `pages/Review.tsx`, `components/ReviewGroupRow.tsx`, `components/ArtistSortResolveDialog.tsx`. Clear ticks in `components/EditionsDialog/Preview.tsx`.
-- [ ] T015 Checkpoint: Gate green; result in `specs/014-approve-one-album/evidence/checks.md`.
+- [X] T009 [US5] Add `Refused { code, message }` to `OpError` in `musaic-services/src/error.rs` and map it to 403 in `musaic-api/src/render/mod.rs` (N9).
+- [X] T010 [US5] Add `cleanup_mode` to `musaic-app/src/ops/settings.rs` (`cleanup_mode`, `set_cleanup_mode`: validate, guard, write, publish) and to `SettingsRecord` in `musaic-app/src/ops/record.rs`. Say in the same change why the settings body of `rust/testdata/golden/settings-defaults.json` or its comparison gains a key (N26).
+- [X] T011 [US5] Refuse in Manual in `musaic-app/src/ops/fixes.rs` (`quick_fix_all`, `apply_cluster_sort`), before anything is read for the run.
+- [X] T012 [US5] Mode-aware ticks in `musaic-services/src/change_plan.rs` and `musaic-app/src/ops/editions.rs`; the request's `ticked` in `musaic-api/src/routes/editions.rs`.
+- [X] T013 [US5] Route in `musaic-api/src/routes/` and `EXTRA_ROUTES` in `musaic-api/src/lib.rs`; row and totals in `docs/operations.md` (119 → 120 rows, 51 → 52 extra routes, 115 → 116 naming an operation; correct them if the baseline differs).
+- [X] T014 [US5] `hooks/useCleanupMode.ts` (new), the control in `pages/Settings.tsx` and `lib/settingsSections.ts`, the mode refresh on `SettingsChanged` in `hooks/useLibraryEventsStream.ts`, and hidden bulk controls in `pages/Review.tsx`, `components/ReviewGroupRow.tsx`, `components/ArtistSortResolveDialog.tsx`. Clear ticks in `components/EditionsDialog/Preview.tsx`.
+- [X] T015 Checkpoint: Gate green; result in `specs/014-approve-one-album/evidence/checks.md`.
 
 ## Phase 3: Slice 2 - Collector's choice (US1; FR-008, FR-029, FR-043)
 
@@ -74,22 +74,22 @@ cargo run -p musaic-cli -- catalog --check
 
 ### Failing tests first
 
-- [ ] T016 [US1] Extend the generator `musaic-db/tests/make_job_fixtures.rs` with `rust/testdata/db/v24-library.db`, stopped at v24 by `migrate::upgrade_to(24)`: synthetic albums with and without a match, a blocked match, a Missing album, findings, a queued request. Generate it once while the build is still v24, commit it, and describe it in `rust/testdata/db/README.md`.
-- [ ] T017 [US1] `musaic-db/tests/v25_migration.rs` (new; test names contain `v25`): the fixture upgrades with every row's other columns unchanged and `mb_anchor_chosen` 0; the column is `INTEGER NOT NULL DEFAULT 0` and accepts only 0 and 1; a second open changes nothing; an interrupted step commits nothing and the next open completes it; a newer file is refused (FR-043).
-- [ ] T018 [P] [US1] `musaic-api/tests/schema_upgrade_copy.rs` and `musaic-services/tests/startup_snapshot.rs`: opening the v24 fixture first keeps a snapshot at v24, which can be restored and upgrades again (FR-043).
-- [ ] T019 [P] [US1] `musaic-db/tests/backup_restore.rs`: a backup carries the mark; a restore brings it back; a restored v24 file has 0 everywhere (FR-043).
-- [ ] T020 [P] [US1] `musaic-db/tests/mb_anchor.rs`: `set_album_mb_anchor` and `set_album_mb_anchor_if` answer `Ok(false)` and change nothing on a chosen row, with the same group and with another; the new setter for a save replaces it and sets the mark; clearing clears both (FR-008).
-- [ ] T021 [P] [US1] `musaic-db/tests/merge_album_rows.rs`: the merge table of N15 (chosen beside unchosen, two chosen agreeing, two chosen differing).
-- [ ] T022 [P] [US1] `musaic-api/tests/scan_adopt.rs` and the rename tests in `musaic-fsops/src/rename.rs`: the mark follows the album; an ordinary rescan does not reset it.
-- [ ] T023 [P] [US1] `musaic-resolve/tests/anchor_compare_and_set.rs`, `musaic-resolve/tests/tier1_decided.rs`, `musaic-services/tests/fix_name_search_anchor.rs`, `musaic-services/tests/track_gaps_multi_disc.rs`, `musaic-services/tests/sources_resolve.rs`: every automatic writer meets a chosen match of the same group with another release, and of another group, and leaves it. The resolver still answers from the chosen match, and no `AlbumMbAnchorSet` is published when nothing was written (FR-008, FR-029; N14).
+- [X] T016 [US1] Extend the generator `musaic-db/tests/make_job_fixtures.rs` with `rust/testdata/db/v24-library.db`, stopped at v24 by `migrate::upgrade_to(24)`: synthetic albums with and without a match, a blocked match, a Missing album, findings, a queued request. Generate it once while the build is still v24, commit it, and describe it in `rust/testdata/db/README.md`.
+- [X] T017 [US1] `musaic-db/tests/v25_migration.rs` (new; test names contain `v25`): the fixture upgrades with every row's other columns unchanged and `mb_anchor_chosen` 0; the column is `INTEGER NOT NULL DEFAULT 0` and accepts only 0 and 1; a second open changes nothing; an interrupted step commits nothing and the next open completes it; a newer file is refused (FR-043).
+- [X] T018 [P] [US1] `musaic-api/tests/schema_upgrade_copy.rs` and `musaic-services/tests/startup_snapshot.rs`: opening the v24 fixture first keeps a snapshot at v24, which can be restored and upgrades again (FR-043).
+- [X] T019 [P] [US1] `musaic-db/tests/backup_restore.rs`: a backup carries the mark; a restore brings it back; a restored v24 file has 0 everywhere (FR-043).
+- [X] T020 [P] [US1] `musaic-db/tests/mb_anchor.rs`: `set_album_mb_anchor` and `set_album_mb_anchor_if` answer `Ok(false)` and change nothing on a chosen row, with the same group and with another; the new setter for a save replaces it and sets the mark; clearing clears both (FR-008).
+- [X] T021 [P] [US1] `musaic-db/tests/merge_album_rows.rs`: the merge table of N15 (chosen beside unchosen, two chosen agreeing, two chosen differing).
+- [X] T022 [P] [US1] `musaic-api/tests/scan_adopt.rs` and the rename tests in `musaic-fsops/src/rename.rs`: the mark follows the album; an ordinary rescan does not reset it.
+- [X] T023 [P] [US1] `musaic-resolve/tests/anchor_compare_and_set.rs`, `musaic-resolve/tests/tier1_decided.rs`, `musaic-services/tests/fix_name_search_anchor.rs`, `musaic-services/tests/track_gaps_multi_disc.rs`, `musaic-services/tests/sources_resolve.rs`: every automatic writer meets a chosen match of the same group with another release, and of another group, and leaves it. The resolver still answers from the chosen match, and no `AlbumMbAnchorSet` is published when nothing was written (FR-008, FR-029; N14).
 
 ### Implementation
 
-- [ ] T024 [US1] `musaic-db/src/migrate.rs` (`v24_to_v25`, literal version), `SCHEMA_VERSION = 25` and its docs in `musaic-db/src/lib.rs`, the fresh schema.
-- [ ] T025 [US1] Update the tests that assert the version or list tables and columns: `musaic-db/tests/{delegation_events,fresh_db,old_schemas,python_written_db,v24_migration,delegated_work,snapshot_scenario}.rs`, `musaic-db/tests/support/delegation_schema.rs`, `musaic-api/tests/{capture_replay,binary_cli,golden_cases,fresh_state}.rs`, `musaic-secrets/tests/migration.rs`, `musaic-store-bench/src/stores/sqlite.rs`, `frontend/src/test/noProviderWording.test.tsx`. Prefer the constant to a literal where the test is not about one version.
-- [ ] T026 [US1] `musaic-db/src/mb_anchor.rs`: the mark in `MbAnchorRow`, both setters guard on it in their SQL, `set_chosen_mb_anchor` for the save, clear clears it. Keep the column out of `upsert_sql` in `musaic-db/src/albums.rs` and out of the album JSON lists in `musaic-services/src/albums.rs`; add it to the column inventory in `musaic-db/src/renames.rs`; merge in `musaic-db/src/merge.rs` (N15).
-- [ ] T027 [US1] Callers: `musaic-resolve/src/resolver.rs` (`persist` skips a chosen row without an error), `musaic-resolve/src/db_store.rs`, `musaic-services/src/production.rs`, `musaic-services/src/sources.rs` (publish only when written), `musaic-services/src/library_ops.rs`, `musaic-services/src/check_fixes.rs`.
-- [ ] T028 Checkpoint: Gate green; result in `specs/014-approve-one-album/evidence/checks.md`.
+- [X] T024 [US1] `musaic-db/src/migrate.rs` (`v24_to_v25`, literal version), `SCHEMA_VERSION = 25` and its docs in `musaic-db/src/lib.rs`, the fresh schema.
+- [X] T025 [US1] Update the tests that assert the version or list tables and columns: `musaic-db/tests/{delegation_events,fresh_db,old_schemas,python_written_db,v24_migration,delegated_work,snapshot_scenario}.rs`, `musaic-db/tests/support/delegation_schema.rs`, `musaic-api/tests/{capture_replay,binary_cli,golden_cases,fresh_state}.rs`, `musaic-secrets/tests/migration.rs`, `musaic-store-bench/src/stores/sqlite.rs`, `frontend/src/test/noProviderWording.test.tsx`. Prefer the constant to a literal where the test is not about one version.
+- [X] T026 [US1] `musaic-db/src/mb_anchor.rs`: the mark in `MbAnchorRow`, both setters guard on it in their SQL, `set_chosen_mb_anchor` for the save, clear clears it. Keep the column out of `upsert_sql` in `musaic-db/src/albums.rs` and out of the album JSON lists in `musaic-services/src/albums.rs`; add it to the column inventory in `musaic-db/src/renames.rs`; merge in `musaic-db/src/merge.rs` (N15).
+- [X] T027 [US1] Callers: `musaic-resolve/src/resolver.rs` (`persist` skips a chosen row without an error), `musaic-resolve/src/db_store.rs`, `musaic-services/src/production.rs`, `musaic-services/src/sources.rs` (publish only when written), `musaic-services/src/library_ops.rs`, `musaic-services/src/check_fixes.rs`.
+- [X] T028 Checkpoint: Gate green; result in `specs/014-approve-one-album/evidence/checks.md`.
 
 ## Phase 4: Slice 3 - Binding and exact writes (US1, US2, US4; FR-001 to FR-020, FR-040 to FR-042, FR-044)
 

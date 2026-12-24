@@ -403,3 +403,17 @@ describe("Compare editions", () => {
     expect(nextControls("a1")).toHaveLength(1);
   });
 });
+
+describe("Manual (spec 014)", () => {
+  const fixAll = () => screen.queryByRole("button", { name: /Find covers/ });
+  const items = () => snapshot({ albums: [albumRow("a1", [findingItem(1, "no-cover-art")])] });
+
+  it("offers Fix all in Assisted and not in Manual", () => {
+    const h = renderReview(items(), { url: "/review?check=no-cover-art" });
+    expect(fixAll()).toBeInTheDocument();
+    cleanup();
+    h.qc.clear();
+    renderReview(items(), { url: "/review?check=no-cover-art", mode: "manual" });
+    expect(fixAll()).toBeNull();
+  });
+});

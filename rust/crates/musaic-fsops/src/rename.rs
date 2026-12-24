@@ -1350,6 +1350,34 @@ mod tests {
         assert_eq!(rows(db.connection()), want(NFD_FILE));
     }
 
+    /// The collector's choice of match moves with the album and outlives the
+    /// next scan.
+    #[test]
+    fn a_renamed_album_keeps_its_chosen_match() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = musaic_testdata::canonical(tmp.path());
+        let (mut db, lib, id) = library(&base);
+        musaic_db::mb_anchor::set_chosen_mb_anchor(db.connection(), &id, "g", "r", NOW).unwrap();
+        let out = execute_renames(
+            db.connection_mut(),
+            &env(&lib),
+            &id,
+            &[],
+            Some(&entry("abba - x", "abba - y")),
+        );
+        assert!(out.ok, "{}", out.message);
+        let new_id = out.album_renamed.expect("AlbumRenamed").new_album_id;
+        let chosen = |conn: &Connection| {
+            musaic_db::mb_anchor::get_album_mb_anchor(conn, &new_id)
+                .unwrap()
+                .is_some_and(|a| a.chosen)
+        };
+        assert!(chosen(db.connection()));
+        let scanned = scan_library(Path::new(&lib), TrackOrder::Filename);
+        albums::save_snapshot(db.connection_mut(), &lib, NOW, NOW, &scanned).unwrap();
+        assert!(chosen(db.connection()));
+    }
+
     /// The file is put back under its old name and reported as not
     /// renamed: no success, no AlbumRenamed, its rows untouched.
     #[test]

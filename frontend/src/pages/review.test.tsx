@@ -84,6 +84,7 @@ function client(f: Finding[] = findings, j: Job[] = jobs, checks: CheckSummary[]
   qc.setQueryData(["agent", "approvals", "pending"], []);
   qc.setQueryData(["research", "work"], []);
   qc.setQueryData(["check-sweep-status"], { status: "idle" });
+  qc.setQueryData(["settings"], { cleanup_mode: "assisted" });
   // The jobs stream's counts: "Clear failed" would remove one request.
   qc.setQueryData(["jobs", "queueState"], { running: 1, queued: 0, clearable: 1, clearable_failed: 1 });
   qc.setQueryData(["albums-snapshot"], [

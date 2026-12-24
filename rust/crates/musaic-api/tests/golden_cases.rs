@@ -261,12 +261,14 @@ fn rules() -> Vec<Rule> {
     vec![
         Rule {
             why: "deliberate change: the settings body gains keyring_available, and its \
-              sibling keys_pending_removal (false: no secret row is left to scrub)",
+              sibling keys_pending_removal (false: no secret row is left to scrub), and \
+              the cleanup mode of spec 014 (never chosen, so assisted)",
             count: 15,
             applies: |c| c["request"]["path"] == "/api/settings" && c["response"]["status"] == 200,
             apply: |r| {
                 r["json"]["keyring_available"] = json!(true);
                 r["json"]["keys_pending_removal"] = json!(false);
+                r["json"]["cleanup_mode"] = json!("assisted");
             },
         },
         Rule {

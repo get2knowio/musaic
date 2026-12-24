@@ -27,7 +27,7 @@ use common::{connect, event_json, fresh_db, recording_bus};
 use musaic_core::Album;
 use musaic_net::{ReplayTransport, Request, Response, Transport, TransportError};
 use musaic_resolve::find_release::FindOptions;
-use musaic_resolve::source::AlbumRecord;
+use musaic_resolve::source::{AlbumRecord, MusicBrainzSource, NetError};
 use musaic_services::sources::{NetMusicBrainz, find_release_for_fix};
 use serde_json::{Value, json};
 
@@ -263,4 +263,91 @@ fn fix_name_search_saves_only_after_the_track_count_and_duration_check() {
     );
     assert_eq!(used_browse, 4, "the browse delta on every confident case");
     assert_eq!(saved, 1, "only the agreeing listing is saved");
+}
+
+/// Answers every search with the album, and every browse with one release
+/// that fits it.
+struct Synthetic;
+
+const RG: &str = "11111111-1111-1111-1111-111111111111";
+
+impl MusicBrainzSource for Synthetic {
+    fn search_release_groups(&self, _: &str, _: &str) -> Result<Vec<u8>, NetError> {
+        Ok(serde_json::to_vec(&json!({"release-groups": [{
+            "id": RG, "score": 100, "title": "Album One",
+            "artist-credit": [{"name": "Ana Artist",
+                "artist": {"id": "a1", "name": "Ana Artist", "sort-name": "Artist, Ana"}}],
+        }]}))
+        .unwrap())
+    }
+    fn browse_releases(&self, _: &str) -> Result<Vec<u8>, NetError> {
+        let track = |n: u32| {
+            json!({"position": n, "number": n.to_string(), "title": "T", "length": 300_000,
+                "recording": {"id": format!("rec-{n}"), "title": "T", "length": 300_000}})
+        };
+        Ok(serde_json::to_vec(
+            &json!({"release-count": 1, "release-offset": 0, "releases": [{
+                "id": "rel-1", "title": "Album One", "status": "Official",
+                "media": [{"position": 1, "track-count": 2, "tracks": [track(1), track(2)]}],
+            }]}),
+        )
+        .unwrap())
+    }
+    fn browse_release_dates(&self, _: &str) -> Result<Vec<u8>, NetError> {
+        Err(NetError::Http(503))
+    }
+    fn cover_front_status(&self, _: &str) -> Result<u16, NetError> {
+        Ok(404)
+    }
+    fn lookup_release_group(&self, _: &str) -> Result<Vec<u8>, NetError> {
+        Err(NetError::Http(503))
+    }
+}
+
+/// The fix's own name search leaves a match the collector chose, and
+/// publishes no event for the write it did not make (spec 014, N14).
+#[test]
+fn fix_name_search_leaves_a_chosen_match_and_says_nothing() {
+    let id = "0000000000000001";
+    for chosen in [false, true] {
+        let td = tempfile::tempdir().unwrap();
+        let mut conn = connect(&fresh_db(td.path()));
+        musaic_db::albums::upsert_album(&mut conn, "/lib", "t", &album_row(id)).unwrap();
+        if chosen {
+            musaic_db::mb_anchor::set_chosen_mb_anchor(&conn, id, RG, "mine", "t").unwrap();
+        }
+        let rec = AlbumRecord {
+            id: id.into(),
+            dir_name: Some("Ana Artist - Album One [FLAC]".into()),
+            dir_artist: Some("Ana Artist".into()),
+            dir_album: Some("Album One".into()),
+            track_count: Some(2),
+            total_seconds: Some(600.0),
+            ..Default::default()
+        };
+        let (bus, log) = recording_bus();
+        let blocked = BTreeSet::new();
+        find_release_for_fix(
+            &conn,
+            &bus,
+            &rec,
+            FindOptions {
+                hint: "",
+                blocked: &blocked,
+                fetch_cover: false,
+                fetch_tracklist: false,
+            },
+            &Synthetic,
+            "2030-01-01T00:00:00Z",
+        );
+        let release: Option<String> = conn
+            .query_row(
+                "SELECT mb_release_mbid FROM albums WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(log.lock().unwrap().len(), usize::from(!chosen), "{chosen}");
+        assert_eq!(release.as_deref() == Some("mine"), chosen, "{release:?}");
+    }
 }

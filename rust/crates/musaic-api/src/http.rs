@@ -13,6 +13,8 @@ use serde_json::Value;
 pub struct ApiError {
     pub status: u16,
     pub detail: Value,
+    /// A stable code sent beside `detail`, where the client acts on it.
+    pub code: Option<String>,
 }
 
 impl ApiError {
@@ -20,6 +22,7 @@ impl ApiError {
         ApiError {
             status,
             detail: Value::String(detail.into()),
+            code: None,
         }
     }
 
@@ -43,6 +46,7 @@ impl ApiError {
         ApiError {
             status: 500,
             detail: Value::Null,
+            code: None,
         }
     }
 }
@@ -77,6 +81,9 @@ impl IntoResponse for ApiError {
         }
         let mut body = serde_json::Map::new();
         body.insert("detail".into(), self.detail);
+        if let Some(code) = self.code {
+            body.insert("code".into(), code.into());
+        }
         json_value(self.status, &Value::Object(body))
     }
 }

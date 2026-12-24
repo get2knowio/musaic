@@ -1389,3 +1389,99 @@ fn a_run_confirmed_for_three_covers_all_three() {
     }
     assert_eq!(table_rows(&app, "delegated_work"), 0);
 }
+
+// Spec 014: Manual refuses the several-album operations where they are carried out.
+
+#[test]
+fn manual_refuses_quick_fix_all_and_the_artist_sort_apply_and_changes_nothing() {
+    let (app, s) = checked();
+    let lib = s.tmp.path().join("library");
+    let sort = finding_ids(&app, "inconsistent-artist-sort")[0];
+    let open = finding_ids(&app, "tags-out-of-sync").len();
+    app.ops().settings().set_cleanup_mode("manual").unwrap();
+    eventually("the work guard released", || {
+        app.gate().snapshot() == (0, false)
+    });
+    let files = snapshot(&lib);
+    let jobs = job_rows(&app);
+    let mut heard = 0;
+    for research in [false, true] {
+        let e = app
+            .ops()
+            .fixes()
+            .quick_fix_all(
+                "tags-out-of-sync",
+                BulkRun {
+                    research,
+                    confirmed: open,
+                },
+                &mut |_| {
+                    heard += 1;
+                    Listening::Yes
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&e, OpError::Refused { code, .. } if code == "manual_mode"),
+            "{e:?}"
+        );
+    }
+    let e = app
+        .ops()
+        .fixes()
+        .apply_cluster_sort(sort, "Sorted, Artist")
+        .unwrap_err();
+    assert!(
+        matches!(&e, OpError::Refused { code, .. } if code == "manual_mode"),
+        "{e:?}"
+    );
+    assert_eq!(heard, 0);
+    assert_eq!(snapshot(&lib), files);
+    assert_eq!(job_rows(&app), jobs);
+}
+
+#[test]
+fn a_bulk_run_already_going_finishes_when_the_mode_changes() {
+    let (app, _s) = checked();
+    let open = finding_ids(&app, "tags-out-of-sync").len();
+    let mut switched = false;
+    let end = app
+        .ops()
+        .fixes()
+        .quick_fix_all(
+            "tags-out-of-sync",
+            BulkRun {
+                research: false,
+                confirmed: open,
+            },
+            &mut |_| {
+                if !std::mem::replace(&mut switched, true) {
+                    app.ops().settings().set_cleanup_mode("manual").unwrap();
+                }
+                Listening::Yes
+            },
+        )
+        .unwrap();
+    assert!(switched);
+    assert!(matches!(end, QuickFixEnd::Finished(_)), "{end:?}");
+}
+
+/// Every file under `root` with its bytes and modification time.
+fn snapshot(root: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>, std::time::SystemTime)> {
+    let mut out = Vec::new();
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                let bytes = std::fs::read(&path).unwrap();
+                let at = std::fs::metadata(&path).unwrap().modified().unwrap();
+                out.push((path, bytes, at));
+            }
+        }
+    }
+    out.sort();
+    out
+}

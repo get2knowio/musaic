@@ -54,15 +54,15 @@ export function useLookUpEditions(albumId: string) {
 export function useEditionPlan(
   albumId: string,
   release: string | null,
-  unticked: string[],
+  selection: { unticked: string[] } | { ticked: string[] },
   art: string | null,
   enabled: boolean,
 ) {
   return useQuery<ChangePlan>({
     // All kinds are asked for: the fifth part is for a narrower request.
-    queryKey: ["album-editions-preview", albumId, release, unticked, null, art],
+    queryKey: ["album-editions-preview", albumId, release, selection, null, art],
     queryFn: ({ signal }) =>
-      previewEdition(albumId, { release_id: release!, unticked, staged_art: art }, signal),
+      previewEdition(albumId, { release_id: release!, ...selection, staged_art: art }, signal),
     enabled: enabled && release !== null,
     // Derived from the files as they were; only a tick, another edition or
     // "Refresh" asks again (above).

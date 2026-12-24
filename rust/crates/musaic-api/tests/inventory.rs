@@ -200,6 +200,8 @@ fn the_extra_route_list_is_exactly_this() {
             // Deliberate additions: the theme and tile size, kept on the server.
             "GET /api/ui-prefs",
             "PUT /api/ui-prefs",
+            // Deliberate addition (spec 014): the cleanup mode.
+            "PUT /api/settings/cleanup-mode",
             // Deliberate additions: the agent bridge (spec 003): the webview's
             // management routes, and the agent CLI's own route family.
             "GET /api/research/groups/{group}",

@@ -57,6 +57,19 @@ pub async fn put_ui_prefs(State(st): State<AppState>, body: Bytes) -> ApiResult 
     blocking(move || ok_value(render::ui_prefs(&st.ops().settings().set_ui_prefs(&prefs)?))).await?
 }
 
+/// `PUT /api/settings/cleanup-mode` with `{"mode": "assisted"|"manual"}`.
+pub async fn put_cleanup_mode(State(st): State<AppState>, body: Bytes) -> ApiResult {
+    let mut f = Fields::required(parse_json_body(&body)?)?;
+    let mode = f.req_str("mode");
+    f.finish()?;
+    let mode = mode.unwrap_or_default();
+    blocking(move || {
+        let mode = st.ops().settings().set_cleanup_mode(&mode)?;
+        ok_value(json!({"mode": mode.code()}))
+    })
+    .await?
+}
+
 pub async fn patch_settings(State(st): State<AppState>, body: Bytes) -> ApiResult {
     let mut f = Fields::required(parse_json_body(&body)?)?;
     // The retired provider and key settings are not read: like any unknown

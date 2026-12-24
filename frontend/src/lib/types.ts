@@ -1011,3 +1011,6 @@ export interface StagedCover {
   width: number | null;
   height: number | null;
 }
+
+/** How changes are proposed and approved (spec 014). */
+export type CleanupMode = "assisted" | "manual";

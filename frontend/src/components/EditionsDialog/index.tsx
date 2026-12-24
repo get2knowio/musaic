@@ -18,7 +18,8 @@ import { useEditionPlan, useHeldEditions, useLookUpEditions } from "@/hooks/useA
 import { useAlbumsSnapshot } from "@/hooks/useAlbumsSnapshot";
 import { getAlbumEditions, previewEdition } from "@/lib/api";
 import { BUTTON } from "./style";
-import { NO_TICKS, toggle, untickedFor, type Ticks } from "@/lib/editionPlan";
+import { useCleanupMode } from "@/hooks/useCleanupMode";
+import { NO_TICKS, toggle, toggleOnly, untickedFor, type Ticks } from "@/lib/editionPlan";
 import { subscribeEditionStale } from "@/lib/editionStale";
 import type { ChangePlan, HeldEditions, StagedCover } from "@/lib/types";
 
@@ -90,8 +91,19 @@ function Session({ openedFor }: { openedFor: string }) {
   const heldQ = useHeldEditions(albumId, !stale);
   const held = heldQ.data ?? null;
   const lookup = useLookUpEditions(albumId);
-  const unticked = untickedFor(ticks);
-  const planQ = useEditionPlan(albumId, release, unticked, staged?.token ?? null, !stale);
+  const mode = useCleanupMode();
+  const manual = mode === "manual";
+  // Ticks not yet submitted belong to the mode they were made in.
+  const [ticksMode, setTicksMode] = useState(mode);
+  const [modeChanged, setModeChanged] = useState(false);
+  if (ticksMode !== mode) {
+    setTicksMode(mode);
+    setTicks(NO_TICKS);
+    setModeChanged(true);
+  }
+  const chosen = untickedFor(ticks);
+  const selection = manual ? { ticked: chosen } : { unticked: chosen };
+  const planQ = useEditionPlan(albumId, release, selection, staged?.token ?? null, !stale);
 
   const missing = held?.presence === "missing" || !!album?.missing_since;
   const plan = accepted && accepted.plan.release_id === release ? accepted.plan : null;
@@ -106,9 +118,9 @@ function Session({ openedFor }: { openedFor: string }) {
   // A lookup that lands after the changes were worked out.
   if (!stale && plan && held && accepted && held.revision !== accepted.revision) setStale(true);
 
-  const shown = useRef({ held, plan, release, unticked, art: staged?.token ?? null });
+  const shown = useRef({ held, plan, release, selection, art: staged?.token ?? null });
   useEffect(() => {
-    shown.current = { held, plan, release, unticked, art: staged?.token ?? null };
+    shown.current = { held, plan, release, selection, art: staged?.token ?? null };
   });
 
   useEffect(
@@ -129,7 +141,7 @@ function Session({ openedFor }: { openedFor: string }) {
             if (now.plan && now.release) {
               const next = await previewEdition(albumId, {
                 release_id: now.release,
-                unticked: now.unticked,
+                ...now.selection,
                 staged_art: now.art,
               });
               if (next.derived_from !== now.plan.derived_from) setStale(true);
@@ -180,9 +192,11 @@ function Session({ openedFor }: { openedFor: string }) {
       }`
     : failure
       ? `The changes could not be worked out: ${failure}`
-      : plan
-        ? "Preview ready. Nothing has been written."
-        : "";
+      : modeChanged
+        ? `Cleanup mode is now ${manual ? "Manual" : "Assisted"}. Your ticks were cleared.`
+        : plan
+          ? "Preview ready. Nothing has been written."
+          : "";
 
   const title = album?.title || album?.dir_name || "this album";
 
@@ -245,9 +259,14 @@ function Session({ openedFor }: { openedFor: string }) {
                   plan={plan}
                   missing={plan?.presence === "missing"}
                   ticks={ticks}
+                  manual={manual}
                   disabled={stale}
                   onRelease={choose}
-                  onToggle={(id, ticked) => plan && setTicks(toggle(ticks, id, ticked, plan.changes))}
+                  onToggle={(id, ticked) => {
+                    if (!plan) return;
+                    setModeChanged(false);
+                    setTicks((manual ? toggleOnly : toggle)(ticks, id, ticked, plan.changes));
+                  }}
                 />
               </>
             ) : held.editions.length === 0 ? (

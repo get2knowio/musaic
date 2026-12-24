@@ -574,3 +574,53 @@ fn a_preview_of_a_missing_album_changes_nothing() {
             .all(|c| !c.ticked && c.effects.is_empty())
     );
 }
+
+// Spec 014: the preview follows the cleanup mode.
+#[test]
+fn a_preview_in_manual_ticks_only_what_the_request_names() {
+    let w = world();
+    let ops = w.app.ops();
+    anchor(&w, &w.night, NIGHT_GROUP, None);
+    ops.editions().look_up(&w.night, "").unwrap();
+    let assisted = ops
+        .editions()
+        .preview(&w.night, &ask(NIGHT_REISSUE))
+        .unwrap();
+    assert!(assisted.changes.iter().any(|c| c.ticked));
+    when_free(|| ops.settings().set_cleanup_mode("manual"));
+    let none = ops
+        .editions()
+        .preview(&w.night, &ask(NIGHT_REISSUE))
+        .unwrap();
+    assert!(none.changes.iter().all(|c| !c.ticked));
+    let one = none.changes[0].id.clone();
+    let some = ops
+        .editions()
+        .preview(
+            &w.night,
+            &PreviewRequest {
+                ticked: vec![one.clone()],
+                ..ask(NIGHT_REISSUE)
+            },
+        )
+        .unwrap();
+    let ticked: Vec<&String> = some
+        .changes
+        .iter()
+        .filter(|c| c.ticked)
+        .map(|c| &c.id)
+        .collect();
+    assert_eq!(ticked, [&one]);
+    let both = ops.editions().preview(
+        &w.night,
+        &PreviewRequest {
+            ticked: vec![one.clone()],
+            unticked: vec![one],
+            ..ask(NIGHT_REISSUE)
+        },
+    );
+    assert!(
+        matches!(both, Err(OpError::InvalidInput { .. })),
+        "{both:?}"
+    );
+}

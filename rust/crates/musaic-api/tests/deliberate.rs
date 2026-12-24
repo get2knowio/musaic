@@ -143,12 +143,14 @@ fn python(c: &Value) -> Value {
 }
 
 /// A 200 settings body gains
-/// keyring_available, and its sibling keys_pending_removal (false: nothing
-/// is left to scrub in these states; `musaic_api::keyscrub`).
+/// keyring_available, its sibling keys_pending_removal (false: nothing
+/// is left to scrub in these states; `musaic_api::keyscrub`) and the cleanup
+/// mode (spec 014: never chosen here, so `assisted`).
 fn with_keyring(mut v: Value, available: bool) -> Value {
     if v["status"] == 200 && v["json"].get("acoustid_api_key_set").is_some() {
         v["json"]["keyring_available"] = json!(available);
         v["json"]["keys_pending_removal"] = json!(false);
+        v["json"]["cleanup_mode"] = json!("assisted");
     }
     v
 }

@@ -77,6 +77,7 @@ pub async fn preview(
     let request = PreviewRequest {
         release_id: release_id.ok_or_else(|| missing("release_id"))?,
         unticked: texts(&map, "unticked")?.unwrap_or_default(),
+        ticked: texts(&map, "ticked")?.unwrap_or_default(),
         kinds: texts(&map, "kinds")?,
         staged_art,
     };

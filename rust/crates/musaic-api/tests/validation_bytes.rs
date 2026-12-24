@@ -32,6 +32,7 @@ async fn rendered(body: &Value) -> (String, String) {
     let e = ApiError {
         status: 422,
         detail: body["detail"].clone(),
+        code: None,
     };
     let got = read(e.into_response()).await;
     assert_eq!(got.status, 422);

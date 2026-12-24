@@ -194,3 +194,39 @@ a partly saved or unverified save (dismissed it in Activity) or it was fully con
   the old semantics; a follow-up should move it to exact writes.
 - **Platform**: file index and rename recovery differ on Windows and on case-insensitive
   volumes; tests normalise separators and the Mac-only checks go in `scripts/mac-checks/`.
+
+## Settled implementation notes
+
+The notes at the end of `tasks.md`, each taken as recommended there.
+
+- N1 to N5: record shape; see `data-model.md`.
+- N6, N7, N8: the process id is part of `evidence`; approvals use the library epoch and a
+  save is found again after a restore by the root's same-file identity; the file identity is
+  hashed, never stored.
+- N9: `Stale`, `KeyReused` and the busy album are `Conflict` with typed details; `Refused`
+  (403) is added for Manual; a Missing album and a restore answer 409.
+- N10: request names stay as spec 013 sends them.
+- N11: a change from a source without a release hashes the source's identity in the
+  release's place; edition change ids are unchanged.
+- N12, N13: the stored match offers genre, unticked; research results keep their own
+  decision in Review; with nothing memoized the source says a lookup is needed.
+- N14: `AlbumMbAnchorSet` is published only when a match was written.
+- N15: in a merge a chosen release wins over unchosen ones; two different chosen releases
+  clear the release and the mark, keep a shared group, and are reported.
+- N16 to N19: which routes are withdrawn: the unidentified-album fix stays; the one-finding
+  fix refuses the three migrated checks; the filename apply keeps only the folder rename;
+  the apply stream and cover upload routes are removed, their services kept.
+- N20: temporary names are chosen and recorded before the first pass, and only recorded
+  names are recovered.
+- N21, N22: a save registers before it refuses on a running scan; running and unfinished
+  saves of the current library are held, partly saved ones are not.
+- N23: every writer named there takes the album slot.
+- N24: the full-size front address is added; a thumbnail proves the release and the shown
+  image only, which the preview says; the record is written before the fetch.
+- N25, N30: reconciling takes the slot and the work guard before the first scan without
+  delaying the window; `AlbumSave` is a work kind, and shutdown waits a bounded time.
+- N26: `cleanup_mode` is a deliberate addition to the settings read.
+- N28, N29: the statements that nothing writes are changed on purpose; a dialog whose save
+  runs shows the save.
+- N31: SC-010 is measured by hand.
+- N32: both setters test the mark in the statement that writes.

@@ -24,6 +24,7 @@ pub(crate) fn status(e: &OpError) -> u16 {
     match e {
         OpError::InvalidInput { .. } => 422,
         OpError::Rejected { .. } => 400,
+        OpError::Refused { .. } => 403,
         OpError::NotFound { .. } => 404,
         OpError::Busy { .. } | OpError::NoLibrary { .. } | OpError::Conflict { .. } => 409,
         OpError::Gone { .. } => 410,
@@ -44,7 +45,11 @@ impl From<OpError> for ApiError {
         if let OpError::Internal { message } = &e {
             return ApiError::internal(message);
         }
-        ApiError::new(status(&e), e.message())
+        let mut out = ApiError::new(status(&e), e.message());
+        if let OpError::Refused { code, .. } = e {
+            out.code = Some(code);
+        }
+        out
     }
 }
 

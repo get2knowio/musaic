@@ -238,3 +238,90 @@ fn make_job_fixtures() {
     musaic_db::migrate::upgrade_to(&mut later, 23).unwrap();
     save(&later, "v23-jobs.db");
 }
+
+/// `v24-library.db` (spec 014): synthetic albums with and without a match, a
+/// blocked match, a Missing album, findings and a queued request, stopped at
+/// v24. Written once, by a build whose schema was v24, and frozen.
+#[test]
+#[ignore = "generator: run by hand to rebuild the committed fixtures"]
+fn make_v24_library_fixture() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = fresh_v16(&dir.path().join("v24.db"));
+    musaic_db::migrate::upgrade_to(&mut conn, 23).unwrap();
+    conn.execute(
+        "INSERT OR IGNORE INTO libraries(path, scanned_at) VALUES (?1, '2026-01-01T00:00:00Z')",
+        [LIBRARY],
+    )
+    .unwrap();
+    // (id, name, group, release, missing)
+    type Row = (
+        &'static str,
+        &'static str,
+        Option<&'static str>,
+        Option<&'static str>,
+        Option<&'static str>,
+    );
+    let albums: [Row; 5] = [
+        ("b000000000000001", "Matched", Some("g1"), Some("r1"), None),
+        ("b000000000000002", "Group only", Some("g2"), None, None),
+        ("b000000000000003", "Unmatched", None, None, None),
+        ("b000000000000004", "Blocked", None, None, None),
+        (
+            "b000000000000005",
+            "Missing",
+            Some("g5"),
+            Some("r5"),
+            Some("2026-02-01T00:00:00Z"),
+        ),
+    ];
+    for (id, name, group, release, missing) in albums {
+        conn.execute(
+            "INSERT INTO albums(id, library_path, path, dir_name, title, artist,
+                 mb_release_group_mbid, mb_release_mbid, mb_match_score, mb_last_checked_at,
+                 missing_since)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'Synthetic Artist', ?6, ?7, ?8, ?9, ?10)",
+            params![
+                id,
+                LIBRARY,
+                format!("{LIBRARY}/Synthetic Artist - {name} [FLAC]"),
+                format!("Synthetic Artist - {name} [FLAC]"),
+                name,
+                group,
+                release,
+                group.map(|_| 90),
+                group.map(|_| "2026-01-02T00:00:00Z"),
+                missing,
+            ],
+        )
+        .unwrap();
+    }
+    conn.execute(
+        "INSERT INTO album_blocked_mb_release_groups(album_id, release_group_mbid, blocked_at)
+         VALUES ('b000000000000004', 'g4', '2026-01-03T00:00:00Z')",
+        [],
+    )
+    .unwrap();
+    for (check, album) in [
+        ("tags-out-of-sync", "b000000000000001"),
+        ("no-cover-art", "b000000000000003"),
+    ] {
+        conn.execute(
+            "INSERT INTO check_findings(check_id, album_id, severity, summary, detail_json,
+                                        first_seen_at, last_seen_at)
+             VALUES (?1, ?2, 'warn', 'synthetic', '{}', '2026-01-04T00:00:00Z',
+                     '2026-01-04T00:00:00Z')",
+            [check, album],
+        )
+        .unwrap();
+    }
+    conn.execute(
+        "INSERT INTO ai_jobs(id, album_id, album_path, album_title, job_type, hint, status,
+                             created_at, attach_cover)
+         VALUES ('0000000000000b01', 'b000000000000003', ?1, 'Unmatched', 'metadata', '',
+                 'queued', '2026-01-05T00:00:00Z', 0)",
+        [format!("{LIBRARY}/Synthetic Artist - Unmatched [FLAC]")],
+    )
+    .unwrap();
+    musaic_db::migrate::upgrade_to(&mut conn, 24).unwrap();
+    save(&conn, "v24-library.db");
+}

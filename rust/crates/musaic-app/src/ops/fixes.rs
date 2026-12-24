@@ -26,6 +26,7 @@ use musaic_services::check_fixes::{self, AiJobRequest, Delegated, FixOutcome};
 use musaic_services::gate::WorkKind;
 use musaic_services::multi_disc_convert;
 use musaic_services::multi_disc_gather;
+use musaic_services::settings_patch::CleanupMode;
 
 pub use musaic_services::check_fixes::{
     DuplicateDeleted, FixResult, PlanEntry, QuickFixEvent, QuickFixOutcome, QuickFixSummary,
@@ -182,6 +183,9 @@ impl Fixes<'_> {
         } = request;
         let _guard = self.app.gate().begin(WorkKind::QuickFixAll)?;
         let conn = musaic_db::open_connection(self.app.db_path())?;
+        // Read once, before anything of the run: a run already going finishes
+        // when the mode changes.
+        CleanupMode::allow_several_albums(&conn)?;
         let pause = self.app.0.quick_fix_pause.clone();
         let mut listening = true;
         let mut summary = None;
@@ -325,6 +329,7 @@ impl Fixes<'_> {
     ) -> Result<SortResult, OpError> {
         let _guard = self.app.gate().begin_work()?;
         let conn = musaic_db::open_connection(self.app.db_path())?;
+        CleanupMode::allow_several_albums(&conn)?;
         self.app.with_fix_env(conn, |env| {
             musaic_services::check_fixes::apply_cluster_sort(env, finding_id, sort_value)
         })

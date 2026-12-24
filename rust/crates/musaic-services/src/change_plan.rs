@@ -207,9 +207,21 @@ pub struct PlanRequest<'a> {
     /// Every held edition: a reading is relative to the others.
     pub editions: &'a [Edition],
     pub unticked: &'a BTreeSet<String>,
+    /// Manual mode: nothing is ticked but these, and `unticked` is not read.
+    pub only: Option<&'a BTreeSet<String>>,
     pub kinds: &'a [Kind],
     pub staged: Option<&'a StagedArt>,
     pub held_revision: u64,
+}
+
+impl PlanRequest<'_> {
+    /// Whether the request selects this change (not looking at what it needs).
+    fn selects(&self, id: &str) -> bool {
+        match self.only {
+            Some(only) => only.contains(id),
+            None => !self.unticked.contains(id),
+        }
+    }
 }
 
 /// The read-only facts of an album folder an edit is validated against.
@@ -545,10 +557,8 @@ fn candidates(
         let all: Vec<&str> = by_name.get(name)?.values(key).collect();
         (!all.is_empty()).then(|| all.join("; "))
     };
-    let applies = |c: &Change| {
-        !request.unticked.contains(&c.id)
-            && !c.requires.iter().any(|r| request.unticked.contains(r))
-    };
+    let applies =
+        |c: &Change| request.selects(&c.id) && c.requires.iter().all(|r| request.selects(r));
     let album_certainty = match comparison.reading {
         Reading::Complete => Certainty::Verified,
         Reading::IncompleteCopy => Certainty::Likely,
@@ -949,10 +959,11 @@ fn plan_one(
                     Reason::NotRequested(kind.code().into()),
                 );
             }
-        } else if let Some(needed) = c
-            .requires
-            .iter()
-            .find(|r| ids.contains(*r) && request.unticked.contains(*r))
+        } else if request.only.is_none()
+            && let Some(needed) = c
+                .requires
+                .iter()
+                .find(|r| ids.contains(*r) && request.unticked.contains(*r))
         {
             plan.removed.push(Removed {
                 id: c.id,
@@ -963,7 +974,13 @@ fn plan_one(
             });
             continue;
         }
-        if request.unticked.contains(&c.id) {
+        // In Manual a change also needs what it needs to be named.
+        if !request.selects(&c.id)
+            || (request.only.is_some()
+                && c.requires
+                    .iter()
+                    .any(|r| ids.contains(r) && !request.selects(r)))
+        {
             c.ticked = false;
         }
         plan.changes.push(c);

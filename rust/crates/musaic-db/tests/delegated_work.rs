@@ -79,7 +79,8 @@ fn upgrades_every_legacy_state_grouped_once_and_retains_raw_history() {
     // has none, and it still has the old job table v24 drops.
     conn.execute_batch(
         "DROP TABLE delegation_events; DROP TABLE delegation_event_state;
-         DROP TABLE agent_host_observations; DROP TABLE research_history;",
+         DROP TABLE agent_host_observations; DROP TABLE research_history;
+         ALTER TABLE albums DROP COLUMN mb_anchor_chosen;",
     )
     .unwrap();
     for (_, name, _) in delegation_schema::OBJECTS

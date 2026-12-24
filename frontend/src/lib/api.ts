@@ -3,6 +3,7 @@
  * the Vite dev proxy (or hit the same origin in production).
  */
 
+import type { CleanupMode } from "./types";
 import type {
   Album,
   AlbumListResponse,
@@ -143,12 +144,14 @@ export function lookUpEditions(id: string, hint?: string): Promise<HeldEditions>
 export interface PreviewEditionArgs {
   release_id: string;
   unticked?: readonly string[];
+  /** What Manual reads instead of `unticked`. */
+  ticked?: readonly string[];
   staged_art?: string | null;
 }
 
 export function previewEdition(
   id: string,
-  { release_id, unticked, staged_art }: PreviewEditionArgs,
+  { release_id, unticked, ticked, staged_art }: PreviewEditionArgs,
   signal?: AbortSignal,
 ): Promise<ChangePlan> {
   return request<ChangePlan>(`${editionsPath(id)}/preview`, {
@@ -156,6 +159,7 @@ export function previewEdition(
     body: JSON.stringify({
       release_id,
       ...(unticked?.length ? { unticked } : {}),
+      ...(ticked?.length ? { ticked } : {}),
       ...(staged_art ? { staged_art } : {}),
     }),
     signal,
@@ -336,6 +340,7 @@ export function cancelResearchGroup(jobId: string): Promise<{ id: string; cancel
 // --- Settings ---
 
 export interface AppSettings {
+  cleanup_mode?: CleanupMode;
   /** Whether the AcoustID API key is configured. The actual key is
    *  write-only — never returned by GET /api/settings. */
   acoustid_api_key_set: boolean;
@@ -396,6 +401,10 @@ export function patchSettings(patch: AppSettingsPatch): Promise<AppSettings> {
     method: "PATCH",
     body: JSON.stringify(patch),
   });
+}
+
+export function putCleanupMode(mode: CleanupMode): Promise<{ mode: CleanupMode }> {
+  return request("/api/settings/cleanup-mode", { method: "PUT", body: JSON.stringify({ mode }) });
 }
 
 // --- Health checks ---

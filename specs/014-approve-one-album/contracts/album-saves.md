@@ -17,7 +17,9 @@ sent. Each route gets a row in `docs/operations.md`.
 
 ## `editions.preview` (changed)
 
-Request: `{sources: [Source], unticked: [change id], art: ref|null, derived_from|null}`.
+Request: `{sources: [Source], unticked: [change id], ticked: [change id], staged_art: ref|null,
+kinds: [kind], derived_from|null}` (the names spec 013 already sends, N10). `ticked` belongs
+to Manual and `unticked` to Assisted; a request carrying both is 422.
 The spec 013 form `{release_id, …}` is read as one `edition` source.
 
 The answer gains:
@@ -39,7 +41,7 @@ Request:
 
 ```text
 { request_key,                       // random, made when Approve is activated
-  sources, unticked|ticked, art,     // exactly what the preview was asked
+  sources, unticked|ticked, staged_art, kinds,  // exactly what the preview was asked
   approval: {library, files, settings, evidence, selection} }
 ```
 
@@ -54,12 +56,12 @@ Errors, none of which writes anything:
 | Error | Status | When |
 |---|---|---|
 | `NotFound` | 404 | unknown album |
-| `Gone` | 410 | the album is Missing |
+| `Conflict` | 409 | the album is Missing, as elsewhere in the app (N9); body `{reason: "album_missing"}` |
 | `InvalidInput` | 422 | nothing selected; an inconsistent selection; a malformed key |
 | `Stale` | 409 | a digest differs; body `{changed: ["library"|"files"|"settings"|"evidence"|"selection"]}` |
 | `KeyReused` | 409 | the key is known with other content |
 | `Busy` | 409 | the album has a running writer or an unfinished save; body names which |
-| `Refused` | 403 | a restore is in progress |
+| `Busy` | 409 | a restore is in progress, as elsewhere in the app (N9) |
 
 ## `Save`
 
@@ -88,7 +90,8 @@ Marks an ended save as seen. `Conflict` (409) for a running or unfinished save.
 
 ## `settings.set_cleanup_mode`
 
-Request `{mode: "assisted"|"manual"}` → `{mode}`. Anything else: `InvalidInput` (422).
+Request `{mode: "assisted"|"manual"}` → `{mode}`. Anything else: `InvalidInput` (422; the UI preferences write answers 400, this one follows
+this contract, N27).
 Publishes `SettingsChanged`. The settings read gains `cleanup_mode`.
 
 ## Refusals in Manual

@@ -10,6 +10,7 @@ use musaic_services::apply::MAX_COVER_UPLOAD_BYTES;
 use musaic_services::change_plan::{ChangePlan, Kind, PlanRequest, derive};
 use musaic_services::editions::{LookupRequest, Truncated, disk_tracks, look_up};
 use musaic_services::library_ops;
+use musaic_services::settings_patch::CleanupMode;
 use musaic_services::sources::cached_album;
 use rusqlite::Connection;
 
@@ -79,6 +80,9 @@ pub struct PreviewRequest {
     pub release_id: String,
     /// Change ids the collector unticked; unknown ones are ignored.
     pub unticked: Vec<String>,
+    /// Change ids the collector ticked, which only Manual reads; unknown ones
+    /// are ignored.
+    pub ticked: Vec<String>,
     /// `match`, `tags`, `cover`, `files`; `None` for all of them.
     pub kinds: Option<Vec<String>>,
     /// The token of a staged image to use as the cover.
@@ -262,6 +266,12 @@ impl Editions<'_> {
                 })
                 .collect::<Result<_, _>>()?,
         };
+        if !request.ticked.is_empty() && !request.unticked.is_empty() {
+            return Err(invalid(
+                "ticked",
+                "name the ticked changes or the unticked ones, not both",
+            ));
+        }
         let library = library_ops::configured_library(self.app.library_dir())?;
         let held = self.app.0.editions.snapshot(album_id).unwrap_or_default();
         let staged =
@@ -275,8 +285,11 @@ impl Editions<'_> {
                     })?)
                 }
             };
-        let unticked = request.unticked.iter().cloned().collect();
+        let unticked: std::collections::BTreeSet<String> =
+            request.unticked.iter().cloned().collect();
+        let ticked: std::collections::BTreeSet<String> = request.ticked.iter().cloned().collect();
         self.with_db(|conn| {
+            let manual = CleanupMode::read(conn)? == CleanupMode::Manual;
             let blocked = musaic_db::mb_anchor::get_blocked_mb_release_groups(conn, album_id)?;
             let editions: Vec<Edition> = held
                 .editions
@@ -288,6 +301,7 @@ impl Editions<'_> {
                 release_id: &request.release_id,
                 editions: &editions,
                 unticked: &unticked,
+                only: manual.then_some(&ticked),
                 kinds: &kinds,
                 staged: staged.as_ref(),
                 held_revision: held.revision,

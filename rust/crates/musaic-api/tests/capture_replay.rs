@@ -228,7 +228,7 @@ fn cut(v: &Value) -> String {
 const DELTAS: &[(&str, &str)] = &[
     (
         "keyring",
-        "deliberate change: settings bodies gain keyring_available and keys_pending_removal",
+        "deliberate change: settings bodies gain keyring_available, keys_pending_removal and cleanup_mode (spec 014)",
     ),
     (
         "track_order",
@@ -486,6 +486,7 @@ fn apply_deltas(
     {
         want["json"]["keyring_available"] = json!(true);
         want["json"]["keys_pending_removal"] = json!(false);
+        want["json"]["cleanup_mode"] = json!("assisted");
         use_delta(used, "keyring");
     }
     // Night Mix.

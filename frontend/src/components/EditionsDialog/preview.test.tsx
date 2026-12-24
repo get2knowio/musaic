@@ -145,4 +145,39 @@ describe("the preview of changes", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Back to the comparison" }));
     expect(await screen.findByRole("table", { name: "Editions beside your files" })).toBeInTheDocument();
   });
+
+  it("in Manual sends what is ticked, and a mode change clears the ticks and says so", async () => {
+    let mode = "manual";
+    const world = serve({
+      "GET /api/settings": () => ({ cleanup_mode: mode }),
+      [HELD]: held(),
+      [PREVIEW]: (s: Sent) => {
+        const { ticked = [] } = s.body as { ticked?: string[] };
+        return plan(
+          "r1",
+          [MATCH, TITLE, COVER].map((c) => ({ ...c, ticked: mode === "assisted" || ticked.includes(c.id) })),
+        );
+      },
+    });
+    const view = open();
+    await choose();
+    const cover = await screen.findByRole("checkbox", { name: /artwork/i });
+    await waitFor(() => expect(cover).not.toBeChecked());
+    fireEvent.click(cover);
+    // What it needs comes with it.
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: /catalog match/i })).toBeChecked());
+    const posts = () => world.calls("POST", "/api/albums/a1/editions/preview");
+    await waitFor(() => expect(posts().at(-1)!.body).toMatchObject({ ticked: ["cover", "match"] }));
+
+    mode = "assisted";
+    await view.qc.refetchQueries({ queryKey: ["settings"] });
+    await waitFor(() =>
+      expect(screen.getByRole("status", { name: "Comparison status" })).toHaveTextContent(
+        "Cleanup mode is now Assisted. Your ticks were cleared.",
+      ),
+    );
+    await waitFor(() => {
+      for (const box of screen.getAllByRole("checkbox")) expect(box).toBeChecked();
+    });
+  });
 });

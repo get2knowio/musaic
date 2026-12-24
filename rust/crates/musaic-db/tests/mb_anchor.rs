@@ -5,6 +5,7 @@
 use musaic_db::mb_anchor::{
     add_blocked_mb_release_group, clear_album_mb_anchor, get_album_mb_anchor,
     get_blocked_mb_release_groups, get_track_fingerprints, set_album_mb_anchor,
+    set_album_mb_anchor_if, set_chosen_mb_anchor,
 };
 use rusqlite::Connection;
 
@@ -12,6 +13,8 @@ fn fixture_copy() -> (tempfile::TempDir, Connection) {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("library.db");
     std::fs::copy(musaic_testdata::public("db/v16-synthetic-offline.db"), &db).unwrap();
+    // Upgraded by this build first, as the app does before it reads.
+    drop(musaic_db::Db::open(&db).unwrap());
     let conn = Connection::open(&db).unwrap();
     (dir, conn)
 }
@@ -135,4 +138,51 @@ fn fingerprint_rows() {
         .unwrap();
     assert!(all > 0);
     assert_eq!(total as i64, all);
+}
+
+/// A match the collector chose is replaced by neither automatic writer, with
+/// the same group or another; a save replaces it; clearing clears both
+/// (spec 014, FR-008).
+#[test]
+fn a_chosen_match_is_only_replaced_by_a_save() {
+    let (_d, path) = {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("library.db");
+        std::fs::copy(musaic_testdata::public("db/v24-library.db"), &p).unwrap();
+        (dir, p)
+    };
+    let (db, _) = musaic_db::Db::open(&path).unwrap();
+    let c = db.connection();
+    let id = "b000000000000001";
+    assert!(!get_album_mb_anchor(c, id).unwrap().unwrap().chosen);
+    assert!(set_chosen_mb_anchor(c, id, "g9", "r9", "t1").unwrap());
+    let stored = get_album_mb_anchor(c, id).unwrap().unwrap();
+    assert!(stored.chosen);
+    assert_eq!(
+        (stored.score, stored.release_mbid.as_deref()),
+        (Some(100), Some("r9"))
+    );
+    for group in ["g9", "other"] {
+        assert!(!set_album_mb_anchor(c, id, group, Some("x"), 90, "t2").unwrap());
+        assert!(!set_album_mb_anchor_if(c, id, Some("g9"), group, Some("x"), 90, "t2").unwrap());
+        assert_eq!(get_album_mb_anchor(c, id).unwrap().unwrap(), stored);
+    }
+    assert!(set_chosen_mb_anchor(c, id, "g8", "r8", "t3").unwrap());
+    assert_eq!(
+        get_album_mb_anchor(c, id)
+            .unwrap()
+            .unwrap()
+            .release_group_mbid,
+        "g8"
+    );
+    assert!(clear_album_mb_anchor(c, id).unwrap());
+    let raw: (Option<String>, bool) = c
+        .query_row(
+            "SELECT mb_release_group_mbid, mb_anchor_chosen FROM albums WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(raw, (None, false));
+    assert!(set_album_mb_anchor(c, id, "g1", None, 90, "t4").unwrap());
 }

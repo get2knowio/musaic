@@ -107,6 +107,12 @@ pub enum OpError {
     Gone {
         message: String,
     },
+    /// The collector's own settings forbid it (an operation on several albums
+    /// in Manual). `code` is stable.
+    Refused {
+        code: String,
+        message: String,
+    },
     TooLarge {
         limit: u64,
         message: String,
@@ -142,6 +148,7 @@ impl OpError {
             | OpError::NoLibrary { message, .. }
             | OpError::Conflict { message, .. }
             | OpError::Gone { message }
+            | OpError::Refused { message, .. }
             | OpError::TooLarge { message, .. }
             | OpError::Upstream { message, .. }
             | OpError::Unavailable { message }
