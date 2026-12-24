@@ -7,6 +7,7 @@ import ScanStatus, { useScanStatus } from "@/components/ScanStatus";
 import TileGrid from "@/components/TileGrid";
 import AlbumList from "@/components/AlbumList";
 import AlbumPanel from "@/components/DetailSheet";
+import EditionsDialog from "@/components/EditionsDialog";
 import {
   firstAlbumInView,
   focusAlbumEntry,
@@ -195,6 +196,15 @@ export default function LibraryPage() {
       navigate(`/library${withoutFinding(location.search)}`);
     }
   }, [albumId, location.key, location.search, navigate]);
+
+  // The comparison of editions belongs to the page: the panel goes when its
+  // album is renamed or removed.
+  const [comparing, setComparing] = useState<string | null>(null);
+  const focusAfterComparing = () => {
+    const heading = panelRef.current?.querySelector<HTMLElement>("[data-panel-heading]");
+    if (heading) heading.focus();
+    else focusAlbumListOrMain();
+  };
 
   // The removed album's tile stays until the list is read again, so focus
   // goes to the list, not the tile. After a tick: until the confirmation
@@ -393,6 +403,7 @@ export default function LibraryPage() {
             focusRequestId={requestId}
             onClose={closePanel}
             onRemoved={closeRemoved}
+            onCompare={setComparing}
             returnLabel={returnLabel}
             onAlbumUpdated={onAlbumUpdated}
             lastScanned={scan.scannedAt}
@@ -401,6 +412,7 @@ export default function LibraryPage() {
           />
         )}
       </div>
+      <EditionsDialog albumId={comparing} onClose={() => setComparing(null)} fallbackFocus={focusAfterComparing} />
     </>
   );
 }

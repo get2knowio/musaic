@@ -39,6 +39,12 @@ const ROWS: [ActionId, readonly string[], boolean, string][] = [
     "A backup copies Musaic's records. It does not copy or change your music files.",
   ],
   [
+    "look-up-editions",
+    ["none"],
+    true,
+    "Looks up the editions of this album in MusicBrainz and their artwork in the Cover Art Archive. What it finds is kept until Musaic is closed. It does not save a match, and no file is changed.",
+  ],
+  [
     "remove-album",
     ["none"],
     false,

@@ -70,7 +70,7 @@ function setup(album: Album = A) {
   const view = (a: Album) => (
     <QueryClientProvider client={qc}>
       <MemoryRouter>
-        <AlbumPanel album={a} onClose={() => {}} />
+        <AlbumPanel album={a} onClose={() => {}} onCompare={() => {}} />
       </MemoryRouter>
     </QueryClientProvider>
   );
@@ -201,5 +201,24 @@ describe("Look up this album", () => {
   it("is not offered for a Missing album", () => {
     setup(makeAlbum({ id: "a1", missing_since: "2026-01-01T00:00:00Z" }));
     expect(within(screen.getByRole("complementary")).queryByRole("button", { name: "Look up this album" })).toBeNull();
+  });
+});
+
+describe("Compare editions in the lookup section", () => {
+  const entry = () => screen.queryByRole("button", { name: "Compare editions" });
+  const heldCalls = () => calls.filter((c) => c.url.includes("/editions"));
+
+  it("is offered for an album that is there, and opening the panel asks nothing", () => {
+    setup();
+    expect(entry()).toBeInTheDocument();
+    expect(heldCalls()).toEqual([]);
+  });
+
+  it("is absent for a Missing album with nothing held", async () => {
+    setup(makeAlbum({ id: "a1", title: "Album A", missing_since: "2026-01-02T00:00:00Z" }));
+    await waitFor(() => expect(heldCalls()).toHaveLength(1));
+    await act(async () => {});
+    expect(entry()).toBeNull();
+    expect(screen.queryByRole("button", { name: "Look up this album" })).toBeNull();
   });
 });

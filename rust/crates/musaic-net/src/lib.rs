@@ -27,7 +27,7 @@ mod request;
 pub use background::{BACKGROUND_POLL, BACKGROUND_QUIET, BackgroundPaced};
 pub use caa::{
     CAA_TIMEOUT, COVER_ACCEPT, COVER_DOWNLOAD_TIMEOUT, COVER_MAX_BYTES, CoverArtClient, CoverError,
-    CoverImage, FrontCover,
+    CoverImage, FrontCover, release_front_url,
 };
 pub use clients::{
     ACOUSTID_META, ACOUSTID_TIMEOUT, AcoustIdClient, ClientError, FailureClass, LookupFailure,

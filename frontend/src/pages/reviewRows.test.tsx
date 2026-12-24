@@ -392,3 +392,14 @@ describe("the assistant requests filter", () => {
     expect(rowIds()).toEqual([`request:${request.id}`]);
   });
 });
+
+describe("Compare editions", () => {
+  it("is in an opened row only, so closed rows keep one height and one next action", () => {
+    renderReview(snapshot({ albums: [albumRow("a1", [findingItem(1, "tags-out-of-sync")])] }));
+    expect(screen.queryByRole("button", { name: "Compare editions" })).toBeNull();
+    expect(nextControls("a1")).toHaveLength(1);
+    expand("a1");
+    expect(within(rowOf("a1")).getByRole("button", { name: "Compare editions" })).toBeInTheDocument();
+    expect(nextControls("a1")).toHaveLength(1);
+  });
+});

@@ -5,7 +5,9 @@
 pub mod analyze;
 pub mod apply;
 pub mod checks;
+pub mod editions;
 pub mod fixes;
+pub(crate) mod image;
 pub mod jobs;
 pub mod library;
 pub mod review;

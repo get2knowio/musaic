@@ -50,6 +50,13 @@ use crate::{Method, Request, Transport, TransportError};
 
 const CAA: &str = "https://coverartarchive.org";
 
+/// The 500 px front cover of one release (spec 013), fetched once with
+/// [`fetch_preview`](crate::preview::fetch_preview). The caller passes only an
+/// id shaped like an MBID, so no part of the address is free text.
+pub fn release_front_url(release: &str) -> String {
+    format!("{CAA}/release/{release}/front-500")
+}
+
 /// `find_release`'s timeout, which `_head_cover` inherits (mb_lookup.py:266).
 pub const CAA_TIMEOUT: Duration = MB_TIMEOUT;
 /// `tags.download_cover(timeout=30)` (tags.py:373).

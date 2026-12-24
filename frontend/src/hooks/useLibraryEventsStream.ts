@@ -95,6 +95,11 @@
  *                                       Rescan leaves the library's
  *                                       scanned_at reset. Nothing per-album.
  *
+ * Open comparisons of editions (["album-editions", id] and
+ * ["album-editions-preview", …]) are invalidated by none of these: the events
+ * are passed to lib/editionStale, which marks what is shown as out of date
+ * without replacing it.
+ *
  * Reconnect resync: EventSource auto-reconnects on transient network
  * drops, but events published during the gap are lost (relay's per-
  * connection queue is dropped on disconnect; on reconnect we get a
@@ -113,6 +118,7 @@ import { CHECKS_QUERY_KEY, FINDINGS_QUERY_KEY } from "./useChecks";
 import { SETTINGS_QUERY_KEY } from "./useJobs";
 import { AGENT_CHANGES_QUERY_KEY, AGENT_DIAGNOSTICS_QUERY_KEY, AGENT_QUERY_KEY } from "./useAgents";
 import { noteRename } from "@/lib/reviewPass";
+import { noteEditionEvent } from "@/lib/editionStale";
 import { DELEGATED_WORK_QUERY_KEY } from "./useDelegatedWork";
 import { forgetReviewRevision, refreshReview } from "./useReviewSnapshot";
 
@@ -238,19 +244,31 @@ export function useLibraryEventsStream() {
       try { return JSON.parse(ev.data); } catch { return null; }
     };
 
-    es.addEventListener("open", () => resyncAllBusCaches(qc));
+    es.addEventListener("open", () => {
+      noteEditionEvent({ name: "open" });
+      resyncAllBusCaches(qc);
+    });
 
     es.addEventListener("AlbumTagsChanged", (ev) => {
       const p = parse(ev as MessageEvent);
-      if (p?.album_id) onAlbumScopedTags(p.album_id);
+      if (p?.album_id) {
+        noteEditionEvent({ name: "AlbumTagsChanged", albumId: p.album_id });
+        onAlbumScopedTags(p.album_id);
+      }
     });
     es.addEventListener("AlbumCoverChanged", (ev) => {
       const p = parse(ev as MessageEvent);
-      if (p?.album_id) onAlbumScopedCover(p.album_id);
+      if (p?.album_id) {
+        noteEditionEvent({ name: "AlbumCoverChanged", albumId: p.album_id });
+        onAlbumScopedCover(p.album_id);
+      }
     });
     es.addEventListener("AlbumMbAnchorSet", (ev) => {
       const p = parse(ev as MessageEvent);
-      if (p?.album_id) onAlbumScopedAnchor(p.album_id);
+      if (p?.album_id) {
+        noteEditionEvent({ name: "AlbumMbAnchorSet", albumId: p.album_id });
+        onAlbumScopedAnchor(p.album_id);
+      }
     });
     es.addEventListener("TrackFingerprinted", (ev) => {
       const p = parse(ev as MessageEvent);
@@ -258,18 +276,31 @@ export function useLibraryEventsStream() {
     });
     es.addEventListener("AlbumRenamed", (ev) => {
       const p = parse(ev as MessageEvent);
+      noteEditionEvent({ name: "AlbumRenamed", albumId: p?.old_album_id, newId: p?.new_album_id });
       onAlbumRenamed(p?.old_album_id ?? "", p?.new_album_id ?? "");
     });
     es.addEventListener("AlbumDeleted", (ev) => {
       const p = parse(ev as MessageEvent);
-      if (p?.album_id) onAlbumDeleted(p.album_id);
+      if (p?.album_id) {
+        noteEditionEvent({ name: "AlbumDeleted", albumId: p.album_id });
+        onAlbumDeleted(p.album_id);
+      }
     });
     es.addEventListener("AlbumMarkedMissing", (ev) => {
       const p = parse(ev as MessageEvent);
-      if (p?.album_id) onAlbumMarkedMissing(p.album_id);
+      if (p?.album_id) {
+        noteEditionEvent({ name: "AlbumMarkedMissing", albumId: p.album_id });
+        onAlbumMarkedMissing(p.album_id);
+      }
     });
-    es.addEventListener("LibraryScanCompleted", () => onLibraryWide());
-    es.addEventListener("BulkBatchCompleted", () => onLibraryWide());
+    es.addEventListener("LibraryScanCompleted", () => {
+      noteEditionEvent({ name: "LibraryScanCompleted" });
+      onLibraryWide();
+    });
+    es.addEventListener("BulkBatchCompleted", () => {
+      noteEditionEvent({ name: "BulkBatchCompleted" });
+      onLibraryWide();
+    });
     es.addEventListener("ChecksRerunFinished", () => {
       // Findings are written by the time this arrives. A refetch that
       // useChecksStream's run-ended invalidation already started is reused.
@@ -282,6 +313,7 @@ export function useLibraryEventsStream() {
     });
     es.addEventListener("SettingsChanged", () => {
       // Another window saved a setting, a key or a UI preference.
+      noteEditionEvent({ name: "SettingsChanged" });
       qc.invalidateQueries({ queryKey: SETTINGS_QUERY_KEY });
       qc.invalidateQueries({ queryKey: UI_PREFS_QUERY_KEY });
       onReviewChanged();

@@ -11,7 +11,7 @@ and a handler must follow are in `specs/001-operations-without-http/contracts/`
 and the per-route inventory.
 
 Groups: `system`, `library`, `scan`, `settings`, `database`, `tags`, `analyze`, `apply`,
-`checks`, `fixes`, `jobs`, `review`, `agent`.
+`checks`, `fixes`, `jobs`, `review`, `editions`, `agent`.
 
 ## Placement decision
 
@@ -55,10 +55,10 @@ requirement FR-019.
 ## The inventory
 
 The table below has one row per row of `musaic_api::route_table()`, in registration order.
-**114 rows**: 66 routes of the Python app (its provider list, queue resume, job retry and
+**119 rows**: 66 routes of the Python app (its provider list, queue resume, job retry and
 acted-on routes are removed: Musaic has no built-in model, research goes to an assistant
-the user added; its `GET /api/scan/stream`, which started a scan on connect, is retired), the 46 `EXTRA_ROUTES` (the agent bridge's routes among them), and 2 routing aliases
-(`DELETE /api/ai/jobs/stream`, `POST /api/ai/jobs/active/{album_id}`). **110 rows are
+the user added; its `GET /api/scan/stream`, which started a scan on connect, is retired), the 51 `EXTRA_ROUTES` (the agent bridge's routes among them), and 2 routing aliases
+(`DELETE /api/ai/jobs/stream`, `POST /api/ai/jobs/active/{album_id}`). **115 rows are
 operation-bearing** (each names exactly one operation, which `operations_inventory.rs`
 checks); 4 are HTTP face only (the two aliases and the two static-file routes).
 **10 rows are streamed**: the scan (`scan.follow`), 5 runs (apply, cover upload, analyze, quick-fix-all and
@@ -131,6 +131,11 @@ is `{*full_path}` and a path parameter keeps its name). Further cells are free t
 | `GET` | `/api/checks/duplicate-tracks/findings/{finding_id}/canonical` | checks | carries behaviour | MusicBrainz client built from the app transport and the app-lifetime cache used by the operation; body construction (`reason_code` in the body); no guard, no Missing refusal | `checks.duplicate_canonical` | CanonicalRecording (title, artist, mbid, reason) | NotFound, Internal | no | path int 422, finding |
 | `POST` | `/api/albums/{album_id}/apply/stream` | apply | carries behaviour | meaning validation of `clear` / `track_clear` (422); guard (`Apply`, also for a dry run); album resolve; request assembly; run on a blocking thread with the bus context; stream assembly | `apply.apply_changes` | ApplyOutcome (Finished, or Stopped); the events are ApplyEvent, `UpdatedAlbum` / `RemovedAlbum` / `Error` terminal (a dry run ends with its `Tags(Done)`) | InvalidInput, Busy, NoLibrary, NotFound, Conflict (Missing), Failed (album lookup), Internal | run | body 422, removals 422, guard, album (409 no library, 404, 409 Missing), run. A database failure after the 200 is an `error` item |
 | `POST` | `/api/albums/{album_id}/analyze/stream` | analyze | carries behaviour | guard (`Analyze`); album resolve; request assembly; run with the bus context; stream assembly; abort reason logged | `analyze.run` | AnalyzeOutcome (Finished with the summary, or Aborted); the events are AnalyzeEvent | Busy, NoLibrary, NotFound, Conflict (Missing, or the folder cannot be listed), Internal | run | body 422 (`what`), guard, album, run. An aborted run ends the body with no final frame |
+| `GET` | `/api/albums/{album_id}/editions` | editions | thin adapter | reads only: the album row, its stored match, blocked groups and waiting research, the folder's FLACs, and the held editions compared with them; no guard, no event, no request | `editions.held` | HeldView | NoLibrary, NotFound, Internal | no | default |
+| `POST` | `/api/albums/{album_id}/editions/look-up` | editions | carries behaviour | asks MusicBrainz and the Cover Art Archive and holds the answer in memory; stores no match, writes nothing, publishes nothing; no guard, so it works during a restore | `editions.look_up` | HeldView | NoLibrary, NotFound, Conflict (Missing with no stored match), Unavailable, Internal | no | body 422, library, album (404), Missing (409), lookup |
+| `POST` | `/api/albums/{album_id}/editions/preview` | editions | thin adapter | a read sent as a POST for its body: the album row, its folder and the held edition folded into what choosing it would change (`change_plan::derive`); contacts nobody, writes nothing, no guard, no event; works during a restore | `editions.preview` | ChangePlan | NoLibrary, NotFound, InvalidInput, Gone, Conflict (files unreadable), Internal | no | body 422, kinds, library, image (410), album (404), edition (410) |
+| `POST` | `/api/albums/{album_id}/editions/art` | editions | carries behaviour | the upload or the `url` field parsed and capped (HTTP); the image checked, a web address fetched under the public-HTTPS rule, and held in memory for the open comparison; nothing is written | `editions.stage_cover` | StagedCover | NoLibrary, NotFound, InvalidInput, TooLarge, Upstream, Unavailable, Internal | no | body 422 / 413, album (404), address, size, image |
+| `GET` | `/api/albums/{album_id}/editions/art/{reference}` | editions | carries behaviour | a held edition's art or a staged image; never fetches. Stays HTTP: the response headers (no-store, nosniff, CSP) | `editions.cover` | CoverPreview (bytes, mime) | NotFound | no | held reference (404) |
 | `POST` | `/api/albums/{album_id}/cover/upload` | apply | carries behaviour | guard; image validation (400); album resolve; request assembly; the same apply run as above. Stays HTTP: multipart reading and the cap, both before the guard | `apply.upload_cover` | ApplyOutcome; the same ApplyEvent stream | Busy, Rejected, TooLarge, NoLibrary, NotFound, Conflict (Missing), Failed (album lookup), Internal | run | multipart 422, size cap (413, after the part's type check), guard, image type and content (400), album, run |
 | `GET` | `/api/albums/{album_id}/tags` | tags | thin adapter | env assembly (`with_tag_env`) | `tags.album_tags` | AlbumTags (TagSet per track) | NoLibrary, NotFound, Internal | no | default |
 | `PUT` | `/api/albums/{album_id}/tags` | tags | carries behaviour | shape validation of `track_tags` (422, body key order); guard; env assembly | `tags.replace_album_tags` | AlbumTags | Busy, NoLibrary, NotFound, Conflict (Missing), Rejected (a name that is not a FLAC of the album), Internal | no | body 422, guard, replace |

@@ -37,7 +37,7 @@ use std::time::{Duration, SystemTime};
 use musaic_checks::{CheckEnv, ChecksSideEffects, Registry, ResolutionSource};
 use musaic_core::config::ConfigDir;
 use musaic_db::Db;
-use musaic_events::{Bus, Relay};
+use musaic_events::{Bus, Event, EventKind, Relay, Subscriber, Topic};
 use musaic_resolve::Resolver;
 use musaic_scan::TrackOrder;
 use musaic_services::analyze::{Analyzer, DspAnalyzer};
@@ -551,6 +551,7 @@ impl AppBuilder {
             transport,
             parts,
             resolver,
+            editions: musaic_services::editions::HeldEditions::new(),
             fingerprinting: self.fingerprinting,
             pool,
             pool_changes,
@@ -617,6 +618,9 @@ impl AppBuilder {
         crate::desktop_research::hydrate(&state, &musaic_db::open_connection(state.db_path())?)?;
         crate::desktop_research::subscribe_legacy_hydration(&state);
         crate::desktop_research::subscribe_rename_rederive(&state);
+        if self.subscribers {
+            subscribe_held_editions(&state);
+        }
         crate::agent::startup_housekeeping(&state);
         crate::agent::claude_desktop::sweep_at_start(&state);
         crate::agent::start_expiry_ticker(&state);
@@ -633,6 +637,34 @@ impl AppBuilder {
             );
         }
         Ok(state)
+    }
+}
+
+/// Held editions follow their album (spec 013): moved on a rename, dropped on
+/// a removal. Before the relay (400), so the UI hears of a rename after the
+/// set has moved.
+fn subscribe_held_editions(app: &App) {
+    for kind in [EventKind::AlbumRenamed, EventKind::AlbumDeleted] {
+        let app_ref = Arc::downgrade(&app.0);
+        app.bus().register(
+            Topic::Kind(kind),
+            Subscriber::from_fn(move |event| {
+                let Some(inner) = app_ref.upgrade() else {
+                    return Ok(());
+                };
+                match event {
+                    Event::AlbumRenamed {
+                        old_album_id,
+                        new_album_id,
+                    } => inner.editions.rekey(old_album_id, new_album_id),
+                    Event::AlbumDeleted { album_id } => inner.editions.remove(album_id),
+                    _ => {}
+                }
+                Ok(())
+            })
+            .name("held_editions")
+            .priority(260),
+        );
     }
 }
 
@@ -674,6 +706,8 @@ pub struct AppInner {
     /// The resolver's parts with the current AcoustID key.
     pub parts: PartsFactory,
     pub resolver: Arc<Resolver>,
+    /// What explicit edition lookups saw, held in memory only.
+    pub(crate) editions: musaic_services::editions::HeldEditions,
     pub fingerprinting: Fingerprinting,
     pub pool: FingerprintPool,
     /// Bumped on every pool state change; one receiver per stream

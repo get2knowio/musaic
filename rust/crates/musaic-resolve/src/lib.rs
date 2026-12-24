@@ -18,6 +18,7 @@
 //! * [`db_store`] — [`source::AnchorStore`] over the library database.
 
 pub mod acoustid;
+pub mod compare;
 pub mod db_store;
 pub mod find_release;
 pub mod musicbrainz;

@@ -60,6 +60,7 @@ impl Database<'_> {
         self.app.scrub_keys(db, "after restore");
         self.app.research_library_changed();
         self.app.0.resolver.invalidate(None);
+        self.app.0.editions.clear();
     }
 
     fn restore_with(

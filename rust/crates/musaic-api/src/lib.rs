@@ -35,6 +35,7 @@ pub mod starlette_routing;
 pub mod state;
 pub mod thumb_pool;
 pub mod thumbs;
+mod upload;
 pub mod verification;
 pub mod work;
 
@@ -59,7 +60,8 @@ pub use state::{
 pub use work::WorkSnapshot;
 
 use routes::{
-    agent, analyze, apply, checks, fixes, jobs, library, preview, review, settings, system, tags,
+    agent, analyze, apply, checks, editions, fixes, jobs, library, preview, review, settings,
+    system, tags,
 };
 
 /// Python app routes registered as `501 Not Implemented` (method, path in the
@@ -175,6 +177,31 @@ pub const EXTRA_ROUTES: &[(&str, &str, &str)] = &[
         "GET",
         REVIEW_ROUTE,
         "what needs the user, one row per album, read in one snapshot for Review, the navigation and the scan sentence (spec 011); not a route of the Python app",
+    ),
+    (
+        "GET",
+        routes::editions::HELD_ROUTE,
+        "the held editions of an album beside its files (spec 013); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::editions::LOOK_UP_ROUTE,
+        "look up an album's editions, storing no match (spec 013); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::editions::PREVIEW_ROUTE,
+        "what choosing a held edition would change; a read sent as a POST for its body (spec 013); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::editions::ART_ROUTE,
+        "hold the collector's own image for a change preview (spec 013); not a route of the Python app",
+    ),
+    (
+        "GET",
+        routes::editions::COVER_ROUTE,
+        "same-origin image of a held edition's art or a staged image (spec 013); not a route of the Python app",
     ),
     (
         "GET",
@@ -541,6 +568,16 @@ fn routes() -> (Router<AppState>, Vec<RouteRow>) {
             "/api/albums/{album_id}/analyze/stream",
             post(analyze::analyze_stream),
         )
+        // Not Python app routes: edition comparison ([`EXTRA_ROUTES`]).
+        .route(routes::editions::HELD_ROUTE, get(editions::held))
+        .route(routes::editions::LOOK_UP_ROUTE, post(editions::look_up))
+        .route(routes::editions::PREVIEW_ROUTE, post(editions::preview))
+        .route(
+            routes::editions::ART_ROUTE,
+            // Capped in the handler (AppState::cover_body_limit).
+            post(editions::stage_cover).no_body_limit(),
+        )
+        .route(routes::editions::COVER_ROUTE, get(editions::cover))
         .route(
             "/api/albums/{album_id}/cover/upload",
             // Capped in the handler (AppState::cover_body_limit).

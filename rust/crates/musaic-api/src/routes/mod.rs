@@ -2,6 +2,7 @@ pub mod agent;
 pub mod analyze;
 pub mod apply;
 pub mod checks;
+pub mod editions;
 pub mod fixes;
 pub mod jobs;
 pub mod library;

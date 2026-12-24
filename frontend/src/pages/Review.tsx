@@ -8,6 +8,7 @@ import { FindingRow } from "@/components/FindingRow";
 import { SourceNotice } from "@/components/SourceNotice";
 import { DeleteConfirmDialog, type PendingDelete } from "@/components/JobRow";
 import { ReviewAlbumRow } from "@/components/ReviewAlbumRow";
+import EditionsDialog from "@/components/EditionsDialog";
 import { ReviewGroupRow } from "@/components/ReviewGroupRow";
 import { useAgentApprovals } from "@/hooks/useAgents";
 import { useAlbumsSnapshot } from "@/hooks/useAlbumsSnapshot";
@@ -422,6 +423,10 @@ export default function ReviewPage() {
 
   // ---- one row open at a time, and only a window of rows drawn ----
   const [openRow, setOpenRow] = useState<string | null>(null);
+  // The comparison of editions belongs to the page: a row leaves the DOM when
+  // scrolled away or when its last finding goes.
+  const [comparing, setComparing] = useState<{ album: string; row: string } | null>(null);
+  const [compared, setCompared] = useState<string | null>(null);
   const [wanted, setWanted] = useState<Wanted | null>(null);
   const [focusRow, setFocusRow] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -784,6 +789,10 @@ export default function ReviewPage() {
                 highlightItem={namedRowId === r.id ? namedItem : null}
                 current={r.id === returnedItem}
                 onToggle={() => setOpenRow(openRow === r.id ? null : r.id)}
+                onCompare={() => {
+                  setCompared(r.id);
+                  setComparing({ album: r.album.albumId, row: r.id });
+                }}
                 onOpenAt={(item) => {
                   setOpenRow(r.id);
                   setWanted({ row: r.id, item, say: null });
@@ -1173,6 +1182,14 @@ export default function ReviewPage() {
         </div>
       </div>
 
+      <EditionsDialog
+        albumId={comparing?.album ?? null}
+        onClose={() => setComparing(null)}
+        fallbackFocus={() => {
+          if (compared !== null && rowIds.includes(compared)) setWanted({ row: compared, item: null, say: null });
+          else heading.current?.focus();
+        }}
+      />
       <DeleteConfirmDialog pending={pendingDelete} onClose={() => setPendingDelete(null)} />
       {bulk && bulk.view === key && (
         <BulkQuickFixDialog

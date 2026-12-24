@@ -30,6 +30,18 @@ const REQUEST_ACTION: Partial<Record<NextKind, string>> = {
   suggestion: "Review suggestion",
 };
 
+/** The edition is in doubt: the next thing to do is about which album this is,
+ *  or what its tags should say, or an assistant asks about it. */
+const offersComparison = ({ next, items }: AlbumDecision) =>
+  next.kind === "question" ||
+  (next.kind === "finding" &&
+    items.some(
+      (i) =>
+        i.type === "finding" &&
+        String(i.id) === next.ref &&
+        (i.checkId === "unidentified-album" || i.checkId === "tags-out-of-sync"),
+    ));
+
 const isWaiting = (i: RequestItem) => i.state !== "failed" && i.state !== "awaiting_review";
 
 export function ReviewAlbumRow({
@@ -41,6 +53,7 @@ export function ReviewAlbumRow({
   current,
   onToggle,
   onOpenAt,
+  onCompare,
   ctx,
   position,
   total,
@@ -56,6 +69,8 @@ export function ReviewAlbumRow({
   onToggle: () => void;
   /** Open the row at one of its items. */
   onOpenAt: (itemKey: string) => void;
+  /** Compare the album's editions; the page owns the dialog. */
+  onCompare: () => void;
   ctx: RowContext;
 }) {
   const itemsId = `review-row-${row.albumId}`;
@@ -148,6 +163,14 @@ export function ReviewAlbumRow({
           </button>
         </div>
       </div>
+      {expanded && offersComparison(row) && (
+        // In the opened row only: closed rows keep one height and one action.
+        <div className="border-t border-line px-3 py-2 bg-panel">
+          <button type="button" className={BUTTON} onClick={onCompare}>
+            Compare editions
+          </button>
+        </div>
+      )}
       {expanded && (
         <ExpandedItems id={itemsId} row={row} items={items} album={album} highlightItem={highlightItem} ctx={ctx} />
       )}

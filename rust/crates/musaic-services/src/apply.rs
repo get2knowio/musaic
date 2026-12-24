@@ -210,7 +210,7 @@ impl ApplyEvent {
 /// How a renumbered file's prefix is written: by the number part of the
 /// filename pattern the album's row is named by, so a renumber re-applies
 /// the pattern the user has defined.
-enum Numbering {
+pub(crate) enum Numbering {
     /// The settings could not be read: the track alone, two digits.
     Default,
     /// The pattern's leading number part; `None` when the pattern does not
@@ -225,7 +225,7 @@ enum Numbering {
 }
 
 impl Numbering {
-    fn for_album(conn: &Connection, album_id: &str, album_dir: &Path) -> Numbering {
+    pub(crate) fn for_album(conn: &Connection, album_id: &str, album_dir: &Path) -> Numbering {
         let Ok(templates) = musaic_fsops::plan::Templates::from_settings(conn) else {
             return Numbering::Default;
         };
@@ -251,7 +251,7 @@ impl Numbering {
         }
     }
 
-    fn number(&self, track: i64, file_disc: Option<i64>) -> Option<String> {
+    pub(crate) fn number(&self, track: i64, file_disc: Option<i64>) -> Option<String> {
         match self {
             Numbering::Default => musaic_tags::default_numbering(track, file_disc),
             Numbering::Pattern {

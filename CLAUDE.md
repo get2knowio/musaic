@@ -42,12 +42,12 @@ docs/                    design notes (desktop.md: the shell, packaging, quittin
 | `musaic-dsp` | Chromaprint fingerprints, duplicate-track clustering, ReplayGain (BS.1770) |
 | `musaic-bpm` | Tempo (BPM) detection |
 | `musaic-net` | Outbound HTTP: MusicBrainz, AcoustID and Cover Art Archive clients, pacing and retry, the public-HTTPS rule for cover downloads, replay transport for tests |
-| `musaic-resolve` | The metadata resolver rules as pure functions: AcoustID vote, name search acceptance, tracklist alignment, similarity |
+| `musaic-resolve` | The metadata resolver rules as pure functions: AcoustID vote, name search acceptance, tracklist alignment, similarity; the comparison of held editions with the files on disk (`compare.rs`) |
 | `musaic-events` | In-process event bus, the post-scan / bulk-run guard flags, the subscriber catalog, the SSE relay core |
 | `musaic-checks` | Health-check framework: `Check` trait, registry of the eight checks, findings runner, post-scan reruns, the inputs digest each completed run records (`inputs.rs`) |
-| `musaic-services` | Synchronous services: the album apply pipeline, library scan, fingerprinting and its pool, the background check sweep, analysis (BPM / ReplayGain), check fixes, library operations, the multi-disc conversion (`multi_disc_convert.rs`; a set kept in several folders: `multi_disc_gather.rs`) |
+| `musaic-services` | Synchronous services: the album apply pipeline, library scan, fingerprinting and its pool, the background check sweep, analysis (BPM / ReplayGain), check fixes, library operations, the multi-disc conversion (`multi_disc_convert.rs`; a set kept in several folders: `multi_disc_gather.rs`); the editions looked up this run, held in memory only (`editions.rs`), and the read-only plan of what choosing one would change (`change_plan.rs`) |
 | `musaic-ai` | Deterministic resolver synthesis and the old job's wire shape (`job_to_py`). There is no built-in model, worker or queue: what the resolver cannot settle becomes a research request in `musaic-db::delegated_work`, which an assistant the user added claims over MCP |
-| `musaic-app` | The application object without HTTP: builder, startup and shutdown, bus wiring, the research requests' host (`desktop_research.rs`: enqueue, review groups, the rename re-derivation), process log; the Claude Desktop connection (`agent/claude_desktop.rs`: readiness report, MCP bundle, private temporary file; `agent/skill_archive.rs`: the skill zip); and the **operations surface**, `musaic_app::ops` (one module per group: system, library, scan, settings, database, tags, analyze, apply, checks, fixes, jobs, review), where every user-visible action lives with its guard, validation order, events and follow-up notifications (`docs/operations.md`) |
+| `musaic-app` | The application object without HTTP: builder, startup and shutdown, bus wiring, the research requests' host (`desktop_research.rs`: enqueue, review groups, the rename re-derivation), process log; the Claude Desktop connection (`agent/claude_desktop.rs`: readiness report, MCP bundle, private temporary file; `agent/skill_archive.rs`: the skill zip); and the **operations surface**, `musaic_app::ops` (one module per group: system, library, scan, settings, database, tags, analyze, apply, checks, fixes, jobs, review, editions), where every user-visible action lives with its guard, validation order, events and follow-up notifications (`docs/operations.md`) |
 | `musaic-api` | The HTTP face on axum, an adapter over `musaic_app::ops`: every `/api` route parses its request (`lax`), calls one operation and renders the result (`render/`) and the `OpError` status; also SSE framing, Host/Origin check, launch-cookie gate; and a standalone server binary (`musaic-api`) used for UI development |
 | `musaic-commands` | The agent tool contract, a leaf crate (no db, app, axum or tokio): Claude Desktop's configuration file location, whose `musaic` entry it holds and where its extension is unpacked (`claude_desktop.rs`, shared by the CLI and the app); the 23 typed tools and their schemas, permission kinds and `decide`, error codes, the pairing proofs, the descriptor, the Events catalog and wire types (`events.rs`), the embedded work-delegation skill bundle (`skill.rs`; files under `skills/musaic-work-delegation/`), and the generated catalogs (`docs/agent-tools.{json,md}`, `docs/agent-events.{json,md}`) |
 | `musaic-mcp` | The MCP adapter over the registry, on `rmcp` (pinned `=3.11.0`): stdio, both the 2026-07-28 and 2025-11-25 profiles; Skills, Resources, the prompt and Events (`events/*` as custom requests, `events/stream` as notifications) |
@@ -277,6 +277,9 @@ never shows ghost rows.
   `musaic-fsops/src/multi_disc.rs` (`derive_conversion`; the plan itself is the pure
   `plan_conversion`). Read-only: no conversion is built yet.
 - Operations: `musaic-app/src/ops/checks.rs`; the HTTP routes over them: `musaic-api/src/routes/checks.rs`.
+- `POST /api/albums/{id}/editions/preview` → `musaic-services/src/change_plan.rs` (`derive`):
+  every value, path and collision is derived from the files, the album row and the held
+  edition at the time of asking; nothing of a plan is stored or applied.
 
 Use stored `detail` for labels only, never as the source of what to apply.
 
@@ -326,7 +329,12 @@ refetch already in flight (`cancelRefetch: false`). One thing no event refreshes
 answer to an album lookup the user asked for (`GET /api/albums/{id}/resolution`, which
 contacts MusicBrainz and stores the match): it is kept under `["album-lookup", id]`
 (`frontend/src/hooks/useAlbumResolution.ts`), outside the invalidation map, because the
-lookup's own `AlbumMbAnchorSet` would discard it and no event may start a lookup. Opening an
+lookup's own `AlbumMbAnchorSet` would discard it and no event may start a lookup. For the
+same reason of not moving things under the reader, the comparison of editions
+(`["album-editions", id]`) and its preview (`["album-editions-preview", …]`,
+`frontend/src/hooks/useAlbumEditions.ts`) are outside the map: events are passed to
+`frontend/src/lib/editionStale.ts`, which marks the open comparison out of date, and only
+"Refresh" asks again. Opening an
 album reads only what is held (`…/resolution/stored`). The UI's only starter of a scan is
 `frontend/src/lib/scanSession.ts`. Mutation
 handlers in the UI do not call `invalidateQueries`. Caches kept fresh this way use

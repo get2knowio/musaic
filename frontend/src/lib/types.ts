@@ -854,3 +854,160 @@ export type ApplyEvent =
   | { type: "updated_album"; album: Album }
   | { type: "removed_album"; id: string; path: string }
   | { type: "error"; detail: string };
+
+// --- Editions (compare and preview; nothing here writes) ---
+
+export type AlbumPresence = "present" | "missing";
+
+export interface EditionDiskFile {
+  file: string;
+  disc: number | null;
+  number: number | null;
+  title: string | null;
+  duration_s: number | null;
+}
+
+export type EditionReading = "complete" | "incomplete_copy" | "different_edition" | "cannot_tell";
+
+export type EditionReasonCode =
+  | "no_files"
+  | "album_missing"
+  | "files_unpaired"
+  | "numbers_ambiguous"
+  | "durations_differ"
+  | "all_longer"
+  | "all_shorter"
+  | "titles_differ"
+  | "tracklist_incomplete"
+  | "another_edition_matches"
+  | "missing_from_middle"
+  | "missing_from_end"
+  | "only_count";
+
+export type EditionUnknown = "date" | "durations" | "titles" | "artwork" | "country" | "format";
+
+export interface EditionComparison {
+  reading: EditionReading;
+  reasons: { code: EditionReasonCode; count: number | null }[];
+  paired: {
+    file: string;
+    disc: number;
+    number: number;
+    title_differs: boolean | null;
+    duration_diff_ms: number | null;
+  }[];
+  missing_on_disk: { disc: number; number: number; title: string | null }[];
+  extra_on_disk: string[];
+  disc_counts: { disc: number; edition: number; files: number }[];
+  unknown: EditionUnknown[];
+}
+
+export interface Edition {
+  release_id: string;
+  group_id: string;
+  title: string | null;
+  artist: string | null;
+  date: string | null;
+  country: string | null;
+  format: string | null;
+  labels: string[];
+  catalog_numbers: string[];
+  barcode: string | null;
+  tracklist_complete: boolean;
+  matches_hint: boolean;
+  tracks: { disc: number; number: number; position: number; title: string | null; duration_ms: number | null }[];
+  art: { state: "held" | "none" | "unknown"; reason: string | null };
+  comparison: EditionComparison;
+}
+
+/** `GET /api/albums/{id}/editions`: what is held now. */
+export interface HeldEditions {
+  album_id: string;
+  presence: AlbumPresence;
+  files: EditionDiskFile[];
+  stored_match: { group_id: string; release_id: string | null } | null;
+  compared_with: string | null;
+  owned_by_stored_match: null;
+  multi_disc: boolean;
+  research_waiting: boolean;
+  editions: Edition[];
+  indistinguishable: string[][];
+  revision: number;
+  looked_up_at: string | null;
+  truncated: { shown: number; total: number | null; reason: string | null } | null;
+}
+
+export type ChangeKindCode = "match" | "tags" | "cover" | "files";
+export type ChangeRowKind = "match" | "tag" | "cover" | "file";
+export type ChangeGroup = "verified" | "conflict" | "excluded";
+export type ChangeReasonCode =
+  | "rename_collision"
+  | "value_disagrees"
+  | "art_unavailable"
+  | "not_requested"
+  | "folder_rename_separate"
+  | "extra_file_untouched"
+  | "no_artwork"
+  | "research_proposal_waiting"
+  | "album_missing";
+export type ChangeSource = "edition" | "stored_match" | "files" | "collector";
+export type ChangeCertainty = "verified" | "likely" | "unknown";
+export type ChangeMark = "overwrite" | "rename" | "replacement";
+export type ChangeEffectKind =
+  | "tags"
+  | "rename"
+  | "embed_art"
+  | "write_sidecar"
+  | "remove_sidecar"
+  | "tags_sidecar";
+
+export interface PlanChange {
+  id: string;
+  kind: ChangeRowKind;
+  group: ChangeGroup;
+  reason: { code: ChangeReasonCode; with: string | null; detail: string | null } | null;
+  file: string | null;
+  field: string | null;
+  old: string | null;
+  new: string | null;
+  files: { file: string; old: string | null }[];
+  cover: {
+    embedded: boolean;
+    sidecars: string[];
+    new: { ref: string; mime: string; width: number | null; height: number | null } | null;
+  } | null;
+  source: ChangeSource;
+  certainty: ChangeCertainty;
+  marks: ChangeMark[];
+  effects: { what: ChangeEffectKind; before: string; after: string | null }[];
+  requires: string[];
+  inseparable: string | null;
+  ticked: boolean;
+}
+
+export interface RemovedChange {
+  id: string;
+  needed: string;
+  kind: ChangeRowKind;
+  field: string | null;
+  file: string | null;
+}
+
+/** `POST /api/albums/{id}/editions/preview`: what choosing an edition would change. */
+export interface ChangePlan {
+  album_id: string;
+  release_id: string;
+  presence: AlbumPresence;
+  folder: string;
+  kinds: ChangeKindCode[];
+  derived_from: string;
+  changes: PlanChange[];
+  removed: RemovedChange[];
+}
+
+export interface StagedCover {
+  token: string;
+  mime: string;
+  width: number | null;
+  height: number | null;
+}

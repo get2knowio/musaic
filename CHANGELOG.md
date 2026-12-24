@@ -15,6 +15,13 @@ Security.
 
 ### Added
 
+- **Compare editions** of an album, from its row in Review or its panel: "Which edition do you
+  own?" sets the editions MusicBrainz knows beside your files (release dates, track counts,
+  titles, lengths, artwork and what is missing), and shows exactly what choosing one would
+  change: old and new values and where each comes from, artwork, the files and cover files
+  touched and the names before and after. Looking editions up is its own button, and the
+  answer is kept until Musaic is closed. Nothing is written: no file, no saved match, no
+  request to an assistant.
 - **Skip for now** in Review puts a row aside until you leave Review; **Show skipped** brings
   it back.
 - **Connect Claude Desktop** and **Save the Musaic skill for Claude** in Settings, Assistants.

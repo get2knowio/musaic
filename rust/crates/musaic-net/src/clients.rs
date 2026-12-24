@@ -171,6 +171,23 @@ impl<T: Transport> MusicBrainzClient<T> {
             .timeout(MB_TIMEOUT)
     }
 
+    /// One page of a group's releases for the edition comparison (spec 013):
+    /// labels and catalog numbers too, 100 at a time. Not [`Self::browse_request`],
+    /// whose query is the replay key of recorded answers and what Tier 1
+    /// parses. The service may return fewer releases than asked when
+    /// recordings are included, so the caller advances `offset` by the number
+    /// received.
+    pub fn editions_request(release_group: &str, offset: usize) -> Request {
+        Request::get(MUSICBRAINZ, "/ws/2/release")
+            .query("release-group", release_group)
+            .query("fmt", "json")
+            .query("inc", "media+recordings+artist-credits+labels")
+            .query("limit", "100")
+            .query("offset", &offset.to_string())
+            .header("User-Agent", USER_AGENT)
+            .timeout(MB_TIMEOUT)
+    }
+
     /// `_earliest_release_year` (mb_lookup.py:758-768): the release listing
     /// without `inc`, asked when a search hit has no usable
     /// `first-release-date`. Same timeout as the search it follows.
