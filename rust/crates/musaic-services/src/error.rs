@@ -16,6 +16,8 @@ pub enum Subject {
     Job,
     Snapshot,
     Cover,
+    /// A save record.
+    Save,
 }
 
 /// Which "no library" it is.
@@ -66,6 +68,17 @@ pub enum Details {
     /// A bulk run confirmed for a number of findings that the check no longer
     /// has open: `open` is what there is now.
     OpenFindings { open: usize },
+    /// The album is Missing: nothing may be written to it (spec 014).
+    AlbumMissing,
+    /// What the approval was bound by is no longer so; the parts that differ.
+    Stale { changed: Vec<String> },
+    /// The request key is known with other content.
+    KeyReused,
+    /// The album has a writer now, or `unfinished` names the save that was
+    /// interrupted and is not yet accounted for.
+    AlbumBusy { unfinished: Option<String> },
+    /// The save belongs to another library.
+    OtherLibrary,
 }
 
 /// An operation's failure. Every variant carries `message`, a plain sentence
@@ -154,6 +167,27 @@ impl OpError {
             | OpError::Unavailable { message }
             | OpError::Internal { message }
             | OpError::Failed { message, .. } => message,
+        }
+    }
+
+    /// A refusal because of an album's own state.
+    pub fn conflict(details: Details) -> Self {
+        let message = match &details {
+            Details::AlbumMissing => "The album's folder is missing from the library.",
+            Details::Stale { .. } => {
+                "Something changed since this preview. Preview the changes again."
+            }
+            Details::KeyReused => "This approval was already used for other changes.",
+            Details::AlbumBusy { unfinished: None } => {
+                "Another change to this album is running. Try again when it finishes."
+            }
+            Details::AlbumBusy { .. } => "An interrupted save of this album is not finished yet.",
+            Details::OtherLibrary => "That save belongs to another library.",
+            _ => "The current state does not allow this.",
+        };
+        OpError::Conflict {
+            message: message.into(),
+            details: Some(details),
         }
     }
 

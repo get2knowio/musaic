@@ -29,6 +29,7 @@ use musaic_services::agent_changes::{self, ChangeInput};
 use musaic_services::agent_proposal::{self, apply_parts};
 use musaic_services::agent_read::{cached_row, file_facts, revision_of};
 use musaic_services::apply::{ApplyEvent, ApplyRequest, TagEvent, apply_album_changes};
+use musaic_services::error::Details;
 use musaic_services::gate::{Busy, WorkKind};
 use musaic_services::library_ops::{RenameParts, rename_album_to_templates};
 use sha2::{Digest, Sha256};
@@ -68,6 +69,16 @@ pub(crate) fn apply_guard(app: &App) -> Result<musaic_services::gate::WorkGuard,
             ),
             Busy::WorkRunning => ToolError::new(ToolErrorCode::Busy, "the app is busy"),
         })
+}
+
+/// The album's one writer (FR-015), for an agent's apply or undo.
+pub(crate) fn album_slot(
+    app: &App,
+    album_id: &str,
+) -> Result<musaic_services::gate::AlbumSlot, ToolError> {
+    app.gate()
+        .album_slot(&[album_id])
+        .ok_or_else(|| ToolError::new(ToolErrorCode::Busy, "the album is being saved"))
 }
 
 fn tidy_name(name: &str) -> String {
@@ -403,6 +414,7 @@ fn apply_validated(
     approval_id: Option<&str>,
     op_id: Option<&str>,
 ) -> Result<Report, ToolError> {
+    let _slot = album_slot(app, v.row.id())?;
     let lib = app.library_dir();
     let names: Vec<String> = file_facts(&v.row.album.path)
         .into_iter()
@@ -1245,6 +1257,11 @@ fn run_analysis(app: &App, op_id: &str, input: &AnalysisStartInput) -> Finished 
                             FileStatus::Failed
                         }
                     }
+                    // Another writer has the album: left as it is, and said.
+                    Err(crate::ops::OpError::Conflict {
+                        details: Some(Details::AlbumBusy { .. }),
+                        ..
+                    }) => FileStatus::Skipped,
                     _ => FileStatus::Failed,
                 }
             };

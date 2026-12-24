@@ -1,13 +1,20 @@
 //! Edition comparison and the change preview (spec 013). Nothing here writes a
 //! file, a row or a key, publishes an event or takes the work guard: an
-//! operation of this group that needed the guard would be a mistake. What an
-//! explicit lookup saw is held in memory only.
+//! operation of this group that needed the guard would be a mistake. The one
+//! thing a preview does first is account for an interrupted save of its album
+//! (spec 014), which is `album_saves.reconcile` and takes what that takes. What an
+//! explicit lookup saw is held in memory only. A preview carries the approval
+//! it would be saved under (spec 014); saving it is `album_saves.approve`.
 
 use musaic_net::preview::{PreviewError, check_public_url, fetch_preview};
 use musaic_resolve::compare::{Art, Compared, Comparison, DiskTrack, Edition, Reason, compare};
+use musaic_services::album_save;
+use musaic_services::album_save_record::SaveState;
 use musaic_services::albums::AlbumRow;
 use musaic_services::apply::MAX_COVER_UPLOAD_BYTES;
-use musaic_services::change_plan::{ChangePlan, Kind, PlanRequest, derive};
+use musaic_services::change_plan::{
+    Blocked, ChangePlan, Kind, PlanRequest, SaveRequest, derive, derive_save,
+};
 use musaic_services::editions::{LookupRequest, Truncated, disk_tracks, look_up};
 use musaic_services::library_ops;
 use musaic_services::settings_patch::CleanupMode;
@@ -87,6 +94,25 @@ pub struct PreviewRequest {
     pub kinds: Option<Vec<String>>,
     /// The token of a staged image to use as the cover.
     pub staged_art: Option<String>,
+    /// The `derived_from` of the preview on screen: when the state is no
+    /// longer that, the answer cannot be approved.
+    pub derived_from: Option<String>,
+    /// In place of an edition: the outstanding changes of this save (N4).
+    pub save: Option<String>,
+}
+
+/// The kinds a request names.
+pub(super) fn kinds_of(request: &PreviewRequest) -> Result<Vec<Kind>, OpError> {
+    match &request.kinds {
+        None => Ok(Kind::ALL.to_vec()),
+        Some(codes) => codes
+            .iter()
+            .map(|c| {
+                Kind::from_code(c)
+                    .ok_or_else(|| invalid("kinds", format!("{c} is not a kind of change")))
+            })
+            .collect(),
+    }
 }
 
 /// The `editions` operations.
@@ -256,16 +282,7 @@ impl Editions<'_> {
     /// What choosing a held edition would change. A read: it contacts nobody,
     /// writes nothing and publishes nothing.
     pub fn preview(&self, album_id: &str, request: &PreviewRequest) -> Result<ChangePlan, OpError> {
-        let kinds = match &request.kinds {
-            None => Kind::ALL.to_vec(),
-            Some(codes) => codes
-                .iter()
-                .map(|c| {
-                    Kind::from_code(c)
-                        .ok_or_else(|| invalid("kinds", format!("{c} is not a kind of change")))
-                })
-                .collect::<Result<_, _>>()?,
-        };
+        let kinds = kinds_of(request)?;
         if !request.ticked.is_empty() && !request.unticked.is_empty() {
             return Err(invalid(
                 "ticked",
@@ -273,6 +290,16 @@ impl Editions<'_> {
             ));
         }
         let library = library_ops::configured_library(self.app.library_dir())?;
+        // Opening an album accounts for its interrupted save first; one that
+        // cannot be accounted for yet blocks the preview below.
+        if let Some(cut) = self.unfinished_save(album_id)
+            && let Err(e) = self.app.ops().album_saves().reconcile(&cut)
+        {
+            musaic_log::warning(
+                "musaic.album_saves",
+                &format!("An interrupted save could not be accounted for: {e}"),
+            );
+        }
         let held = self.app.0.editions.snapshot(album_id).unwrap_or_default();
         let staged =
             match &request.staged_art {
@@ -306,9 +333,58 @@ impl Editions<'_> {
                 staged: staged.as_ref(),
                 held_revision: held.revision,
             };
-            let mut plans = derive(conn, &library, &[plan])?;
-            Ok(plans.remove(0))
+            let mut plan = match &request.save {
+                None => derive(conn, &library, &[plan])?.remove(0),
+                Some(save_id) => {
+                    let saves = &self.app.0.saves;
+                    let earlier = saves
+                        .get(save_id)
+                        .filter(|r| r.album.id == album_id)
+                        .ok_or_else(|| OpError::NotFound {
+                            what: Subject::Save,
+                            id: save_id.clone(),
+                            message: "Save not found".into(),
+                            details: None,
+                        })?;
+                    let kept = album_save::kept_cover(saves, save_id);
+                    derive_save(
+                        conn,
+                        &library,
+                        &SaveRequest {
+                            record: &earlier,
+                            album_id,
+                            unticked: &unticked,
+                            only: (manual || !ticked.is_empty()).then_some(&ticked),
+                            kept_cover: kept.as_ref(),
+                        },
+                    )?
+                }
+            };
+            if let Some(save_id) = self.unfinished_save(album_id) {
+                plan.unfinished_save = Some(save_id);
+                plan.blocked = Some(Blocked::SaveUnfinished);
+            } else if plan.blocked.is_none()
+                && request
+                    .derived_from
+                    .as_ref()
+                    .is_some_and(|d| *d != plan.derived_from)
+            {
+                plan.blocked = Some(Blocked::Stale);
+            }
+            if plan.blocked.is_some() {
+                plan.approval = None;
+            }
+            Ok(plan)
         })
+    }
+
+    fn unfinished_save(&self, album_id: &str) -> Option<String> {
+        self.app
+            .0
+            .saves
+            .open_save(album_id)
+            .filter(|r| r.state == SaveState::Unfinished)
+            .map(|r| r.save_id)
     }
 
     /// A held edition's art, or a staged image, by release id or token. Never

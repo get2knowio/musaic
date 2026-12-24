@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod album_saves;
 pub mod analyze;
 pub mod apply;
 pub mod checks;

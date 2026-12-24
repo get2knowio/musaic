@@ -24,7 +24,7 @@ use musaic_services::albums::AlbumRow;
 use musaic_services::apply::{ApplyEvent, RestoreRequest, TagEvent, apply_restore};
 use musaic_services::library_ops::{RenameParts, rename_album_with_plan};
 
-use super::run::{apply_guard, conn, record_activity};
+use super::run::{album_slot, apply_guard, conn, record_activity};
 use crate::App;
 use crate::ops::agent::{AgentError, ChangeRecord, UndoOutcome, album_label};
 
@@ -258,6 +258,7 @@ pub fn undo_change(app: &App, change_id: &str) -> Result<UndoOutcome, AgentError
         AgentError::Tool(ToolError::new(ToolErrorCode::NotFound, "no such change"))
     })?;
     let ready = check(app, &conn, &row).map_err(Blocked::into_error)?;
+    let _slot = album_slot(app, ready.album.id())?;
     // The saved copies are read before anything is written: a record whose
     // copies are gone refuses with nothing changed.
     let restore: RestoreRequest = agent_changes::restore_request(app.config_dir(), &ready.before)
@@ -339,6 +340,12 @@ pub fn undo_change(app: &App, change_id: &str) -> Result<UndoOutcome, AgentError
             }
         }
     }
+
+    // The restore writes under the album's new id: that writer too.
+    let _renamed = (album_id != ready.album.id())
+        .then(|| album_slot(app, &album_id))
+        .transpose()
+        .unwrap_or_default();
 
     // 2. Tags, pictures and cover files, by the names before the change. A
     // change that only renamed ran no apply, and neither does its undo.

@@ -2,6 +2,7 @@
 //! becomes a status (`contracts/errors.md`, rule 1: the status is a function of
 //! the variant).
 
+pub mod album_saves;
 pub mod analyze;
 pub mod apply;
 pub mod checks;
@@ -16,6 +17,8 @@ pub mod system;
 pub mod tags;
 
 use musaic_services::OpError;
+use musaic_services::error::Details;
+use serde_json::{Map, Value, json};
 
 use crate::http::ApiError;
 
@@ -46,10 +49,35 @@ impl From<OpError> for ApiError {
             return ApiError::internal(message);
         }
         let mut out = ApiError::new(status(&e), e.message());
+        out.extra = e.details().map(refusal_keys).unwrap_or_default();
         if let OpError::Refused { code, .. } = e {
             out.code = Some(code);
         }
         out
+    }
+}
+
+/// The body keys of an album save's refusals (`contracts/album-saves.md`);
+/// the other details are rendered by the routes that carry them.
+fn refusal_keys(details: &Details) -> Map<String, Value> {
+    let body = match details {
+        Details::AlbumMissing => json!({"reason": "album_missing"}),
+        Details::Stale { changed } => json!({"reason": "stale", "changed": changed}),
+        Details::KeyReused => json!({"reason": "key_reused"}),
+        Details::AlbumBusy { unfinished: None } => {
+            json!({"reason": "album_busy", "busy": "writer"})
+        }
+        Details::AlbumBusy {
+            unfinished: Some(save),
+        } => json!({"reason": "album_busy", "busy": "unfinished_save", "save_id": save}),
+        Details::OtherLibrary => json!({"reason": "other_library"}),
+        Details::Refusal(_) | Details::ExistingJob { .. } | Details::OpenFindings { .. } => {
+            json!({})
+        }
+    };
+    match body {
+        Value::Object(map) => map,
+        _ => Map::new(),
     }
 }
 

@@ -15,6 +15,8 @@ pub struct ApiError {
     pub detail: Value,
     /// A stable code sent beside `detail`, where the client acts on it.
     pub code: Option<String>,
+    /// Further body keys a typed refusal carries.
+    pub extra: serde_json::Map<String, Value>,
 }
 
 impl ApiError {
@@ -23,6 +25,7 @@ impl ApiError {
             status,
             detail: Value::String(detail.into()),
             code: None,
+            extra: Default::default(),
         }
     }
 
@@ -47,6 +50,7 @@ impl ApiError {
             status: 500,
             detail: Value::Null,
             code: None,
+            extra: Default::default(),
         }
     }
 }
@@ -84,6 +88,7 @@ impl IntoResponse for ApiError {
         if let Some(code) = self.code {
             body.insert("code".into(), code.into());
         }
+        body.extend(self.extra);
         json_value(self.status, &Value::Object(body))
     }
 }

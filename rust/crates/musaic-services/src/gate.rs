@@ -63,17 +63,20 @@ pub enum WorkKind {
     Analyze,
     CheckRun,
     QuickFixAll,
+    /// An approved save writing an album's files (spec 014).
+    AlbumSave,
     /// A short write (settings, tags, delete album, ...).
     Other,
 }
 
 impl WorkKind {
-    pub const ALL: [WorkKind; 6] = [
+    pub const ALL: [WorkKind; 7] = [
         WorkKind::Scan,
         WorkKind::Apply,
         WorkKind::Analyze,
         WorkKind::CheckRun,
         WorkKind::QuickFixAll,
+        WorkKind::AlbumSave,
         WorkKind::Other,
     ];
 
@@ -89,6 +92,7 @@ impl WorkKind {
             WorkKind::Analyze => "audio analysis",
             WorkKind::CheckRun => "a health check run",
             WorkKind::QuickFixAll => "a bulk quick fix",
+            WorkKind::AlbumSave => "saving changes to an album",
             WorkKind::Other => "a change to the library",
         }
     }
@@ -99,8 +103,10 @@ struct State {
     /// Writing work in progress.
     active: usize,
     /// `active` split by [`WorkKind`] (indexed by `WorkKind::index`).
-    kinds: [usize; 6],
+    kinds: [usize; 7],
     restoring: bool,
+    /// Albums with a writer ([`AlbumSlot`]).
+    albums: BTreeSet<String>,
     /// Reruns refused while the current restore runs.
     deferred: Option<DeferredRerun>,
 }
@@ -145,6 +151,24 @@ pub struct WorkGuard {
 #[derive(Debug)]
 #[must_use = "the gate is released when the guard is dropped"]
 pub struct RestoreGuard(Arc<WorkGate>);
+
+/// Held by the one writer of these albums' files (spec 014, FR-015): a save,
+/// or any other operation that writes them.
+#[derive(Debug)]
+#[must_use = "the albums are released when the slot is dropped"]
+pub struct AlbumSlot {
+    gate: Arc<WorkGate>,
+    ids: BTreeSet<String>,
+}
+
+impl Drop for AlbumSlot {
+    fn drop(&mut self) {
+        let mut s = self.gate.lock();
+        for id in &self.ids {
+            s.albums.remove(id);
+        }
+    }
+}
 
 /// Why the gate refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -221,6 +245,26 @@ impl WorkGate {
             gate: self.clone(),
             kind: WorkKind::CheckRun,
         })
+    }
+
+    /// The writer's place for every one of `ids`, or for none of them when
+    /// one already has a writer.
+    pub fn album_slot(self: &Arc<Self>, ids: &[&str]) -> Option<AlbumSlot> {
+        let mut s = self.lock();
+        if ids.iter().any(|id| s.albums.contains(*id)) {
+            return None;
+        }
+        let ids: BTreeSet<String> = ids.iter().map(|id| id.to_string()).collect();
+        s.albums.extend(ids.iter().cloned());
+        Some(AlbumSlot {
+            gate: self.clone(),
+            ids,
+        })
+    }
+
+    /// Whether this album has a writer now.
+    pub fn album_held(&self, id: &str) -> bool {
+        self.lock().albums.contains(id)
     }
 
     /// The hook a restore's end hands refused reruns to. Set once (later
@@ -360,5 +404,22 @@ mod tests {
         assert!(g.begin(WorkKind::QuickFixAll).is_err());
         drop(rg);
         assert_eq!(g.snapshot(), (0, false));
+    }
+
+    // One writer per album: all the asked albums or none, freed on drop.
+    #[test]
+    fn an_album_has_one_writer() {
+        let g = WorkGate::new();
+        let a = g.album_slot(&["a"]).unwrap();
+        assert!(g.album_held("a"));
+        assert!(g.album_slot(&["a"]).is_none());
+        assert!(g.album_slot(&["b", "a"]).is_none());
+        assert!(!g.album_held("b"), "nothing taken by a refused set");
+        let b = g.album_slot(&["b", "b"]).unwrap();
+        drop(a);
+        assert!(!g.album_held("a"));
+        assert!(g.album_held("b"));
+        drop(b);
+        assert!(!g.album_held("b"));
     }
 }

@@ -10,6 +10,9 @@
 //! needs research ([`crate::check_fixes::FixOutcome::NeedsAiJob`]) the host
 //! makes the research request.
 
+use std::sync::Arc;
+
+use crate::gate::WorkGate;
 use std::path::Path;
 
 use musaic_checks::CheckEnv;
@@ -47,6 +50,8 @@ pub struct FixHost<'a> {
     /// `_now_iso()` from the host clock (also the trash stamp's source).
     pub now_iso: &'a dyn Fn() -> String,
     pub track_order: TrackOrder,
+    /// Where each album's one writer is claimed.
+    pub gate: Option<&'a Arc<WorkGate>>,
 }
 
 /// Run `f` with the [`FixEnv`] assembled from `host`.
@@ -63,6 +68,7 @@ pub fn with_fix_env<T>(host: FixHost<'_>, f: impl FnOnce(&mut FixEnv<'_>) -> T) 
         config_dir,
         now_iso,
         track_order,
+        gate,
     } = host;
     let app_sources = AppFixSources {
         parts,
@@ -88,6 +94,7 @@ pub fn with_fix_env<T>(host: FixHost<'_>, f: impl FnOnce(&mut FixEnv<'_>) -> T) 
         now: &now,
         trash_stamp: &stamp,
         track_order,
+        gate,
     };
     f(&mut env)
 }

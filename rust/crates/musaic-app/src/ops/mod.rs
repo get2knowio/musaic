@@ -4,6 +4,7 @@
 //! `specs/001-operations-without-http/contracts/operations-surface.md`.
 
 pub mod agent;
+pub mod album_saves;
 pub mod analyze;
 pub mod apply;
 pub mod checks;
@@ -71,6 +72,9 @@ impl Ops {
     }
     pub fn editions(&self) -> editions::Editions<'_> {
         editions::Editions { app: &self.app }
+    }
+    pub fn album_saves(&self) -> album_saves::AlbumSaves<'_> {
+        album_saves::AlbumSaves { app: &self.app }
     }
     pub fn agent(&self) -> agent::Agent<'_> {
         agent::Agent { app: &self.app }

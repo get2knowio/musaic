@@ -206,5 +206,20 @@ pub fn plan(p: &ChangePlan) -> Value {
         "derived_from": p.derived_from,
         "changes": p.changes.iter().map(change).collect::<Vec<_>>(),
         "removed": p.removed.iter().map(removed).collect::<Vec<_>>(),
+        "approval": p.approval.as_ref().map(|a| json!({
+            "library": a.library,
+            "files": a.files,
+            "settings": a.settings,
+            "evidence": a.evidence,
+            "selection": a.selection,
+        })),
+        "effects": {
+            "catalog": p.effects.catalog,
+            "tags": p.effects.tags,
+            "names": p.effects.names,
+            "beside": p.effects.beside,
+        },
+        "blocked": p.blocked.map(|b| b.code()),
+        "unfinished_save": p.unfinished_save,
     })
 }

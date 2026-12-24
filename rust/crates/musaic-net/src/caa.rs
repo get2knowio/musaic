@@ -57,6 +57,12 @@ pub fn release_front_url(release: &str) -> String {
     format!("{CAA}/release/{release}/front-500")
 }
 
+/// The same front cover at full size: what a save writes (spec 014), where
+/// the preview showed the thumbnail.
+pub fn release_full_front_url(release: &str) -> String {
+    format!("{CAA}/release/{release}/front")
+}
+
 /// `find_release`'s timeout, which `_head_cover` inherits (mb_lookup.py:266).
 pub const CAA_TIMEOUT: Duration = MB_TIMEOUT;
 /// `tags.download_cover(timeout=30)` (tags.py:373).
@@ -293,6 +299,17 @@ impl<T: Transport> CoverArtClient<T> {
                 mime: p.mime,
             })
             .map_err(CoverError::from)
+    }
+
+    /// The full-size front of a release, for a save. The caller passes only
+    /// an id shaped like an MBID.
+    pub fn full_front(&self, release: &str) -> Result<CoverImage, CoverError> {
+        let url = release_full_front_url(release);
+        self.fetch(&format!(
+            "{}{}",
+            self.origin,
+            url.strip_prefix(CAA).unwrap_or(&url)
+        ))
     }
 
     /// Download a cover under the public-image rule (module docs):

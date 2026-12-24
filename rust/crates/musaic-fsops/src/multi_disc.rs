@@ -1357,7 +1357,7 @@ pub fn digest_shared_strays(facts: &mut [MemberFacts], dirs: &[PathBuf]) {
 /// A name the rename code gives a file while it moves it
 /// (`fsutil::temp_name`): `.<name>.renaming.tmp`, `.<name>.renaming.<n>.tmp`
 /// or `.musaic-<n>.tmp`.
-fn is_rename_temp(name: &str) -> bool {
+pub fn is_rename_temp(name: &str) -> bool {
     let Some(rest) = name.strip_prefix('.') else {
         return false;
     };

@@ -163,6 +163,8 @@ pub struct ConvertEnv<'a> {
     /// Told what a long conversion is doing: what an operation's sink is fed
     /// from.
     pub on_progress: Option<&'a dyn Fn(ConvertProgress)>,
+    /// Where the writer of each album of the set is claimed (FR-015).
+    pub gate: &'a std::sync::Arc<crate::gate::WorkGate>,
 }
 
 /// What a long conversion is doing: the step it is in and how far along.
@@ -296,6 +298,27 @@ pub(crate) fn db(e: impl std::fmt::Display) -> Refusal {
     Refusal::new(500, "other", format!("Database error: {e}"))
 }
 
+/// The writer of every album of the set, or none.
+pub(crate) fn claim_set(
+    gate: &std::sync::Arc<crate::gate::WorkGate>,
+    album_id: &str,
+    preview: Option<&ConversionPreview>,
+) -> Result<crate::gate::AlbumSlot, Refusal> {
+    let mut ids = vec![album_id];
+    if let Some(p) = preview {
+        ids.extend(p.plan.tracks.iter().map(|t| t.album_id.as_str()));
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    gate.album_slot(&ids).ok_or_else(|| {
+        Refusal::new(
+            409,
+            "album_busy",
+            "This album is being saved, so nothing was changed. Try again when the save ends.",
+        )
+    })
+}
+
 /// The plan's blockers as the preview lists them.
 pub fn blockers_json(p: &ConversionPreview) -> Value {
     Value::Array(
@@ -360,6 +383,7 @@ pub fn convert(env: &mut ConvertEnv<'_>, finding_id: i64, digest: &str) -> Resul
             "This album is no longer in the library, so nothing was converted.",
         ));
     };
+    let _slots = claim_set(env.gate, &album_id, Some(&preview))?;
     match preview.state {
         PreviewState::OneFolder | PreviewState::Folders => {}
         PreviewState::Incomplete | PreviewState::NotASet => {

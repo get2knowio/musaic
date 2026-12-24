@@ -22,8 +22,10 @@ use musaic_tags::sidecar::COMPETING_COVER_FILES;
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 
+use crate::album_save_record::{Held, Outcome, SaveRecord, SourceRef, Step, StepGroup};
 use crate::albums::AlbumRow;
 use crate::apply::Numbering;
+use crate::approval::{Parts, files_digest, process_id};
 use crate::editions::{StagedArt, disk_tracks};
 use crate::error::{OpError, Subject};
 use crate::sources::cached_album;
@@ -184,6 +186,70 @@ pub struct Removed {
     pub file: Option<String>,
 }
 
+/// What an approval of a preview is bound by: one lower-case hex SHA-256 per
+/// part of the state read (spec 014, data-model.md).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Approval {
+    pub library: String,
+    pub files: String,
+    pub settings: String,
+    pub evidence: String,
+    pub selection: String,
+}
+
+impl Approval {
+    fn parts(&self) -> [(&'static str, &str); 5] {
+        [
+            ("library", &self.library),
+            ("files", &self.files),
+            ("settings", &self.settings),
+            ("evidence", &self.evidence),
+            ("selection", &self.selection),
+        ]
+    }
+
+    /// The names of the parts that are not as in `other`.
+    pub fn differing(&self, other: &Approval) -> Vec<&'static str> {
+        self.parts()
+            .iter()
+            .zip(other.parts())
+            .filter(|(a, b)| a.1 != b.1)
+            .map(|(a, _)| a.0)
+            .collect()
+    }
+}
+
+/// How much of each kind the selected changes affect: the match, the music
+/// files whose tags or picture are written, the files renamed, and the files
+/// beside the music written or removed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Effects {
+    pub catalog: usize,
+    pub tags: usize,
+    pub names: usize,
+    pub beside: usize,
+}
+
+/// Why a preview cannot be approved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Blocked {
+    AlbumMissing,
+    SaveUnfinished,
+    Stale,
+    NothingSelected,
+}
+
+impl Blocked {
+    pub fn code(self) -> &'static str {
+        match self {
+            Blocked::AlbumMissing => "album_missing",
+            Blocked::SaveUnfinished => "save_unfinished",
+            Blocked::Stale => "stale",
+            Blocked::NothingSelected => "nothing_selected",
+        }
+    }
+}
+
 /// One album's plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChangePlan {
@@ -197,6 +263,16 @@ pub struct ChangePlan {
     pub derived_from: String,
     pub changes: Vec<Change>,
     pub removed: Vec<Removed>,
+    /// Absent exactly when `blocked` says why.
+    pub approval: Option<Approval>,
+    pub effects: Effects,
+    pub blocked: Option<Blocked>,
+    /// The interrupted save that must be accounted for before this album is
+    /// previewed for approval again (set by the host, which holds the records).
+    pub unfinished_save: Option<String>,
+    /// The names `approval.files` is over: every file a selected change
+    /// touches, and the folder's cover files.
+    pub touched: BTreeSet<String>,
 }
 
 /// What one album's plan is asked for.
@@ -334,6 +410,121 @@ fn digest(f: &Facts, held_revision: u64) -> String {
         part(&format!("{} {} {}", e.is_file, e.len, e.mtime));
     }
     hex_encode(&h.finalize())[..32].to_string()
+}
+
+/// What the selected changes affect.
+fn effects_of(changes: &[Change]) -> Effects {
+    let mut tags = BTreeSet::new();
+    let mut names = BTreeSet::new();
+    let mut beside = BTreeSet::new();
+    let mut catalog = 0;
+    for c in changes.iter().filter(|c| c.ticked) {
+        catalog += usize::from(c.kind == ChangeKind::Match);
+        for e in &c.effects {
+            match e.what {
+                EffectKind::Tags | EffectKind::EmbedArt => tags.insert(&e.before),
+                EffectKind::Rename => names.insert(&e.before),
+                EffectKind::WriteSidecar | EffectKind::RemoveSidecar | EffectKind::TagsSidecar => {
+                    beside.insert(&e.before)
+                }
+            };
+        }
+    }
+    Effects {
+        catalog,
+        tags: tags.len(),
+        names: names.len(),
+        beside: beside.len(),
+    }
+}
+
+/// Every file a selected change touches, and the folder's cover files.
+fn touched(f: &Facts, changes: &[Change]) -> BTreeSet<String> {
+    let mut touched: BTreeSet<String> = f
+        .entries
+        .iter()
+        .filter(|e| e.is_file && (e.name == COVER_SIDECAR || is_cover_sidecar_name(&e.name)))
+        .map(|e| e.name.clone())
+        .collect();
+    for e in changes.iter().filter(|c| c.ticked).flat_map(|c| &c.effects) {
+        touched.insert(e.before.clone());
+    }
+    touched
+}
+
+/// The five digests of the state `plan` was derived from (data-model.md).
+/// The library part of an approval: the library's epoch (a switch or a restore
+/// starts another) and the album.
+pub(crate) fn library_digest(conn: &Connection, album_id: &str) -> Result<String, OpError> {
+    let mut library = Parts::default();
+    library
+        .add(musaic_db::delegated_work::epoch(conn)?)
+        .add(album_id);
+    Ok(library.hex())
+}
+
+/// What the values of a plan came from, for its approval.
+struct Evidence<'a> {
+    album_id: &'a str,
+    /// The release, or the save whose outstanding changes these are.
+    source: &'a str,
+    held_revision: u64,
+    staged: Option<&'a StagedArt>,
+    art: Option<&'a Art>,
+}
+
+fn approval(
+    conn: &Connection,
+    f: &Facts,
+    from: &Evidence<'_>,
+    plan: &ChangePlan,
+) -> Result<Approval, OpError> {
+    let selected: Vec<&Change> = {
+        let mut v: Vec<&Change> = plan.changes.iter().filter(|c| c.ticked).collect();
+        v.sort_by(|a, b| a.id.cmp(&b.id));
+        v
+    };
+
+    let files = files_digest(&f.dir, &plan.touched).map_err(|_| unreadable())?;
+
+    let mut settings = Parts::default();
+    settings.add(format!("{:?}", f.templates)).add(format!(
+        "{:?}",
+        Numbering::for_album(conn, from.album_id, &f.dir)
+    ));
+
+    let mut evidence = Parts::default();
+    evidence
+        .add(process_id())
+        .add(from.source)
+        .add(from.held_revision.to_string())
+        .add(format!("{:?}", f.stored));
+
+    let mut selection = Parts::default();
+    for c in &selected {
+        selection.add(&c.id).add(format!(
+            "{:?} {:?} {:?} {:?} {:?} {:?}",
+            c.file, c.field, c.old, c.new, c.files, c.effects
+        ));
+        let Some(cover) = c.cover.as_ref().and_then(|c| c.new.as_ref()) else {
+            continue;
+        };
+        selection.add(&cover.reference);
+        // What was shown: the collector's image, or the edition's thumbnail.
+        match (from.staged, from.art) {
+            (Some(s), _) => selection.add(&s.bytes),
+            (None, Some(Art::Held { bytes, .. })) => selection.add(bytes),
+            (None, _) => &mut selection,
+        };
+    }
+
+    Ok(Approval {
+        library: library_digest(conn, from.album_id)?,
+        files,
+        settings: settings.hex(),
+        evidence: evidence.hex(),
+        selection: selection.hex(),
+    })
 }
 
 fn change_id(request: &PlanRequest<'_>, kind: &str, file: &str, field: &str) -> String {
@@ -926,10 +1117,16 @@ fn plan_one(
         derived_from: digest(&f, request.held_revision),
         changes: Vec::new(),
         removed: Vec::new(),
+        approval: None,
+        effects: Effects::default(),
+        blocked: None,
+        unfinished_save: None,
+        touched: BTreeSet::new(),
     };
     if f.missing {
         let c = row_of(request, ChangeKind::File, None, None);
         plan.changes.push(left_out(c, Reason::AlbumMissing));
+        plan.blocked = Some(Blocked::AlbumMissing);
         return Ok(plan);
     }
     let Candidates { changes, renames } = candidates(conn, &f, request, chosen)?;
@@ -986,6 +1183,20 @@ fn plan_one(
         plan.changes.push(c);
     }
     collisions(&f, &mut plan.changes, &renames);
+    plan.effects = effects_of(&plan.changes);
+    if plan.changes.iter().any(|c| c.ticked) {
+        plan.touched = touched(&f, &plan.changes);
+        let from = Evidence {
+            album_id: request.album_id,
+            source: request.release_id,
+            held_revision: request.held_revision,
+            staged: request.staged,
+            art: Some(&request.editions[chosen].art),
+        };
+        plan.approval = Some(approval(conn, &f, &from, &plan)?);
+    } else {
+        plan.blocked = Some(Blocked::NothingSelected);
+    }
     Ok(plan)
 }
 
@@ -999,4 +1210,336 @@ pub fn derive(
         .iter()
         .map(|r| plan_one(conn, library_dir, r))
         .collect()
+}
+
+/// What to derive the outstanding changes of an earlier save from (N4).
+#[derive(Debug)]
+pub struct SaveRequest<'a> {
+    pub record: &'a SaveRecord,
+    pub album_id: &'a str,
+    pub unticked: &'a BTreeSet<String>,
+    /// When given, nothing is ticked but these.
+    pub only: Option<&'a BTreeSet<String>>,
+    /// The new picture the save kept, when it got as far as fetching it.
+    pub kept_cover: Option<&'a StagedArt>,
+}
+
+/// The release the save `record` was approved from.
+pub fn release_of(record: &SaveRecord) -> Option<&str> {
+    record.sources.iter().find_map(|s| match s {
+        SourceRef::Edition { release_id } => Some(release_id.as_str()),
+        SourceRef::Save { .. } => None,
+    })
+}
+
+/// One change of the earlier save, with the steps of it that did not succeed.
+struct Left<'a> {
+    id: &'a str,
+    steps: Vec<&'a Step>,
+}
+
+impl Left<'_> {
+    fn unverified(&self) -> bool {
+        self.steps
+            .iter()
+            .any(|s| s.outcome == Some(Outcome::Unverified))
+    }
+}
+
+/// The changes of `record` that are not known to be saved, against the files
+/// as they are now. What was saved and what was unticked is not among them; a
+/// change that was left unverified starts unticked.
+pub fn derive_save(
+    conn: &Connection,
+    library_dir: &str,
+    request: &SaveRequest<'_>,
+) -> Result<ChangePlan, OpError> {
+    let record = request.record;
+    let f = facts(conn, library_dir, request.album_id)?;
+    let release = release_of(record).unwrap_or_default().to_string();
+    let mut plan = ChangePlan {
+        album_id: request.album_id.to_string(),
+        release_id: release.clone(),
+        missing: f.missing,
+        folder: f.row.album.dir_name.clone(),
+        kinds: Kind::ALL.to_vec(),
+        derived_from: digest(&f, 0),
+        changes: Vec::new(),
+        removed: Vec::new(),
+        approval: None,
+        effects: Effects::default(),
+        blocked: None,
+        unfinished_save: None,
+        touched: BTreeSet::new(),
+    };
+    if f.missing {
+        plan.blocked = Some(Blocked::AlbumMissing);
+        return Ok(plan);
+    }
+    let names: Vec<String> = disk_tracks(&f.row.album.path)
+        .into_iter()
+        .map(|d| d.file)
+        .collect();
+    let metas = read_metas(&f.dir, &names);
+    if names.is_empty() || metas.len() != names.len() {
+        return Err(unreadable());
+    }
+    // A file's name now, by the name it had when the save was made.
+    let renamed: BTreeMap<&str, &str> = record
+        .steps
+        .iter()
+        .filter(|s| s.group == StepGroup::Names && s.outcome == Some(Outcome::Confirmed))
+        .filter_map(|s| match (&s.file, &s.intended) {
+            (Some(from), Held::Name(to)) => Some((from.as_str(), to.as_str())),
+            _ => None,
+        })
+        .collect();
+    let now_named = |file: &str| -> String { (*renamed.get(file).unwrap_or(&file)).to_string() };
+    let by_name: BTreeMap<&str, &FlacMeta> = metas.iter().map(|(n, m)| (n.as_str(), m)).collect();
+
+    let mut left: Vec<Left<'_>> = Vec::new();
+    for s in &record.steps {
+        if s.outcome == Some(Outcome::Confirmed) {
+            continue;
+        }
+        // The tags beside the music follow their renames.
+        if matches!(s.group, StepGroup::Beside) && s.field.as_deref() != Some("cover") {
+            continue;
+        }
+        let Some(id) = s.change_ids.first() else {
+            continue;
+        };
+        match left.iter_mut().find(|l| l.id == id) {
+            Some(l) => l.steps.push(s),
+            None => left.push(Left { id, steps: vec![s] }),
+        }
+    }
+
+    let mut needs: Vec<String> = Vec::new();
+    let mut unverified: BTreeSet<String> = BTreeSet::new();
+    let mut changes: Vec<Change> = Vec::new();
+    let blank = |id: &str, kind: ChangeKind, file: Option<String>, field: Option<String>| Change {
+        id: id.to_string(),
+        kind,
+        group: Group::Verified,
+        reason: None,
+        file,
+        field,
+        old: None,
+        new: None,
+        files: Vec::new(),
+        cover: None,
+        source: Source::Files,
+        certainty: Certainty::Unknown,
+        marks: Vec::new(),
+        effects: Vec::new(),
+        requires: Vec::new(),
+        inseparable: None,
+        ticked: true,
+    };
+    // The match first: the rest needs it.
+    left.sort_by_key(|l| l.steps.iter().all(|s| s.group != StepGroup::Catalog));
+    for l in &left {
+        if l.unverified() {
+            unverified.insert(l.id.to_string());
+        }
+        let first = l.steps[0];
+        if first.group == StepGroup::Catalog {
+            let current = f.stored.as_ref().and_then(|(_, r)| r.clone());
+            if current.as_deref() != Some(release.as_str()) {
+                let mut c = blank(l.id, ChangeKind::Match, None, None);
+                c.old = current;
+                c.new = Some(release.clone());
+                needs.push(c.id.clone());
+                changes.push(c);
+            }
+            continue;
+        }
+        if first.field.as_deref() == Some("cover") {
+            if let Some(c) = cover_left(&f, request, l, &release, &now_named, &by_name, &blank) {
+                changes.push(c);
+            }
+            continue;
+        }
+        let tag_steps: Vec<&&Step> = l
+            .steps
+            .iter()
+            .filter(|s| s.group == StepGroup::Tags)
+            .collect();
+        let album_wide = tag_steps.iter().any(|s| s.album_wide);
+        let file = l
+            .steps
+            .iter()
+            .find_map(|s| s.file.as_deref())
+            .map(now_named);
+        let mut c = blank(
+            l.id,
+            ChangeKind::Tag,
+            (!album_wide).then(|| file.clone()).flatten(),
+            tag_steps.first().and_then(|s| s.field.clone()),
+        );
+        for s in &tag_steps {
+            let (Some(name), Some(key), Some(new)) = (&s.file, &s.key, &s.new) else {
+                continue;
+            };
+            let name = now_named(name);
+            let Some(meta) = by_name.get(name.as_str()) else {
+                continue;
+            };
+            let values: Vec<&str> = meta.values(key).collect();
+            if values == [new.as_str()] {
+                continue;
+            }
+            let shown = (!values.is_empty()).then(|| values.join("; "));
+            if shown.is_some() {
+                c.marks = vec![Mark::Overwrite];
+            }
+            c.old = c.old.take().or_else(|| shown.clone());
+            c.new = Some(new.clone());
+            c.effects.push(effect(EffectKind::Tags, &name, None));
+            c.files.push(FileValue {
+                file: name,
+                old: shown,
+            });
+        }
+        if !album_wide {
+            c.files.clear();
+        }
+        for s in l.steps.iter().filter(|s| s.group == StepGroup::Names) {
+            let (Some(from), Some(to)) = (&s.file, &s.new) else {
+                continue;
+            };
+            let from = now_named(from);
+            if !names.contains(&from) || from == *to {
+                continue;
+            }
+            if c.effects.is_empty() {
+                c = blank(l.id, ChangeKind::File, Some(from.clone()), None);
+                c.old = Some(from.clone());
+                c.new = Some(to.clone());
+            }
+            c.marks.push(Mark::Rename);
+            c.effects.push(effect(EffectKind::Rename, &from, Some(to)));
+            if f.my_tags {
+                c.effects
+                    .push(effect(EffectKind::TagsSidecar, TAGS_SIDECAR, None));
+            }
+        }
+        if !c.effects.is_empty() {
+            changes.push(c);
+        }
+    }
+
+    for mut c in changes {
+        if c.kind != ChangeKind::Match {
+            c.requires = needs.clone();
+        }
+        c.ticked = match request.only {
+            Some(only) => only.contains(&c.id),
+            None => !request.unticked.contains(&c.id) && !unverified.contains(&c.id),
+        };
+        plan.changes.push(c);
+    }
+    let ticked: BTreeSet<String> = plan
+        .changes
+        .iter()
+        .filter(|c| c.ticked)
+        .map(|c| c.id.clone())
+        .collect();
+    for c in &mut plan.changes {
+        if c.requires.iter().any(|r| !ticked.contains(r)) {
+            c.ticked = false;
+        }
+    }
+    plan.effects = effects_of(&plan.changes);
+    if plan.changes.iter().any(|c| c.ticked) {
+        plan.touched = touched(&f, &plan.changes);
+        let source = format!("save:{}", record.save_id);
+        let from = Evidence {
+            album_id: request.album_id,
+            source: &source,
+            held_revision: 0,
+            staged: request.kept_cover,
+            art: None,
+        };
+        plan.approval = Some(approval(conn, &f, &from, &plan)?);
+    } else {
+        plan.blocked = Some(Blocked::NothingSelected);
+    }
+    Ok(plan)
+}
+
+/// An empty change of a kind, ticked, from the files.
+type Blank = dyn Fn(&str, ChangeKind, Option<String>, Option<String>) -> Change;
+
+/// The cover change still to be made: the files without the new picture, the
+/// file beside them, and the other cover files still there.
+fn cover_left(
+    f: &Facts,
+    request: &SaveRequest<'_>,
+    left: &Left<'_>,
+    release: &str,
+    now_named: &dyn Fn(&str) -> String,
+    by_name: &BTreeMap<&str, &FlacMeta>,
+    blank: &Blank,
+) -> Option<Change> {
+    let mut c = blank(left.id, ChangeKind::Cover, None, None);
+    for s in &left.steps {
+        let Some(file) = &s.file else { continue };
+        match s.group {
+            StepGroup::Tags => {
+                let name = now_named(file);
+                if by_name.contains_key(name.as_str()) {
+                    c.effects.push(effect(EffectKind::EmbedArt, &name, None));
+                }
+            }
+            StepGroup::Beside if file == COVER_SIDECAR => {
+                c.effects.push(effect(EffectKind::WriteSidecar, file, None));
+            }
+            StepGroup::Beside if f.entries.iter().any(|e| &e.name == file) => {
+                c.effects
+                    .push(effect(EffectKind::RemoveSidecar, file, None));
+            }
+            _ => {}
+        }
+    }
+    if c.effects.is_empty() {
+        return None;
+    }
+    let new = match request.kept_cover {
+        Some(s) => {
+            c.source = Source::Collector;
+            NewCover {
+                reference: s.token.clone(),
+                mime: s.mime.clone(),
+                width: None,
+                height: None,
+            }
+        }
+        None => {
+            c.source = Source::Edition;
+            NewCover {
+                reference: release.to_string(),
+                mime: "image/jpeg".into(),
+                width: None,
+                height: None,
+            }
+        }
+    };
+    let sidecars: Vec<String> = f
+        .entries
+        .iter()
+        .filter(|e| e.is_file && (e.name == COVER_SIDECAR || is_cover_sidecar_name(&e.name)))
+        .map(|e| e.name.clone())
+        .collect();
+    let embedded = by_name.values().any(|m| m.picture_count > 0);
+    if embedded || !sidecars.is_empty() {
+        c.marks.push(Mark::Replacement);
+    }
+    c.cover = Some(CoverState {
+        embedded,
+        sidecars,
+        new: Some(new),
+    });
+    Some(c)
 }

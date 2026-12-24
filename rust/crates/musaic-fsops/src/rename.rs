@@ -345,6 +345,29 @@ fn spelled_on_disk(dir: &Path, name: &str) -> PathBuf {
         .unwrap_or(path)
 }
 
+/// The temporary names a two-pass rename of `names` within `dir` will use,
+/// chosen before anything moves so that a record can name them (spec 014,
+/// N20): none in use, no two alike.
+pub fn temp_names(dir: &Path, names: &[String]) -> std::io::Result<Vec<String>> {
+    let mut chosen: Vec<String> = Vec::new();
+    for name in names {
+        let free = (1..1000)
+            .map(|n| temp_name(name, n))
+            .find(|t| !chosen.contains(t) && std::fs::symlink_metadata(dir.join(t)).is_err())
+            .ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no free temporary name")
+            })?;
+        chosen.push(free);
+    }
+    Ok(chosen)
+}
+
+/// One step of such a rename: move a file within its folder, never onto
+/// another one.
+pub fn move_in_place(src: &Path, dst: &Path) -> std::io::Result<()> {
+    rename_noclobber(src, dst)
+}
+
 /// A free temporary name next to `old`: `.<name>.renaming.tmp`, then
 /// `.<name>.renaming.<n>.tmp`; moved there without replacing anything.
 fn stage(old: &Path) -> std::io::Result<PathBuf> {

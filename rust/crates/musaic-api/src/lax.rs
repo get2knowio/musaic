@@ -120,6 +120,7 @@ pub fn unprocessable(errors: Vec<Value>) -> ApiError {
         status: 422,
         detail: Value::Array(errors),
         code: None,
+        extra: Default::default(),
     }
 }
 

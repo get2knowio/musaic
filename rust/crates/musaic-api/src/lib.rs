@@ -60,8 +60,8 @@ pub use state::{
 pub use work::WorkSnapshot;
 
 use routes::{
-    agent, analyze, apply, checks, editions, fixes, jobs, library, preview, review, settings,
-    system, tags,
+    agent, album_saves, analyze, apply, checks, editions, fixes, jobs, library, preview, review,
+    settings, system, tags,
 };
 
 /// Python app routes registered as `501 Not Implemented` (method, path in the
@@ -182,6 +182,36 @@ pub const EXTRA_ROUTES: &[(&str, &str, &str)] = &[
         "GET",
         REVIEW_ROUTE,
         "what needs the user, one row per album, read in one snapshot for Review, the navigation and the scan sentence (spec 011); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::album_saves::APPROVE_ROUTE,
+        "save what a preview showed, once per request key (spec 014); not a route of the Python app",
+    ),
+    (
+        "GET",
+        routes::album_saves::CURRENT_ROUTE,
+        "the album's running or unfinished save (spec 014); not a route of the Python app",
+    ),
+    (
+        "GET",
+        routes::album_saves::LIST_ROUTE,
+        "the saves kept, newest first (spec 014); not a route of the Python app",
+    ),
+    (
+        "GET",
+        routes::album_saves::SAVE_ROUTE,
+        "one save and what became of each change (spec 014); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::album_saves::RECONCILE_ROUTE,
+        "account for an interrupted save from the files (spec 014); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::album_saves::DISMISS_ROUTE,
+        "mark an ended save as seen (spec 014); not a route of the Python app",
     ),
     (
         "GET",
@@ -576,6 +606,25 @@ fn routes() -> (Router<AppState>, Vec<RouteRow>) {
         .route(
             "/api/albums/{album_id}/analyze/stream",
             post(analyze::analyze_stream),
+        )
+        // Not Python app routes: approved saves ([`EXTRA_ROUTES`]).
+        .route(
+            routes::album_saves::APPROVE_ROUTE,
+            post(album_saves::approve),
+        )
+        .route(
+            routes::album_saves::CURRENT_ROUTE,
+            get(album_saves::current),
+        )
+        .route(routes::album_saves::LIST_ROUTE, get(album_saves::list))
+        .route(routes::album_saves::SAVE_ROUTE, get(album_saves::get))
+        .route(
+            routes::album_saves::RECONCILE_ROUTE,
+            post(album_saves::reconcile),
+        )
+        .route(
+            routes::album_saves::DISMISS_ROUTE,
+            post(album_saves::dismiss),
         )
         // Not Python app routes: edition comparison ([`EXTRA_ROUTES`]).
         .route(routes::editions::HELD_ROUTE, get(editions::held))

@@ -1125,6 +1125,26 @@ fn apply_to_album_iter_with(
     Ok(())
 }
 
+/// The one write an approved save makes to a file (spec 014): each listed
+/// Vorbis key set to the one value given, the picture given (if any) the
+/// only picture, and nothing else touched. Returns what the rewrite could
+/// not carry over.
+pub fn write_exact(
+    path: &Path,
+    tags: &[(&str, &str)],
+    picture: Option<&Picture>,
+) -> io::Result<Vec<String>> {
+    let mut audio = FlacFile::open(path)?;
+    for (key, value) in tags {
+        audio.tags_mut().set(key, value);
+    }
+    if let Some(picture) = picture {
+        audio.clear_pictures();
+        audio.add_picture(picture.clone());
+    }
+    Ok(audio.save()?.warnings)
+}
+
 /// A cover supplied with the apply (`cover_bytes` + `cover_mime`, the
 /// manual-upload path; the URL path downloads first and then does the same).
 #[derive(Debug, Clone, Copy)]

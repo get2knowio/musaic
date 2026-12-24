@@ -33,6 +33,7 @@ async fn rendered(body: &Value) -> (String, String) {
         status: 422,
         detail: body["detail"].clone(),
         code: None,
+        extra: Default::default(),
     };
     let got = read(e.into_response()).await;
     assert_eq!(got.status, 422);

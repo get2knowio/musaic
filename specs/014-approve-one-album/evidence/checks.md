@@ -59,6 +59,35 @@ Chromium at 720 x 480 and 1280 x 860 with a 20px root font
   this library, so the run proves nothing); Manual in the preview dialog and
   the artist-sort dialog; screen readers; a Mac.
 
-## Not built
+## Gate after slice 3
 
-Slices 3 to 7 and the polish phase (T029 to T104).
+- Rust, whole workspace, per crate: 2181 passed, 17 failed (the baseline list,
+  all from running as root), 9 ignored; `unwritable_config_dir_exits_1`
+  skipped.
+- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked
+  -- -D warnings`, `musaic-cli catalog --check`: clean.
+- `musaic-services --test album_save`: 13 passed. A file that cannot be
+  written is made with a directory at the temporary name, since permissions do
+  not stop root.
+- Failing first: the service and ops tests, against stubs or missing writers.
+  The HTTP tests (`album_saves_http.rs`, the additions to `editions_http.rs`)
+  were written beside their routes and not seen failing.
+- Frontend not touched and not rerun.
+
+## Gate after slice 4
+
+- Rust, whole workspace: 2200 passed, 17 failed (the baseline list, all from
+  running as root), 9 ignored; `unwritable_config_dir_exits_1` skipped.
+- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked
+  -- -D warnings`, `musaic-cli catalog --check`: clean. The boundary tests ran
+  with the workspace.
+- SC-004: `musaic-services --test album_save_reconcile` (7). SC-005 and the
+  rest of T055 to T057: `musaic-app --test ops_album_saves`. The scan's hold
+  (T057) is tested there, not in `ops_scan.rs`.
+- Failing first: the reconcile tests (against a stub), the swap of two names
+  with the collector's own tags (a real fault in the save's row moves), the
+  HTTP reconcile and dismiss test. The app tests failed only for the missing
+  stop seam; the retention tests were written with their code.
+- A stop is made by the `StopAt` seam and a reopened record store, or a second
+  app on the same config folder; no process was killed.
+- Frontend not touched and not rerun; desktop boot test not rerun.

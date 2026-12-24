@@ -17,7 +17,8 @@
 //!        ├─ LibraryScanStopped(reason, album_count)   (not in the Python app)
 //!        ├─ SettingsChanged(keys)                      (not in the Python app)
 //!        ├─ ChecksRerunFinished(checks, failed, album_ids)   (not in the Python app)
-//!        └─ AgentStateChanged(what, ids)                (not in the Python app)
+//!        ├─ AgentStateChanged(what, ids)                (not in the Python app)
+//!        └─ AlbumSaveChanged(save_id, album_id)         (not in the Python app)
 //! ```
 //!
 //! `LibraryScanStopped` is new (deliberate change): a scan that ended
@@ -151,6 +152,12 @@ pub enum Event {
         what: AgentWhat,
         ids: Vec<String>,
     },
+    /// An album save moved on (spec 014): a report, with references only.
+    /// Not album-scoped, so no subscriber of an album's changes takes it.
+    AlbumSaveChanged {
+        save_id: String,
+        album_id: String,
+    },
 }
 
 /// The concrete event class, without its data.
@@ -169,6 +176,7 @@ pub enum EventKind {
     SettingsChanged,
     ChecksRerunFinished,
     AgentStateChanged,
+    AlbumSaveChanged,
 }
 
 /// What a subscriber registers for: one concrete class, or one of the two
@@ -182,7 +190,7 @@ pub enum Topic {
 }
 
 impl EventKind {
-    pub const ALL: [EventKind; 13] = [
+    pub const ALL: [EventKind; 14] = [
         EventKind::AlbumTagsChanged,
         EventKind::AlbumCoverChanged,
         EventKind::AlbumRenamed,
@@ -196,6 +204,7 @@ impl EventKind {
         EventKind::SettingsChanged,
         EventKind::ChecksRerunFinished,
         EventKind::AgentStateChanged,
+        EventKind::AlbumSaveChanged,
     ];
 
     /// The Python class name: the SSE `event:` name.
@@ -214,6 +223,7 @@ impl EventKind {
             EventKind::SettingsChanged => "SettingsChanged",
             EventKind::ChecksRerunFinished => "ChecksRerunFinished",
             EventKind::AgentStateChanged => "AgentStateChanged",
+            EventKind::AlbumSaveChanged => "AlbumSaveChanged",
         }
     }
 
@@ -232,6 +242,7 @@ impl EventKind {
                 | EventKind::SettingsChanged
                 | EventKind::ChecksRerunFinished
                 | EventKind::AgentStateChanged
+                | EventKind::AlbumSaveChanged
         )
     }
 
@@ -263,6 +274,7 @@ impl EventKind {
             EventKind::SettingsChanged => plain!(SettingsChanged),
             EventKind::ChecksRerunFinished => plain!(ChecksRerunFinished),
             EventKind::AgentStateChanged => plain!(AgentStateChanged),
+            EventKind::AlbumSaveChanged => plain!(AlbumSaveChanged),
         }
     }
 }
@@ -356,6 +368,7 @@ impl Event {
             Event::SettingsChanged { .. } => EventKind::SettingsChanged,
             Event::ChecksRerunFinished { .. } => EventKind::ChecksRerunFinished,
             Event::AgentStateChanged { .. } => EventKind::AgentStateChanged,
+            Event::AlbumSaveChanged { .. } => EventKind::AlbumSaveChanged,
         }
     }
 
@@ -431,6 +444,9 @@ impl Event {
             ],
             Event::AgentStateChanged { what, ids } => {
                 vec![("what", Str(what.as_str())), ("ids", StrList(ids))]
+            }
+            Event::AlbumSaveChanged { save_id, album_id } => {
+                vec![("save_id", Str(save_id)), ("album_id", Str(album_id))]
             }
         }
     }
@@ -560,6 +576,10 @@ impl Event {
                     Some(_) => return Err(FromFieldsError::WrongType("what")),
                 },
                 ids: list_or("ids", take("ids"))?,
+            },
+            EventKind::AlbumSaveChanged => Event::AlbumSaveChanged {
+                save_id: s("save_id", take("save_id"))?,
+                album_id: s("album_id", take("album_id"))?,
             },
         };
         if let Some((k, _)) = args.first() {

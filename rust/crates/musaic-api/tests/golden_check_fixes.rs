@@ -515,6 +515,7 @@ fn check_fixes_replay_the_python_app() {
             _ => Vec::new(),
         };
         let mut env = FixEnv {
+            gate: None,
             conn: &mut conn,
             bus: &w.bus,
             checks: &checks,
@@ -839,6 +840,7 @@ fn quick_fix_all_hooks_and_early_stop() {
     let now = || NOW.to_string();
     let stamp = || "x".to_string();
     let mut env = FixEnv {
+        gate: None,
         conn: &mut conn,
         bus: &w.bus,
         checks: &checks,
@@ -973,6 +975,7 @@ fn quick_fix_all_survives_a_panicking_fix() {
     let now = || NOW.to_string();
     let stamp = || "x".to_string();
     let mut env = FixEnv {
+        gate: None,
         conn: &mut conn,
         bus: &w.bus,
         checks: &checks,
@@ -1357,6 +1360,7 @@ fn replay_section(name: &str, expected: &dyn Fn(&Value) -> Value) {
             _ => Vec::new(),
         };
         let mut env = FixEnv {
+            gate: None,
             conn: &mut conn,
             bus: &bus,
             checks: &checks,

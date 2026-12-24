@@ -330,6 +330,19 @@ async fn a_plan_has_the_contract_shape_and_no_path() {
     assert_eq!(cover["cover"]["new"]["ref"], NIGHT_REISSUE);
     assert!(!r.text().contains(&Sandbox::s(&w.lib)));
     assert!(!r.text().contains(&Sandbox::s(&w.sb.cfg)));
+    // What an approval of it needs (spec 014).
+    assert_eq!(v["approval"]["files"].as_str().unwrap().len(), 64);
+    assert_eq!(v["effects"]["tags"], 8);
+    assert_eq!(v["blocked"], Value::Null);
+    assert_eq!(v["unfinished_save"], Value::Null);
+    // Blocked, so it cannot be approved.
+    let conn = musaic_db::open_connection(w.state.app().db_path()).unwrap();
+    musaic_db::albums::mark_album_missing(&conn, &w.night, "2030-01-02T00:00:00Z").unwrap();
+    let gone = w.post(&preview, json!({"release_id": NIGHT_REISSUE})).await;
+    assert_eq!(gone.json()["blocked"], "album_missing", "{}", gone.text());
+    assert_eq!(gone.json()["approval"], Value::Null);
+    conn.execute("UPDATE albums SET missing_since = NULL", [])
+        .unwrap();
 
     let r = w
         .post(

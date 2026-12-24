@@ -234,6 +234,7 @@ impl Library<'_> {
     /// while research for it is unresolved.
     pub fn remove_album(&self, id: &str) -> Result<DeletedAlbum, OpError> {
         let _guard = self.app.gate().begin_work()?;
+        let _slot = super::album_saves::album_slot(self.app, id)?;
         let conn = self.conn()?;
         library_ops::delete_album(
             conn,

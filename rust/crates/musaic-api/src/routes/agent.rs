@@ -270,6 +270,7 @@ fn api_error(e: AgentError) -> ApiError {
             status: 409,
             detail: json!({"message": message, "changed": changed}),
             code: None,
+            extra: Default::default(),
         },
         AgentError::Op(e) => ApiError::internal(format!("{e:?}")),
     }

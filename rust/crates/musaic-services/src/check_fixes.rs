@@ -76,6 +76,9 @@
 //! Golden: testdata/golden/services/check_fixes.json (recorded from the
 //! Python app); test: musaic-api tests/golden_check_fixes.rs.
 
+use std::sync::Arc;
+
+use crate::gate::{AlbumSlot, WorkGate};
 use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -272,9 +275,28 @@ pub struct FixEnv<'a> {
     /// Local-time `YYYY-MM-DDTHH-MM-SS` for a trash name collision.
     pub trash_stamp: &'a dyn Fn() -> String,
     pub track_order: TrackOrder,
+    /// Where an album's one writer is claimed (FR-015); `None` outside the
+    /// app, where nothing else writes.
+    pub gate: Option<&'a Arc<WorkGate>>,
 }
 
+/// Said of an album another writer has.
+const ALBUM_BUSY: &str = "This album is being saved, so it was skipped.";
+
 impl FixEnv<'_> {
+    /// The album's writer slot; `Err` when another writer has it.
+    fn claim(&self, album_id: Option<&str>) -> Result<Option<AlbumSlot>, ()> {
+        match (self.gate, album_id) {
+            (Some(gate), Some(id)) if !id.is_empty() => gate.album_slot(&[id]).map(Some).ok_or(()),
+            _ => Ok(None),
+        }
+    }
+
+    fn claim_or_refuse(&self, album_id: Option<&str>) -> Result<Option<AlbumSlot>, OpError> {
+        self.claim(album_id)
+            .map_err(|()| OpError::conflict(Details::AlbumBusy { unfinished: None }))
+    }
+
     fn resolved_library(&self) -> Option<String> {
         self.library_dir
             .filter(|l| !l.is_empty())
@@ -570,6 +592,12 @@ pub fn fix_finding(
 }
 
 fn fix_one(env: &mut FixEnv<'_>, f: &FindingRow, hint: &str) -> Result<FixOutcome, OpError> {
+    // An artist-sort fix writes several albums and claims each as it goes.
+    let _slot = env.claim_or_refuse(
+        (f.check_id != "inconsistent-artist-sort")
+            .then_some(f.album_id.as_deref())
+            .flatten(),
+    )?;
     let album_id = f.album_id.as_deref();
     match f.check_id.as_str() {
         "duplicate-tracks" => Ok(done(false, DUPLICATES_STUB)),
@@ -1174,6 +1202,9 @@ fn run_sort_writes(env: &mut FixEnv<'_>, writes: &[SortWrite]) -> usize {
         for (f, k, v) in tracks {
             track_suggestions.push((f, vec![(k.to_string(), Some(v))]));
         }
+        let Ok(_slot) = env.claim(Some(&w.album_id)) else {
+            return false;
+        };
         env.apply_direct(&w.album_id, &suggestions, &track_suggestions, None)
             .0
     })
@@ -1458,6 +1489,24 @@ fn quick_fix_loop(
                 .ok()
                 .flatten()
                 .and_then(|f| f.album_id);
+            let claimed = env.claim(
+                (check_id != "inconsistent-artist-sort")
+                    .then_some(album.as_deref())
+                    .flatten(),
+            );
+            if claimed.is_err() {
+                skipped += 1;
+                if sink(QuickFixEvent::Progress {
+                    finding_id: *fid,
+                    outcome: QuickFixOutcome::Skipped,
+                    message: ALBUM_BUSY.to_string(),
+                })
+                .is_break()
+                {
+                    return;
+                }
+                continue;
+            }
             let attempt = match missing_album_of(env.conn, album.as_deref()) {
                 Some(since) => Err(since),
                 None => Ok(catch_unwind(AssertUnwindSafe(|| {
@@ -1592,6 +1641,7 @@ pub fn apply_filename_rename(
     if plan.is_empty() && dir_rename.is_none() {
         return Err(rejected("plan or dir_rename is required"));
     }
+    let _slot = env.claim_or_refuse(Some(&album_id))?;
     // The route answered a failed read of the album with the plain-text 500;
     // the Missing album is refused before anything is touched.
     let now = (env.now)();
@@ -1665,6 +1715,7 @@ pub fn delete_duplicate_file(
     filename: &str,
 ) -> Result<DuplicateDeleted, OpError> {
     let finding = findings::get_finding(env.conn, finding_id).map_err(db_err)?;
+    let _slot = env.claim_or_refuse(finding.as_ref().and_then(|f| f.album_id.as_deref()))?;
     let library = env.resolved_library().unwrap_or_default();
     let stamp = env.trash_stamp;
     let trashed = duplicate_tracks::trash_duplicate_file(

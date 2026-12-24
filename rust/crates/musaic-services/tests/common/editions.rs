@@ -278,6 +278,28 @@ fn group_answers(
     ]
 }
 
+/// The full-size front of a release, as a save asks for it.
+pub fn full_art_request(release: &str) -> Request {
+    preview_request(&musaic_net::release_full_front_url(release)).unwrap()
+}
+
+/// The full-size image: the thumbnail's redirect shape, other bytes, so a
+/// test can tell which was saved.
+pub fn full_art_answers(release: &str, bytes: &[u8]) -> Vec<(Request, Response)> {
+    let end = format!("https://archive.example.org/full/{release}.jpg");
+    vec![
+        (
+            full_art_request(release),
+            Response {
+                status: 307,
+                headers: vec![("location".into(), end.clone())],
+                body: Vec::new(),
+            },
+        ),
+        (preview_request(&end).unwrap(), image_response(bytes)),
+    ]
+}
+
 /// Every answer the two albums need.
 pub fn answers() -> Vec<(Request, Response)> {
     let mut out = group_answers(
@@ -295,6 +317,9 @@ pub fn answers() -> Vec<(Request, Response)> {
     out.extend(art_answers(NIGHT_ORIGINAL, ART_BLUE));
     out.extend(art_answers(NIGHT_REISSUE, ART_ORANGE));
     out.extend(art_answers(TIDES_EDITION, ART_ORANGE));
+    out.extend(full_art_answers(NIGHT_ORIGINAL, ART_GREEN));
+    out.extend(full_art_answers(NIGHT_REISSUE, ART_GREEN));
+    out.extend(full_art_answers(TIDES_EDITION, ART_GREEN));
     out
 }
 
