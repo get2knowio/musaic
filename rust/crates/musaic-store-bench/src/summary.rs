@@ -48,14 +48,15 @@ fn tenth(value: Option<f64>) -> String {
     value.map_or_else(|| "-".to_owned(), |v| format!("{v:.1}"))
 }
 
-/// The summary and build tables of the samples, builds and sizes.
+/// The summary and build tables of the samples, builds and sizes. Rows of
+/// different commits are never put into one median.
 pub fn render(samples: &[Value], builds: &[Value], sizes: &Value, failed: &[String]) -> String {
     let mut out = String::from(
         "# Store measurement\n\n## Workloads\n\n\
-         | workload | store | cache | setting | connection | runs | median ms | p10 ms | p90 ms | peak RSS KiB | file bytes |\n\
-         |---|---|---|---|---|---|---|---|---|---|---|\n",
+         | workload | store | cache | setting | connection | commit | runs | median ms | p10 ms | p90 ms | peak RSS KiB | file bytes |\n\
+         |---|---|---|---|---|---|---|---|---|---|---|---|\n",
     );
-    let mut groups: BTreeMap<[String; 5], Vec<&Value>> = BTreeMap::new();
+    let mut groups: BTreeMap<[String; 6], Vec<&Value>> = BTreeMap::new();
     for sample in samples {
         let field = |k: &str| sample[k].as_str().unwrap_or("-").to_owned();
         let key = [
@@ -64,15 +65,20 @@ pub fn render(samples: &[Value], builds: &[Value], sizes: &Value, failed: &[Stri
             field("cache"),
             field("cache_setting"),
             field("connection"),
+            field("commit"),
         ];
         groups.entry(key).or_default().push(sample);
     }
     for (key, rows) in &groups {
         let millis: Vec<f64> = rows.iter().filter_map(|r| r["millis"].as_f64()).collect();
-        let [workload, store, cache, setting, connection] = key;
+        let [workload, store, cache, setting, connection, commit] = key;
+        // Samples of an earlier call do not count once the answers differ.
+        if failed.contains(&crate::run::entry(workload, &format!("{store}, {setting}"))) {
+            continue;
+        }
         let _ = writeln!(
             out,
-            "| {workload} | {store} | {cache} | {setting} | {connection} | {} | {:.2} | {:.2} | {:.2} | {} | {} |",
+            "| {workload} | {store} | {cache} | {setting} | {connection} | {commit} | {} | {:.2} | {:.2} | {:.2} | {} | {} |",
             millis.len(),
             percentile(&millis, 50.0),
             percentile(&millis, 10.0),
@@ -104,23 +110,23 @@ fn build_table(out: &mut String, builds: &[Value]) {
     if builds.is_empty() {
         return;
     }
-    let mut groups: BTreeMap<(String, String), Vec<&Value>> = BTreeMap::new();
+    let mut groups: BTreeMap<[String; 3], Vec<&Value>> = BTreeMap::new();
     for build in builds {
         let field = |k: &str| build[k].as_str().unwrap_or("-").to_owned();
         groups
-            .entry((field("target"), field("store")))
+            .entry([field("target"), field("store"), field("commit")])
             .or_default()
             .push(build);
     }
     out.push_str(
         "\n## Builds (release)\n\n\
-         | target | store | runs | clean s | incremental s | stripped binary bytes | dependencies |\n\
-         |---|---|---|---|---|---|---|\n",
+         | target | store | commit | runs | clean s | incremental s | stripped binary bytes | dependencies |\n\
+         |---|---|---|---|---|---|---|---|\n",
     );
-    for ((target, store), rows) in &groups {
+    for ([target, store, commit], rows) in &groups {
         let _ = writeln!(
             out,
-            "| {target} | {store} | {} | {} | {} | {} | {} |",
+            "| {target} | {store} | {commit} | {} | {} | {} | {} | {} |",
             rows.len(),
             tenth(median_of(rows, "clean_build_s")),
             tenth(median_of(rows, "incremental_build_s")),
@@ -151,6 +157,7 @@ pub fn summary(work: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::run::entry;
     use serde_json::json;
 
     #[test]
@@ -167,24 +174,57 @@ mod tests {
 
     #[test]
     fn a_failed_workload_is_named_and_has_no_row() {
-        let sample = |ms: f64| {
-            json!({"workload": "open", "store": "sqlite", "cache": "warm",
+        let sample = |workload: &str, ms: f64| {
+            json!({"workload": workload, "store": "sqlite", "cache": "warm",
                    "cache_setting": "default", "connection": "per_op", "millis": ms,
                    "rss_peak_kib": null, "file_bytes": 10})
         };
         let out = render(
-            &[sample(1.0), sample(3.0)],
+            &[
+                sample("open", 1.0),
+                sample("open", 3.0),
+                // Taken by an earlier call, when the answers were equal.
+                sample("findings_list", 1.0),
+            ],
             &[],
             &Value::Null,
-            &["findings_list".to_owned()],
+            &[entry("findings_list", "sqlite, default")],
         );
         assert!(
             out.contains(
-                "| open | sqlite | warm | default | per_op | 2 | 2.00 | 1.20 | 2.80 | - | 10 |"
+                "| open | sqlite | warm | default | per_op | - | 2 | 2.00 | 1.20 | 2.80 | - | 10 |"
             ),
             "{out}"
         );
-        assert!(out.contains("`findings_list` failed and has no number."));
+        assert!(out.contains("`findings_list (sqlite, default)` failed and has no number."));
         assert!(!out.contains("| findings_list |"));
+    }
+
+    #[test]
+    fn two_commits_share_no_median() {
+        let sample = |commit: &str, ms: f64| {
+            json!({"workload": "open", "store": "sqlite", "cache": "warm",
+                   "cache_setting": "default", "connection": "per_op",
+                   "commit": commit, "millis": ms})
+        };
+        // `prepare` keeps `builds.jsonl`, so it can hold several commits.
+        let build = |commit: &str, seconds: f64| {
+            json!({"target": "app", "store": "sqlite", "commit": commit,
+                   "clean_build_s": seconds, "incremental_build_s": seconds})
+        };
+        let out = render(
+            &[sample("aaa", 1.0), sample("bbb", 3.0)],
+            &[build("aaa", 100.0), build("bbb", 200.0)],
+            &Value::Null,
+            &[],
+        );
+        for row in [
+            "| open | sqlite | warm | default | per_op | aaa | 1 | 1.00 |",
+            "| open | sqlite | warm | default | per_op | bbb | 1 | 3.00 |",
+            "| app | sqlite | aaa | 1 | 100.0 | 100.0 |",
+            "| app | sqlite | bbb | 1 | 200.0 | 200.0 |",
+        ] {
+            assert!(out.contains(row), "{row}\n{out}");
+        }
     }
 }

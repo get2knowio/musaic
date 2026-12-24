@@ -59,7 +59,8 @@ pub const TARGETS: &[Target] = &[
     },
 ];
 
-fn rust_root() -> PathBuf {
+/// The workspace the harness was built from.
+pub(crate) fn rust_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(Path::parent)

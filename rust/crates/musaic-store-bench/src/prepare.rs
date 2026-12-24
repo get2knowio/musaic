@@ -175,6 +175,10 @@ pub fn prepare(library: &Path, work: &Path) -> Result<()> {
     }
     let root = py_resolve(library);
     let scanned = scan_library(&root, TrackOrder::default());
+    // Before anything of an earlier `prepare` and its samples is removed.
+    if scanned.is_empty() {
+        return Err(format!("refused: {} holds no album", library.display()));
+    }
     let root = root.to_string_lossy().into_owned();
     let master = work.join("catalog");
     let _ = std::fs::remove_dir_all(&master);

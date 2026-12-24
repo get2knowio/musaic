@@ -102,6 +102,47 @@ fn accepts_a_temp_folder_and_refuses_one_it_did_not_make() {
 }
 
 #[test]
+fn an_empty_collection_is_refused_before_anything_is_removed() {
+    let home = tempfile::tempdir().unwrap();
+    let library = home.path().join("library");
+    let work = home.path().join("bench");
+    std::fs::create_dir(&library).unwrap();
+    std::fs::write(library.join(".bench-library"), "").unwrap();
+    std::fs::create_dir(&work).unwrap();
+    std::fs::write(work.join(".musaic-store-bench"), "").unwrap();
+    std::fs::write(work.join("samples.jsonl"), "kept").unwrap();
+    let (library, work_arg) = (library.to_str().unwrap(), work.to_str().unwrap());
+    let args = ["prepare", "--library", library, "--work", work_arg];
+    let out = bench(home.path(), &args);
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(text.contains("holds no album"), "{text}");
+    assert_eq!(
+        std::fs::read_to_string(work.join("samples.jsonl")).unwrap(),
+        "kept"
+    );
+}
+
+#[test]
+fn the_minimal_program_leaves_an_existing_file_alone() {
+    let home = tempfile::tempdir().unwrap();
+    let run = |path: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_minimal-sqlite"))
+            .arg(path)
+            .output()
+            .expect("run the minimal program")
+    };
+    let path = home.path().join("library.db");
+    assert!(run(&path).status.success());
+    let before = std::fs::read(&path).unwrap();
+    let out = run(&path);
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(text.starts_with("Error: \"refused"), "{text}");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[test]
 fn has_no_other_commands_or_options() {
     let home = tempfile::tempdir().unwrap();
     for args in [
