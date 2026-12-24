@@ -543,8 +543,9 @@ impl HeldEditions {
         if state.generation != generation {
             return;
         }
-        let revision = state.tick();
+        let next = state.tick();
         let set = state.touch(album);
+        let before = set.held.clone();
         let mut editions = found.editions;
         for mut old in std::mem::take(&mut set.held.editions) {
             match editions.iter_mut().find(|e| e.release_id == old.release_id) {
@@ -564,7 +565,12 @@ impl HeldEditions {
         let mut truncated = found.truncated;
         if let Some(t) = &mut truncated {
             t.shown = editions.len();
+            t.total = t.total.map(|n| n.max(t.shown));
         }
+        // The same answer again makes nothing worked out from it out of date.
+        let same =
+            before.revision > 0 && before.editions == editions && before.truncated == truncated;
+        let revision = if same { before.revision } else { next };
         set.held = Held {
             editions,
             revision,
@@ -634,13 +640,24 @@ impl HeldEditions {
             .filter(|s| s.token == token)
     }
 
-    /// The album has a new id: what was held goes with it.
+    /// The album has a new id: what was held goes with it. When discs are
+    /// merged into one album that holds editions of its own, those stay.
     pub fn rekey(&self, old: &str, new: &str) {
         let mut state = lock(&self.state);
         if old != new
             && let Some(set) = state.sets.remove(old)
         {
-            state.sets.insert(new.to_string(), set);
+            match state.sets.get_mut(new) {
+                Some(own) => {
+                    if own.held.revision == 0 {
+                        own.held = set.held;
+                    }
+                    own.staged = own.staged.take().or(set.staged);
+                }
+                None => {
+                    state.sets.insert(new.to_string(), set);
+                }
+            }
         }
     }
 

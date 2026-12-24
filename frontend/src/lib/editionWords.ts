@@ -103,7 +103,8 @@ const CHANGE_REASON: Record<ChangeReasonCode, (r: { with: string | null; detail:
   not_requested: (r) =>
     sentence(`It needs a kind of change that was not asked for: ${KIND[r.with as ChangeKindCode] ?? r.with}`),
   folder_rename_separate: () => "Renaming is a separate step: this preview does not include it.",
-  extra_file_untouched: () => "This file is not on the edition. It is left as it is.",
+  extra_file_untouched: () => 
+    "This file is not on the edition. Its own title and number stay and it is never removed; changes to the whole album are written to it too.",
   no_artwork: () => "This edition has no artwork.",
   research_proposal_waiting: () =>
     "A suggestion from an assistant is waiting for this album. It is decided on its own.",

@@ -384,13 +384,16 @@ fn row_of(
     }
 }
 
-/// Make a row a conflict or left out: it writes nothing.
+/// Make a row a conflict or left out: it writes nothing. A conflict still goes
+/// with the change it needs; one left out needs nothing.
 fn set_aside(c: &mut Change, group: Group, reason: Reason) {
     c.group = group;
     c.reason = Some(reason);
     c.ticked = false;
     c.effects.clear();
-    c.requires.clear();
+    if group == Group::Excluded {
+        c.requires.clear();
+    }
 }
 
 fn left_out(mut c: Change, reason: Reason) -> Change {
@@ -506,7 +509,8 @@ fn rendered(
     ))
 }
 
-/// The changes the chosen edition implies, every one as if it were ticked.
+/// The changes the chosen edition implies, every one as if it were ticked;
+/// only the names the templates would give follow the ticks.
 struct Candidates {
     changes: Vec<Change>,
     /// Change id -> the rename it carries.
@@ -536,6 +540,15 @@ fn candidates(
             .and_then(|m| m.values(key).next())
             .map(str::to_string)
     };
+    // As shown: an overwrite drops every value of the key, not only the first.
+    let shown = |name: &str, key: &str| -> Option<String> {
+        let all: Vec<&str> = by_name.get(name)?.values(key).collect();
+        (!all.is_empty()).then(|| all.join("; "))
+    };
+    let applies = |c: &Change| {
+        !request.unticked.contains(&c.id)
+            && !c.requires.iter().any(|r| request.unticked.contains(r))
+    };
     let album_certainty = match comparison.reading {
         Reading::Complete => Certainty::Verified,
         Reading::IncompleteCopy => Certainty::Likely,
@@ -557,7 +570,11 @@ fn candidates(
     let mut needs: Vec<String> = Vec::new();
     if !compared {
         let mut c = row_of(request, ChangeKind::Match, None, None);
-        c.old = f.stored.as_ref().and_then(|(_, r)| r.clone());
+        // The stored release, or the stored work when it is another one.
+        c.old = f
+            .stored
+            .as_ref()
+            .and_then(|(g, r)| r.clone().or((*g != edition.group_id).then(|| g.clone())));
         c.new = Some(request.release_id.to_string());
         c.certainty = album_certainty;
         if c.old.is_some() {
@@ -580,7 +597,7 @@ fn candidates(
                 let old = first(name, vorbis(field));
                 differs(field, old.as_deref(), new).then(|| FileValue {
                     file: name.clone(),
-                    old,
+                    old: shown(name, vorbis(field)),
                 })
             })
             .collect();
@@ -601,7 +618,9 @@ fn candidates(
         c.source = source;
         c.certainty = album_certainty;
         c.requires = needs.clone();
-        album_new.insert(field, new.clone());
+        if applies(&c) {
+            album_new.insert(field, new.clone());
+        }
         changes.push(c);
     }
 
@@ -629,7 +648,7 @@ fn candidates(
         if number_applies && disk.number != Some(track.number) {
             proposed.push((
                 "tracknumber",
-                first(name, "tracknumber"),
+                shown(name, "tracknumber"),
                 track.number.to_string(),
             ));
         }
@@ -640,7 +659,7 @@ fn candidates(
             let Some(new) = value else { continue };
             let old = first(name, field);
             if differs(field, old.as_deref(), &new) {
-                proposed.push((field, old, new));
+                proposed.push((field, shown(name, field), new));
             }
         }
         for (field, old, new) in proposed {
@@ -675,7 +694,7 @@ fn candidates(
             if disagrees {
                 renames.remove(&c.id);
                 set_aside(&mut c, Group::Conflict, Reason::ValueDisagrees);
-            } else {
+            } else if applies(&c) {
                 track_new.insert((name.to_string(), field), new);
             }
             changes.push(c);
@@ -784,6 +803,7 @@ fn cover_change(
         }
         (None, Art::None) => (None, Some((Group::Excluded, Reason::NoArtwork))),
         (None, Art::Unknown { reason }) => {
+            c.requires = needs.to_vec();
             let why = reason.clone().unwrap_or_else(|| "not_asked".into());
             (None, Some((Group::Conflict, Reason::ArtUnavailable(why))))
         }
@@ -854,9 +874,11 @@ fn collisions(f: &Facts, changes: &mut [Change], renames: &BTreeMap<String, (Str
                 .iter()
                 .any(|(other, _, t)| other != id && t.to_lowercase() == to.to_lowercase());
             let target = f.dir.join(to);
+            // Taken, and not by this file or another one that is moving away.
             let stays = std::fs::symlink_metadata(&target).is_ok()
-                && !same_file::is_same_file(f.dir.join(from), &target).unwrap_or(false)
-                && !moving.iter().any(|(_, source, _)| source == to);
+                && !std::iter::once(from)
+                    .chain(moving.iter().map(|(_, source, _)| source))
+                    .any(|s| same_file::is_same_file(f.dir.join(s), &target).unwrap_or(false));
             if shared || stays {
                 taken.insert(id.to_string(), to.to_string());
             }

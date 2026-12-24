@@ -358,6 +358,114 @@ fn a_swap_is_no_collision_until_one_side_is_unticked() {
     assert_eq!(a.group, Group::Conflict);
 }
 
+/// The volume's answer, not the spelling's: where one folder holds both names,
+/// the taken name is the other file's own and it is moving away; elsewhere the
+/// name is free. No collision on either.
+#[test]
+fn a_target_another_spelling_of_a_moving_file_is_no_collision() {
+    let w = files_world(&[
+        ("01 - Take.flac", None, "Ring Road", 42),
+        ("02 - TAKE.flac", None, "Headlights", 31),
+    ]);
+    let p = w.plan(NIGHT_ORIGINAL);
+    for name in ["01 - Take.flac", "02 - TAKE.flac"] {
+        let c = tag(&p, Some(name), "tracknumber");
+        assert_eq!((c.group, &c.reason), (Group::Verified, &None), "{name}");
+    }
+}
+
+#[test]
+fn every_value_an_overwrite_drops_is_shown() {
+    let mut recipe = night_files(&[("01 - One.flac", Some("1"), "Mine", 31)]);
+    recipe["files"][0]["tags"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(["title", "Also mine"]));
+    let mut w = world_of(&[recipe], Vec::new());
+    w.editions = vec![manual(&[(1, 1, "One", 31)])];
+    let p = w.plan("manual");
+    let c = tag(&p, Some("01 - One.flac"), "title");
+    assert_eq!(c.old.as_deref(), Some("Mine; Also mine"));
+}
+
+#[test]
+fn a_stored_work_that_choosing_replaces_is_an_overwrite() {
+    let store = |w: &World, group: &str| {
+        musaic_db::mb_anchor::set_album_mb_anchor(
+            &w.conn,
+            &w.ids[0],
+            group,
+            None,
+            100,
+            "2030-01-01T00:00:00Z",
+        )
+        .unwrap();
+    };
+    let w = night_world();
+    // The same work, without an edition: nothing stored is lost.
+    store(&w, NIGHT_GROUP);
+    let p = w.plan(NIGHT_ORIGINAL);
+    let c = of_kind(&p, ChangeKind::Match)[0];
+    assert_eq!((c.old.as_deref(), c.marks.as_slice()), (None, &[][..]));
+    store(&w, TIDES_GROUP);
+    let p = w.plan(NIGHT_ORIGINAL);
+    let c = of_kind(&p, ChangeKind::Match)[0];
+    assert_eq!(c.old.as_deref(), Some(TIDES_GROUP));
+    assert_eq!(c.marks, [Mark::Overwrite]);
+}
+
+#[test]
+fn nothing_of_a_declined_edition_stays() {
+    let mut w = night_world();
+    for e in &mut w.editions {
+        e.group_artist = Some("Other Band".into());
+        e.art = Art::Unknown { reason: None };
+        // Title and length both off: a conflict.
+        e.tracks[0].title = Some("Something Else".into());
+        e.tracks[0].length_ms = Some(500_000);
+    }
+    let full = w.plan(NIGHT_ORIGINAL);
+    assert!(!excluded(&full, &Reason::FolderRenameSeparate).is_empty());
+    let conflicts: Vec<&Change> = full
+        .changes
+        .iter()
+        .filter(|c| c.group == Group::Conflict)
+        .collect();
+    assert!(conflicts.iter().any(|c| c.kind == ChangeKind::Tag));
+    assert!(conflicts.iter().any(|c| c.kind == ChangeKind::Cover));
+    let p = w.plan_with(
+        NIGHT_ORIGINAL,
+        Ask {
+            unticked: [match_id(&full)].into(),
+            ..Ask::default()
+        },
+    );
+    assert_eq!(
+        p.changes.len(),
+        1,
+        "only the unticked match: {:?}",
+        p.changes
+    );
+    for c in conflicts {
+        assert!(p.removed.iter().any(|r| r.id == c.id), "{:?}", c.kind);
+    }
+
+    // A name built from one unticked value goes with that value.
+    let artist = tag(&full, None, "album_artist").id.clone();
+    let p = w.plan_with(
+        NIGHT_ORIGINAL,
+        Ask {
+            unticked: [artist].into(),
+            ..Ask::default()
+        },
+    );
+    assert!(
+        p.changes
+            .iter()
+            .all(|c| c.field.as_deref() != Some("folder"))
+    );
+}
+
 fn manual(tracks: &[(i64, i64, &str, u64)]) -> Edition {
     Edition {
         release_id: "manual".into(),

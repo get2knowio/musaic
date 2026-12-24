@@ -20,7 +20,6 @@ import { ResearchGroup } from "../ResearchGroup";
 import HintDialog from "./HintDialog";
 import LookupSection from "./LookupSection";
 import MissingEditions from "./MissingEditions";
-import EditionsDialog from "@/components/EditionsDialog";
 import RemoveAlbumDialog from "./RemoveAlbumDialog";
 import { subscribePanelFocus, takePanelFocusRequest } from "./panelFocus";
 import { PANEL_MIN_WIDTH, panelFillsRow } from "./layout";
@@ -67,6 +66,9 @@ export interface AlbumPanelProps {
   returnLabel?: string;
   /** Closes the panel after its album was removed (`onClose` without it). */
   onRemoved?: () => void;
+  /** Compare the editions of an album. The owner has the dialog: this panel
+   *  goes when its album is renamed or removed, and the comparison stays. */
+  onCompare?: (albumId: string) => void;
   /** When the library was last scanned and saved; shown for a Missing album. */
   lastScanned?: string | null;
   /** Called when an apply rewrote the album, so the owner can update its list. */
@@ -105,6 +107,7 @@ export default function AlbumPanel({
   onAlbumUpdated,
   lastScanned = null,
   onRemoved,
+  onCompare,
   availableWidth = null,
   listMinWidth = 320,
   ref,
@@ -204,6 +207,7 @@ export default function AlbumPanel({
         onAlbumUpdated={onAlbumUpdated}
         lastScanned={lastScanned}
         onRemoved={onRemoved}
+        onCompare={onCompare}
         onClose={onClose}
         returnLabel={returnLabel}
         headingId={headingId}
@@ -221,6 +225,7 @@ function SheetBody({
   onAlbumUpdated,
   lastScanned,
   onRemoved,
+  onCompare,
   onClose,
   returnLabel,
   headingId,
@@ -233,6 +238,7 @@ function SheetBody({
   onAlbumUpdated?: (a: Album) => void;
   lastScanned: string | null;
   onRemoved?: () => void;
+  onCompare?: (albumId: string) => void;
   onClose: () => void;
   returnLabel?: string;
   headingId: string;
@@ -288,8 +294,6 @@ function SheetBody({
   // Hint dialog state. `pendingType` is the request type the user is about
   // to make once they submit a hint.
   const [pendingType, setPendingType] = useState<JobType | null>(null);
-  // The album whose editions are being compared, as it was when asked.
-  const [comparing, setComparing] = useState<string | null>(null);
   // "Remove from library" confirmation (Missing albums only).
   const [confirmRemove, setConfirmRemove] = useState(false);
   // The user asked for the MusicBrainz cover.
@@ -792,11 +796,13 @@ function SheetBody({
 
         {/* The explicit lookup, its answer, and the proposed corrections. */}
         <div ref={lookupRef}>
-          {isMissing && <MissingEditions key={album.id} albumId={album.id} onCompare={() => setComparing(album.id)} />}
+          {isMissing && onCompare && (
+            <MissingEditions key={album.id} albumId={album.id} onCompare={() => onCompare(album.id)} />
+          )}
           {!isMissing && (
             <LookupSection
               key={album.id}
-              onCompare={() => setComparing(album.id)}
+              onCompare={onCompare && (() => onCompare(album.id))}
               lookup={lookup}
               onLookup={() => {
                 setLookedUp(true);
@@ -862,12 +868,6 @@ function SheetBody({
           </Section>
         )}
       </div>
-
-      <EditionsDialog
-        albumId={comparing}
-        onClose={() => setComparing(null)}
-        fallbackFocus={() => document.getElementById(headingId)?.focus()}
-      />
 
       {/* Hint dialog — the door to every research request made here. */}
       <HintDialog

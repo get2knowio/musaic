@@ -1,8 +1,8 @@
 //! Comparing editions and previewing changes writes nothing (spec 013): over a
 //! whole session, with every subscriber on, an anchored and an unanchored
 //! album, a waiting permission request, a waiting research proposal and a
-//! stored key, the library files, every row of every table, the keyring and
-//! the bus are the same before and after. One real apply then shows that the
+//! stored key, the library files, the config folder's files, every row of every
+//! table, the keyring and the bus are the same before and after. One real apply then shows that the
 //! comparison sees a write.
 
 mod common;
@@ -60,6 +60,15 @@ type State = (
 fn state(db: &Path, library: &Path, keys: &Keys) -> State {
     let mut files = Files::new();
     common::files(library, &mut files);
+    // Thumbnails, records, `config.json`. Not the database, whose file a
+    // reader's WAL changes (its rows are compared), nor the log.
+    let mut config = Files::new();
+    common::files(db.parent().unwrap(), &mut config);
+    config.retain(|p, _| {
+        let name = p.file_name().unwrap().to_string_lossy();
+        !name.starts_with("library.db") && !name.starts_with("server.log")
+    });
+    files.extend(config);
     (tables(db), files, keys.0.lock().unwrap().clone())
 }
 
@@ -316,7 +325,7 @@ async fn a_session_of_comparing_and_previewing_writes_nothing() {
         assert_eq!(after.0.get(table), Some(rows), "table {table} changed");
     }
     assert_eq!(after.0.len(), before.0.len());
-    assert!(after.1 == before.1, "a library file changed");
+    assert!(after.1 == before.1, "a library or config file changed");
     assert_eq!(after.2, before.2, "the keyring changed");
     assert_eq!(*events.lock().unwrap(), Vec::<Event>::new());
 

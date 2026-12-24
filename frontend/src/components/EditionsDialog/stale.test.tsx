@@ -118,6 +118,32 @@ describe("a stale preview", () => {
     expect(await screen.findByText("After rename")).toBeInTheDocument();
   });
 
+  it("a Refresh that fails leaves it out of date: the album was removed", async () => {
+    const world = serve({ [HELD]: held(), [PREVIEW]: PLAN });
+    open();
+    await preview();
+    emit("AlbumDeleted", { album_id: "a1" });
+    delete world.answers[HELD];
+    delete world.answers[PREVIEW];
+    fireEvent.click(await screen.findByRole("button", { name: "Refresh" }));
+    expect(await screen.findByText(/The editions could not be read/)).toBeInTheDocument();
+    expect(await banner()).toBeInTheDocument();
+    expect(said()).toMatch(/out of date/);
+    for (const box of screen.getAllByRole("checkbox")) expect(box).toBeDisabled();
+  });
+
+  it("a Refresh whose changes can't be worked out does not show the old ones as current", async () => {
+    const world = serve({ [HELD]: held(), [PREVIEW]: PLAN });
+    open();
+    await preview();
+    emit("AlbumTagsChanged", { album_id: "a1" });
+    delete world.answers[PREVIEW];
+    fireEvent.click(await screen.findByRole("button", { name: "Refresh" }));
+    expect(await screen.findByText(/The changes could not be worked out/)).toBeInTheDocument();
+    expect(await banner()).toBeInTheDocument();
+    for (const box of screen.getAllByRole("checkbox")) expect(box).toBeDisabled();
+  });
+
   it("says a failure to work out the changes", async () => {
     serve({ [HELD]: held() });
     open();

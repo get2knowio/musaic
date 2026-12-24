@@ -70,7 +70,7 @@ function setup(album: Album = A) {
   const view = (a: Album) => (
     <QueryClientProvider client={qc}>
       <MemoryRouter>
-        <AlbumPanel album={a} onClose={() => {}} />
+        <AlbumPanel album={a} onClose={() => {}} onCompare={() => {}} />
       </MemoryRouter>
     </QueryClientProvider>
   );

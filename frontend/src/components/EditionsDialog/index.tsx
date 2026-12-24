@@ -141,14 +141,20 @@ function Session({ openedFor }: { openedFor: string }) {
   );
 
   const refresh = async () => {
-    const h = (await heldQ.refetch()).data;
+    // A failed read still carries the answer before it: that one stays marked
+    // out of date.
+    const read = await heldQ.refetch();
+    if (read.isError) return;
+    const h = read.data;
     if (release && h && !h.editions.some((e) => e.release_id === release)) {
       setRelease(null);
       setAccepted(null);
       setTicks(NO_TICKS);
       setGone(true);
     } else if (release && h) {
-      const p = (await planQ.refetch()).data;
+      const derived = await planQ.refetch();
+      if (derived.isError) return;
+      const p = derived.data;
       setAccepted(p ? { plan: p, revision: h.revision } : null);
     }
     if (h) setStale(false);
@@ -169,7 +175,9 @@ function Session({ openedFor }: { openedFor: string }) {
   // The live region's text changes once for each: a preview worked out, out
   // of date, or not to be had.
   const announcement = stale
-    ? "This is out of date: the album has changed. Press Refresh."
+    ? `This is out of date: the album has changed. ${
+        readFailure || failure ? `It could not be refreshed: ${readFailure || failure}` : "Press Refresh."
+      }`
     : failure
       ? `The changes could not be worked out: ${failure}`
       : plan

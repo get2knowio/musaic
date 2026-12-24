@@ -23,7 +23,7 @@ Nothing here is stored in the database. No schema change.
 `album_id`, `editions`, `revision` (rises on every lookup that changes it), `looked_up_at`,
 `truncated` (shown / total when a group was cut off), `staged_art` (token → bytes).
 Bounded to 64 albums (least recently used out); dropped on `AlbumDeleted`; rekeyed on
-`AlbumRenamed`; all cleared on a database restore and on a library folder change.
+`AlbumRenamed` (an album merged into one with editions of its own does not replace them); all cleared on a database restore and on a library folder change.
 `revision` comes from one counter for the app. One staged image per album; staged bytes
 are bounded to 100 MiB in all (N12 to N14).
 
@@ -58,7 +58,7 @@ names, worded as the edition Musaic compares the album with.
 | `group` | `Verified`, `Conflict` (with a reason code), `Excluded` (with a reason code) |
 | `target` | album, or one file (by name as the folder lists it) |
 | `field` | for tags |
-| `old`, `new` | values; an album tag carries each file's own old value; `cover` carries the current art and a reference to the new one (dimensions only for a staged image) |
+| `old`, `new` | values (several values of one tag joined with `; `); an album tag carries each file's own old value; a match's old value is the stored release, or the stored work when it is another one; `cover` carries the current art and a reference to the new one (dimensions only for a staged image) |
 | `source` | `Edition`, `StoredMatch`, `Files`, `Collector` (staged art, hint) |
 | `certainty` | `Verified`, `Likely`, `Unknown` |
 | `marks` | any of `Overwrite`, `Rename`, `Replacement` |
@@ -71,7 +71,8 @@ Conflict reasons: `RenameCollision(with)`, `ValueDisagrees`, `ArtUnavailable(why
 Exclusion reasons: `NotRequested(needed)`, `FolderRenameSeparate`, `ExtraFileUntouched`
 (its own track title and number stay, it is never removed; album tags are written to it,
 as apply writes them to every FLAC), `NoArtwork`, `ResearchProposalWaiting`,
-`AlbumMissing`. Conflicts and exclusions are never ticked.
+`AlbumMissing`. Conflicts and exclusions are never ticked. A conflict that comes from the edition
+still requires the match and leaves with it; names built from the templates follow the ticks.
 
 ## Selection (UI only)
 

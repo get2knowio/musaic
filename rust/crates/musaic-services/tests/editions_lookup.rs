@@ -290,6 +290,55 @@ fn a_revision_never_repeats_and_a_cleared_run_stores_nothing() {
 }
 
 #[test]
+fn a_lookup_that_saw_the_same_keeps_the_revision() {
+    let held = HeldEditions::new();
+    held.store("a", one_edition(), "then", held.generation());
+    let first = held.snapshot("a").unwrap();
+    held.store("a", one_edition(), "now", held.generation());
+    let same = held.snapshot("a").unwrap();
+    assert_eq!(same.revision, first.revision, "nothing changed");
+    assert_eq!(same.looked_up_at.as_deref(), Some("now"));
+    let mut other = one_edition();
+    other.editions[0].date = Some("1999".into());
+    held.store("a", other, "now", held.generation());
+    assert!(held.snapshot("a").unwrap().revision > first.revision);
+}
+
+#[test]
+fn a_merged_disc_does_not_replace_what_the_survivor_holds() {
+    let held = HeldEditions::new();
+    let mut own = one_edition();
+    own.editions[0].release_id = "own".into();
+    held.store("survivor", own, "now", held.generation());
+    held.store("disc", one_edition(), "now", held.generation());
+    held.rekey("disc", "survivor");
+    let kept = held.snapshot("survivor").unwrap();
+    assert_eq!(kept.editions[0].release_id, "own");
+    assert!(held.snapshot("disc").is_none());
+    // One with only an image staged takes the editions and keeps its image.
+    let token = held.stage("bare", vec![1], "image/jpeg", (1, 1));
+    held.rekey("survivor", "bare");
+    assert_eq!(held.snapshot("bare").unwrap().editions.len(), 1);
+    assert!(held.staged("bare", &token).is_some());
+}
+
+#[test]
+fn the_count_shown_never_passes_the_total() {
+    let held = HeldEditions::new();
+    held.store("a", one_edition(), "now", held.generation());
+    let mut cut = one_edition();
+    cut.editions[0].release_id = "other".into();
+    cut.truncated = Some(musaic_services::editions::Truncated {
+        shown: 1,
+        total: Some(1),
+        reason: Some("HTTP 503".into()),
+    });
+    held.store("a", cut, "now", held.generation());
+    let t = held.snapshot("a").unwrap().truncated.unwrap();
+    assert_eq!((t.shown, t.total), (2, Some(2)));
+}
+
+#[test]
 fn staged_art_is_bounded_in_all() {
     let held = HeldEditions::new();
     let big = vec![0u8; 25 * 1024 * 1024];
