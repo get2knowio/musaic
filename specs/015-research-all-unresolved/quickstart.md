@@ -11,10 +11,19 @@ cargo test -p musaic-api --test research_http
 cargo run -p musaic-cli -- catalog --check
 ```
 
-In the app. Offline every lookup fails, so a fresh scan previews nothing: use the ignored
-fixture test `research_fixture` (`musaic-api`), which writes a scratch config dir with
-attempts of every outcome, then run the server on it with an assistant paired in memory as
-the agent tests do:
+In the app. Offline every lookup fails, so a fresh scan previews nothing: the ignored
+fixture test `research_fixture` (`musaic-api`) writes a scratch config dir with invented
+albums and a recorded lookup of every outcome. From `rust/`:
+
+```bash
+export MUSAIC_FIXTURE_DIR="$(mktemp -d)"
+cargo test -p musaic-api --test research_fixture -- --ignored --nocapture
+cargo run -p musaic-api -- --config-dir "$MUSAIC_FIXTURE_DIR/config" \
+  --verification-memory-secrets --network offline
+```
+
+Pair an assistant in **Settings, Assistants** (any name, leaving "Read your library" and
+"Suggest fixes" allowed). It is held in memory, so it is gone when the server stops.
 
 1. Unfiltered Review → "Research all unresolved albums": counts, exclusions, shared fields,
    assistants. Confirm. Compare the library folder and the catalog tables before and after:

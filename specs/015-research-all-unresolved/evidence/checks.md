@@ -66,3 +66,83 @@ scan 18, secrets 39, testdata 4, all passing; api 441, fsops 99 and tags 121 pas
 `ops_boundary`, `ops_all_groups`, `thin_handlers`, `operations_inventory`,
 `stream_equivalence` and `inventory` pass. One existing expectation changed on purpose:
 `research_jobs_http` now expects the batch's `origin`.
+
+## Slice 4, the Review UI (T062)
+
+Seen to fail first: the matching and offer cases of `lib/reviewScope.test.ts` (13, on a stub),
+`lib/reviewSelection.test.ts` (4), the Research all title in `lib/researchBatches.test.ts`,
+`ResearchAllDialog` `preview` (7), `shared` (6) and `confirm` (7, on a stub component),
+`pages/reviewResearch.test.tsx` (13 of 14), the checkbox case of `reviewLarge`, the preview case
+of `panelActions`, the rename case of `useLibraryEventsStream` and the research-all case of
+`activityPanel`. Passed on the stubs, so not seen to fail: "no event touches an open preview",
+"not offered for a Missing album", the empty suggestions and failed cases, the Fix all title.
+The `actionEffects` row was written after the code.
+
+Settled from the backend run: the long-run publish is `[127, 1, 2]` pages, because setting the
+library folder leaves an unsent outbox notice (`epoch_changed`) that the first publish drains.
+The exact assertion is back, with that reason.
+
+## Final gate (T072)
+
+`cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and
+`catalog --check` clean, no catalog file regenerated. Rust, per crate: 2288 passed, 17 failed
+(the list above), 11 ignored; `unwritable_config_dir_exits_1` skipped. Desktop boot test under
+`xvfb-run`: 2 passed. Frontend: lint 0 errors (39 warnings), both type checks, 1451 tests in 115
+files, and the build.
+
+## Real app (T068, T069)
+
+`musaic-api`, release or debug, offline, memory secrets, on `research_fixture`'s albums, driven
+by Playwright's Chromium.
+
+- Preview, confirm and result at 1280 × 860. The library files equalled their copy. Request
+  rows differed, and so did the scan's and checks' own tables (the UI starts a scan when it
+  opens) and the pairing; the `albums` rows did not. The strict comparison is the test
+  `research_writes_only_requests`.
+- A pairing revoked (through the API) between preview and Send: nothing queued, no batch, the
+  preview asked again.
+- A filtered Review: "Research the 10 matching albums", then two rows ticked with Space and
+  "Research the 2 selected albums". Escape returned focus to the button.
+- Keyboard only at 720 × 480 and 1280 × 860, each at 100% and at 200% text (root font size):
+  preview, untick, hint (Enter in it sent nothing), Send, result, Escape, cancel the batch in
+  Activity. Focus visible and in view at each stop, no sideways page scroll, the live region
+  said "Preview ready" and "Finished" once each.
+- One request of the batch set to awaiting review by SQL, standing in for an assistant's
+  answer: Cancel stopped the other three and kept it.
+- Stop and Continue, at 720 × 480 and 200% text on the 10,000-album data: stopped with 512
+  queued, Continue queued the other 3603 and reported the 512 as already requested. The dialog
+  had last been told 498, so it now says "after at least".
+
+Found and fixed here: the refusal messages said "Preview again" although the dialog had
+already done so; the Activity section was headed "Research from Fix all" over Research all
+batches; `matchingAlbums` ran on every render of Review.
+
+## 10,000 albums (SC-007, T070)
+
+Xeon at 2.10 GHz, 4 CPUs, 15 GB, Linux; release `musaic-api`. The generated collection, with
+stand-in fingerprints and written attempts of every outcome, Missing albums and ignored
+findings. 4115 albums to ask (3950 identification, 165 artwork; no metadata question, since
+the tag check cannot complete offline).
+
+| Measure, 20 times | Median | Slowest |
+|---|---|---|
+| `POST /api/research/preview` | 231 ms | 272 ms |
+| Press to the shown preview | 250 ms | 344 ms |
+
+One confirmation of all of them: 6.0 s, 4115 queued, none blocked or failed, equal to the
+preview's count.
+
+The presses were timed after the startup scan had finished. During that scan, and for a while
+after a restart, Review's page was too busy to answer within 30 s; a build without this
+spec's UI changes spent its time in the same places (see #437).
+
+## Not run
+
+VoiceOver and other screen readers, input methods, the packaged window, macOS and Windows.
+`scripts/mac-checks/70-spec-015-research-all.sh` holds the Mac checks.
+
+## Evidence of each requirement
+
+The two tables under "Requirement coverage" in `tasks.md` name the tasks. Their tests passed
+in the final gate, and T068 to T070 are the three sections above. Deferred: #464 (look up all
+albums never looked up), #434, #433.

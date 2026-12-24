@@ -70,6 +70,12 @@ it asks again with the new number.
 Review lists each of its albums once a result or failure is ready. The album list shows the
 status of a batched request like any other.
 
+**Research all** in Review queues work too: for every album, the matching ones or the
+selected ones, what Musaic could not settle. Nothing changes and nothing is queued before you
+confirm the list, and pairing an assistant sends nothing by itself. Each question is an
+ordinary request in one batch ("B research requests from Research all"); a request to
+identify an album may ask which edition it is. A question already requested is not asked again.
+
 An assistant sees the batch id (`batchId`) on each request and event. It can list the
 requests of one batch, claim up to 25 with `musaic_work_claim_many` and renew them with
 `musaic_work_renew_many`; each request is still completed, failed or released on its own.

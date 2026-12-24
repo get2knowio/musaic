@@ -727,11 +727,11 @@ fn a_long_run_publishes_by_the_page_and_stops_when_the_assistants_change() {
     );
     let p = w.preview(Scope::All);
     assert_eq!(w.confirm(&p).queued, 130);
-    // A page at the 128th request and the rest at the end, not one event per
-    // request.
-    let pages = seen.lock().unwrap().clone();
-    assert!(pages.len() <= 3, "{pages:?}");
-    assert_eq!(pages.iter().sum::<usize>(), 130, "{pages:?}");
+    // One event per page of the outbox, not one per request. Setting the
+    // library folder left its notice (no work named) unsent, so the publish at
+    // the 128th request drains two pages, the notice and 127 requests and then
+    // the last one; the end of the run publishes the other two.
+    assert_eq!(*seen.lock().unwrap(), [127, 1, 2]);
 
     let (w, helper) = World::with_albums(6);
     let p = w.preview(Scope::All);

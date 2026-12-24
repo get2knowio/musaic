@@ -6,7 +6,9 @@
  * A bulk action exists only for a whole check. Nothing is stale while a list
  * needed to decide is loading, and a list that failed proves nothing.
  */
+import type { AlbumDecision, GroupDecision, RowItem } from "@/lib/reviewSnapshot";
 import { FINDINGS_LIST_LIMIT, type SourceState } from "@/lib/sourceState";
+import type { ResearchFilter, ResearchScope } from "@/lib/types";
 
 /** The jobs endpoint's row limit: a list that reaches it may be missing
  *  requests, so an absent one is then not proven gone. */
@@ -125,4 +127,80 @@ export function bulkOffer(
   }
   if (openCount <= 0) return { kind: "none" };
   return { kind: "offer", count: openCount, notShown: Math.max(0, openCount - rowsShown) };
+}
+
+/** Whether a row's item is what the filter asks for. */
+export function matchesFilter(i: RowItem, filter: Pick<ResearchFilter, "kind" | "check">): boolean {
+  switch (filter.kind) {
+    case "all":
+      return true;
+    case "check":
+      return i.type === "finding" && i.checkId === filter.check;
+    case "suggestions":
+      return i.type === "request" && i.state === "awaiting_review";
+    case "failed":
+      return i.type === "request" && i.state === "failed";
+  }
+}
+
+/** Whether a group row is listed under the filter: a finding, never a request. */
+export function groupMatchesFilter(g: GroupDecision, filter: ResearchFilter): boolean {
+  if (filter.album && g.anchorAlbumId !== filter.album && !g.members.some((m) => m.albumId === filter.album)) {
+    return false;
+  }
+  return filter.kind === "all" || (filter.kind === "check" && g.checkId === filter.check);
+}
+
+/**
+ * The albums of the rows a filter lists, each once, in the page's order: the
+ * album rows and the member albums of the group rows. The server's preview
+ * does the same (`ops::review::matching_albums`), and both run the cases of
+ * `rust/testdata/review-filter-cases.json`. Rows skipped for now still match.
+ */
+export function matchingAlbums(
+  albums: readonly AlbumDecision[],
+  groups: readonly GroupDecision[],
+  filter: ResearchFilter,
+): string[] {
+  const rows = [
+    ...albums
+      .filter((a) => (!filter.album || a.albumId === filter.album) && a.items.some((i) => matchesFilter(i, filter)))
+      .map((a) => ({ rank: a.rank, ids: [a.albumId] })),
+    ...groups
+      .filter((g) => groupMatchesFilter(g, filter))
+      .map((g) => ({ rank: g.rank, ids: g.members.map((m) => m.albumId) })),
+  ].sort((a, b) => a.rank - b.rank);
+  return [...new Set(rows.flatMap((r) => r.ids))];
+}
+
+export interface ResearchOffer {
+  label: string;
+  scope: ResearchScope;
+}
+
+const albumsWord = (n: number) => (n === 1 ? "album" : "albums");
+
+/**
+ * The research action of the view: everything when unfiltered, else the
+ * filter's albums by number. `filter` is null where no action belongs (another
+ * view, a link to something gone, the assistant requests).
+ */
+export function researchOffer(filter: ResearchFilter | null, matching: number): ResearchOffer | null {
+  if (!filter) return null;
+  if (filter.kind === "all" && !filter.album) {
+    return { label: "Research all unresolved albums", scope: { kind: "all" } };
+  }
+  if (matching === 0) return null;
+  return {
+    label: `Research the ${matching} matching ${albumsWord(matching)}`,
+    scope: { kind: "matching", filter },
+  };
+}
+
+export function selectedOffer(ids: readonly string[]): ResearchOffer | null {
+  if (ids.length === 0) return null;
+  return {
+    label: `Research the ${ids.length} selected ${albumsWord(ids.length)}`,
+    scope: { kind: "selected", album_ids: [...ids] },
+  };
 }

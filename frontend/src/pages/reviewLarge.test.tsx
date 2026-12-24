@@ -136,3 +136,17 @@ describe("a large Review", () => {
     expect(rows()[0]!.getAttribute("data-review-row")).toBe(id(0));
   });
 });
+
+describe("a row with its checkbox", () => {
+  it("keeps the one closed height, and as many rows are drawn", () => {
+    renderReview(many(500), { findings: [] });
+    const boxes = rows().map((r) => r.querySelector<HTMLInputElement>('input[type="checkbox"]'));
+    expect(boxes.every(Boolean)).toBe(true);
+    expect(rows().length).toBeLessThan(40);
+    // The height is the box's own, so the checkbox sits inside it, on the
+    // title's line.
+    for (const b of boxes) {
+      expect(b!.closest("[data-review-row] > div")!.className).toContain("h-[6.75rem]");
+    }
+  });
+});

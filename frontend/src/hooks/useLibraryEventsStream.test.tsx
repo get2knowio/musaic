@@ -14,6 +14,7 @@ import { DELEGATED_WORK_QUERY_KEY } from "@/hooks/useDelegatedWork";
 import { clearPass, renamedTo, skippedRows, skipRow } from "@/lib/reviewPass";
 import { RESEARCH_BATCHES_QUERY_KEY } from "@/hooks/useResearchBatches";
 import { MockEventSource } from "@/test/setup";
+import { clearSelection, selectAll, selectedAlbums } from "@/lib/reviewSelection";
 import { subscribeEditionStale, type EditionSignal } from "@/lib/editionStale";
 
 function setup() {
@@ -391,5 +392,30 @@ describe("useLibraryEventsStream and an open comparison of editions", () => {
     expect(keys.filter((k) => k.startsWith("album-editions"))).toEqual([]);
     expect(MockEventSource.instances).toHaveLength(1);
     stop();
+  });
+});
+
+describe("research all (spec 015)", () => {
+  it("carries a rename to the selection", () => {
+    const { es } = setup();
+    selectAll(["a1", "b"]);
+    es.emit("AlbumRenamed", { old_album_id: "a1", new_album_id: "a2" });
+    expect([...selectedAlbums()].sort()).toEqual(["a2", "b"]);
+    clearSelection();
+  });
+
+  it("no event touches an open preview, and there is one stream", () => {
+    const { invalidate, remove, es } = setup();
+    for (const name of ["AlbumTagsChanged", "AlbumMbAnchorSet", "AlbumDeleted", "AlbumMarkedMissing"]) {
+      es.emit(name, { album_id: "a1" });
+    }
+    es.emit("AgentStateChanged", { what: "work" });
+    es.emit("AgentStateChanged", { what: "pairings" });
+    es.emit("LibraryScanCompleted", {});
+    es.emit("BulkBatchCompleted", {});
+    es.emit("open", {});
+    const keys = [...keysOf(invalidate), ...keysOf(remove)];
+    expect(keys.filter((k) => k[0] === "research-preview")).toEqual([]);
+    expect(MockEventSource.instances).toHaveLength(1);
   });
 });

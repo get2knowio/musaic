@@ -191,9 +191,9 @@ impl OpError {
             }
             Details::AlbumBusy { .. } => "An interrupted save of this album is not finished yet.",
             Details::OtherLibrary => "That save belongs to another library.",
-            Details::LibraryChanged => "The library changed since this preview. Preview again.",
+            Details::LibraryChanged => "The library changed since this preview.",
             Details::AssistantsChanged => {
-                "The assistants that may take work changed. Check them and preview again."
+                "The assistants that may take work changed since this preview."
             }
             _ => "The current state does not allow this.",
         };

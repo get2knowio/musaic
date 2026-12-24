@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigationType, useSearchParams } from "react-router-dom";
-import { Activity as ActivityIcon, CheckCircle2, Eye, EyeOff, Inbox, Trash2, X, Zap } from "lucide-react";
+import { Activity as ActivityIcon, CheckCircle2, Eye, EyeOff, Inbox, Sparkles, Trash2, X, Zap } from "lucide-react";
 
 import { BulkQuickFixDialog } from "@/components/BulkQuickFixDialog";
 import { ApprovalRow } from "@/components/ApprovalRow";
@@ -11,6 +11,7 @@ import { ReviewAlbumRow } from "@/components/ReviewAlbumRow";
 import AlbumChangesDialog from "@/components/AlbumChangesDialog";
 import { closeAlbumChanges, openAlbumChanges, useAlbumChanges } from "@/lib/albumChanges";
 import { ReviewGroupRow } from "@/components/ReviewGroupRow";
+import ResearchAllDialog, { type ResearchRequest } from "@/components/ResearchAllDialog";
 import { useAgentApprovals } from "@/hooks/useAgents";
 import { useAlbumsSnapshot } from "@/hooks/useAlbumsSnapshot";
 import { useChecks, useFindings, useIgnoredFindings } from "@/hooks/useChecks";
@@ -27,11 +28,31 @@ import { consequenceFor } from "@/lib/fixConsequences";
 import { reviewState } from "@/lib/reviewEmpty";
 import { clearPass, renamedTo, skipRow, unskipRows, useSkippedRows } from "@/lib/reviewPass";
 import { groupRowId, itemKey, type RowContext } from "@/lib/reviewRows";
-import { bulkOffer, JOBS_LIST_LIMIT, reviewScope, type ReviewAddress, type ReviewLists, type StaleName } from "@/lib/reviewScope";
+import {
+  bulkOffer,
+  groupMatchesFilter,
+  JOBS_LIST_LIMIT,
+  matchesFilter,
+  matchingAlbums,
+  researchOffer,
+  reviewScope,
+  selectedOffer,
+  type ReviewAddress,
+  type ReviewLists,
+  type StaleName,
+} from "@/lib/reviewScope";
+import {
+  clearSelection,
+  pruneSelection,
+  selectAll,
+  selectFor,
+  toggleSelected,
+  useSelectedAlbums,
+} from "@/lib/reviewSelection";
 import type { AlbumDecision, GroupDecision, RequestItem, RowItem } from "@/lib/reviewSnapshot";
 import { isScanActive, useScanActivity } from "@/lib/scanActivity";
 import { sourceStateOf, type SourceState, type SourceStatus } from "@/lib/sourceState";
-import type { Album, CheckSummary, Finding, Job } from "@/lib/types";
+import type { Album, CheckSummary, Finding, Job, ResearchFilter } from "@/lib/types";
 
 /**
  * Review: what needs the collector, one row per album, read from one
@@ -157,19 +178,21 @@ function albumName(a: Album | undefined, id: string): string {
   return artist && title ? `${title} — ${artist}` : title || a.id;
 }
 
-/** Whether an item is what the filter asks for. */
-function matches(i: RowItem, filter: Filter): boolean {
+/** The page's filter as the research operations take it; the assistant
+ *  requests list no albums. */
+function researchFilterOf(filter: Filter, albumId: string | null): ResearchFilter | null {
+  const about = albumId ? { album: albumId } : {};
   switch (filter.kind) {
     case "all":
-      return true;
+      return { kind: "all", ...about };
     case "check":
-      return i.type === "finding" && i.checkId === filter.id;
+      return { kind: "check", check: filter.id, ...about };
     case "proposed":
-      return i.type === "request" && i.state === "awaiting_review";
+      return { kind: "suggestions", ...about };
     case "failed":
-      return i.type === "request" && i.state === "failed";
+      return { kind: "failed", ...about };
     case "approvals":
-      return false;
+      return null;
   }
 }
 
@@ -180,17 +203,19 @@ function listRows(
   filter: Filter,
   albumId: string | null,
 ): Row[] {
+  const wanted = researchFilterOf(filter, albumId);
+  if (!wanted) return [];
+  const matches = (i: RowItem) => matchesFilter(i, wanted);
   const rows: Row[] = [];
   for (const a of albums) {
     if (albumId && a.albumId !== albumId) continue;
-    const found = a.items.filter((i) => matches(i, filter));
+    const found = a.items.filter(matches);
     if (found.length === 0) continue;
-    const items = filter.kind === "all" ? a.items : [...found, ...a.items.filter((i) => !matches(i, filter))];
+    const items = filter.kind === "all" ? a.items : [...found, ...a.items.filter((i) => !matches(i))];
     rows.push({ id: a.albumId, rank: a.rank, kind: "album", album: a, items });
   }
   for (const g of groups) {
-    if (albumId && g.anchorAlbumId !== albumId && !g.members.some((m) => m.albumId === albumId)) continue;
-    if (filter.kind !== "all" && !(filter.kind === "check" && g.checkId === filter.id)) continue;
+    if (!groupMatchesFilter(g, wanted)) continue;
     rows.push({ id: groupRowId(g.findingId), rank: g.rank, kind: "group", group: g });
   }
   return rows.sort((a, b) => a.rank - b.rank);
@@ -425,6 +450,38 @@ export default function ReviewPage() {
   const showIgnored = view.kind === "inbox" && view.filter.kind === "check" && params.get("ignored") === "1";
   const ignoredQ = useIgnoredFindings(showIgnored || view.kind === "ignored");
 
+  // ---- asking an assistant ----
+  // A filter's action needs the lists that say what the address names.
+  const researchFilter =
+    inbox && !stale && (scope.kind !== "loading" && scope.kind !== "unavailable" || (filter.kind === "all" && !album))
+      ? researchFilterOf(filter, album)
+      : null;
+  // Kept between renders: the page renders far more often than the list changes,
+  // and the list can name thousands of albums.
+  const offeredFor = researchFilter ? JSON.stringify(researchFilter) : null;
+  const matchingIds = useMemo(
+    () => (offeredFor && snapshot ? matchingAlbums(snapshot.albums, snapshot.groups, JSON.parse(offeredFor) as ResearchFilter) : []),
+    [snapshot, offeredFor],
+  );
+  const offered = researchOffer(researchFilter, matchingIds.length);
+  const selected = useSelectedAlbums();
+  const selection = useMemo(() => selectedOffer(matchingIds.filter((id) => selected.has(id))), [matchingIds, selected]);
+  useEffect(() => clearSelection, []);
+  useEffect(() => selectFor(key), [key]);
+  // A list that could not be read proves nothing about what left it.
+  const listKnown = !!snapshot && snapshot.incomplete.length === 0 && researchFilter !== null;
+  const stillListed = useMemo(() => matchingIds.join("\n"), [matchingIds]);
+  useEffect(() => {
+    if (listKnown) pruneSelection(new Set(stillListed.split("\n")));
+  }, [listKnown, stillListed]);
+  // The dialog belongs to the page: a row leaves the DOM when scrolled away.
+  const [research, setResearch] = useState<(ResearchRequest & { row?: string }) | null>(null);
+  const researched = useRef<string | null>(null);
+  const openResearch = (request: ResearchRequest & { row?: string }) => {
+    researched.current = request.row ?? null;
+    setResearch(request);
+  };
+
   // ---- one row open at a time, and only a window of rows drawn ----
   const [openRow, setOpenRow] = useState<string | null>(null);
   // The comparison of editions belongs to the page: a row leaves the DOM when
@@ -626,7 +683,8 @@ export default function ReviewPage() {
   // Keys that cross rows which are not drawn.
   const onListKeyDown = (e: React.KeyboardEvent) => {
     const target = e.target as HTMLElement;
-    if (e.altKey || e.ctrlKey || e.metaKey || target.closest("input, textarea, select")) return;
+    // A row's checkbox types nothing, so the list's keys work from it too.
+    if (e.altKey || e.ctrlKey || e.metaKey || target.closest("input:not([type=checkbox]), textarea, select")) return;
     const row = target.closest<HTMLElement>("[data-review-row]");
     const from = row ? rowIds.indexOf(row.dataset.reviewRow ?? "") : -1;
     if (!row || from < 0 || !e.currentTarget.contains(row)) return;
@@ -794,6 +852,15 @@ export default function ReviewPage() {
                 highlightItem={namedRowId === r.id ? namedItem : null}
                 current={r.id === returnedItem}
                 onToggle={() => setOpenRow(openRow === r.id ? null : r.id)}
+                selected={selected.has(r.id)}
+                onSelect={() => toggleSelected(r.id)}
+                onResearch={() =>
+                  openResearch({
+                    scope: { kind: "album", album_id: r.album.albumId },
+                    title: "Research this album",
+                    row: r.id,
+                  })
+                }
                 onCompare={() => {
                   setCompared(r.id);
                   openAlbumChanges(r.album.albumId);
@@ -952,6 +1019,27 @@ export default function ReviewPage() {
               </button>
             </p>
           )}
+          {matchingIds.length > 0 && rows.length > 0 && (
+            <div role="group" aria-label="Selection" className="mb-2 flex flex-wrap items-center gap-2 text-xs text-fg-3">
+              <button type="button" className={QUIET_BUTTON} onClick={() => selectAll(matchingIds)}>
+                {matchingIds.length === 1 ? "Select the 1 album" : `Select all ${matchingIds.length} albums`}
+              </button>
+              {selection && (
+                <>
+                  <button
+                    type="button"
+                    className={`${QUIET_BUTTON} h-auto min-h-7 py-1`}
+                    onClick={() => openResearch({ scope: selection.scope, title: selection.label })}
+                  >
+                    {selection.label}
+                  </button>
+                  <button type="button" className={QUIET_BUTTON} onClick={clearSelection}>
+                    Clear selection
+                  </button>
+                </>
+              )}
+            </div>
+          )}
           {rows.length + shownRequests.length > 0 && rowList()}
           {emptyState()}
         </>
@@ -965,6 +1053,16 @@ export default function ReviewPage() {
           description={check?.meta.description}
           actions={
             <>
+              {offered && (
+                <button
+                  type="button"
+                  className={`${QUIET_BUTTON} h-auto min-h-7 py-1`}
+                  onClick={() => openResearch({ scope: offered.scope, title: offered.label })}
+                >
+                  <Sparkles className="w-3 h-3 shrink-0" />
+                  <span>{offered.label}</span>
+                </button>
+              )}
               {filter.kind === "check" && !stale && (
                 <button
                   type="button"
@@ -1196,6 +1294,20 @@ export default function ReviewPage() {
           else heading.current?.focus();
         }}
       />
+      <ResearchAllDialog
+        request={research}
+        onClose={() => setResearch(null)}
+        onCompare={(albumId) => {
+          setResearch(null);
+          setCompared(albumId);
+          openAlbumChanges(albumId);
+        }}
+        fallbackFocus={() => {
+          const row = researched.current;
+          if (row && rowIds.includes(row)) setWanted({ row, item: null, say: null });
+          else heading.current?.focus();
+        }}
+      />
       <DeleteConfirmDialog pending={pendingDelete} onClose={() => setPendingDelete(null)} />
       {bulk && bulk.view === key && (
         <BulkQuickFixDialog
@@ -1298,7 +1410,7 @@ function DetailHead({
         </h2>
         {count !== undefined && <span className="text-sm text-fg-3 tabular-nums">{count}</span>}
         <div className="flex-1" />
-        <div className="flex items-center gap-1.5">{actions}</div>
+        <div className="flex flex-wrap items-center gap-1.5">{actions}</div>
       </div>
       {note && (
         <p data-bulk-withheld className="mt-1 text-xs text-fg-3">
