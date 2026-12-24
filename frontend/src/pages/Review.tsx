@@ -14,6 +14,7 @@ import { ReviewGroupRow } from "@/components/ReviewGroupRow";
 import ResearchAllDialog, { type ResearchRequest } from "@/components/ResearchAllDialog";
 import { useAgentApprovals } from "@/hooks/useAgents";
 import { useAlbumsSnapshot } from "@/hooks/useAlbumsSnapshot";
+import { useMatchingAlbums } from "@/hooks/useMatchingAlbums";
 import { useChecks, useFindings, useIgnoredFindings } from "@/hooks/useChecks";
 import { useCleanupMode } from "@/hooks/useCleanupMode";
 import { useCheckSweepStatus } from "@/hooks/useCheckSweepStatus";
@@ -33,7 +34,6 @@ import {
   groupMatchesFilter,
   JOBS_LIST_LIMIT,
   matchesFilter,
-  matchingAlbums,
   researchOffer,
   reviewScope,
   selectedOffer,
@@ -456,13 +456,7 @@ export default function ReviewPage() {
     inbox && !stale && (scope.kind !== "loading" && scope.kind !== "unavailable" || (filter.kind === "all" && !album))
       ? researchFilterOf(filter, album)
       : null;
-  // Kept between renders: the page renders far more often than the list changes,
-  // and the list can name thousands of albums.
-  const offeredFor = researchFilter ? JSON.stringify(researchFilter) : null;
-  const matchingIds = useMemo(
-    () => (offeredFor && snapshot ? matchingAlbums(snapshot.albums, snapshot.groups, JSON.parse(offeredFor) as ResearchFilter) : []),
-    [snapshot, offeredFor],
-  );
+  const matchingIds = useMatchingAlbums(snapshot, researchFilter);
   const offered = researchOffer(researchFilter, matchingIds.length);
   const selected = useSelectedAlbums();
   const selection = useMemo(() => selectedOffer(matchingIds.filter((id) => selected.has(id))), [matchingIds, selected]);

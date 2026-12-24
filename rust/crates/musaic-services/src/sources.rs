@@ -125,6 +125,10 @@ impl<T: Transport> NetMusicBrainz<T> {
 type Mbc = MusicBrainzClient<musaic_net::ReplayTransport>;
 
 impl<T: Transport> MusicBrainzSource for NetMusicBrainz<T> {
+    fn unanswered(&self) -> bool {
+        self.failed.load(Ordering::SeqCst)
+    }
+
     fn search_release_groups(&self, artist: &str, title: &str) -> Result<Vec<u8>, NetError> {
         self.body(Mbc::search_request(artist, title))
     }

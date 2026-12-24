@@ -363,6 +363,10 @@ async fn both_routes_are_behind_the_host_origin_and_launch_guards() {
         let cross = send_raw(&w.app, request(HOST, Some("http://evil.example"))).await;
         assert_eq!(cross.status, 403, "{path}: {}", cross.text());
         let no_cookie = send_raw(&gated, request(HOST, None)).await;
-        assert!(no_cookie.status >= 401, "{path}: {}", no_cookie.status);
+        // Exactly the gate's answer: ungated, both would refuse this body with
+        // a 4xx of their own.
+        assert_eq!(no_cookie.status, 403, "{path}: {}", no_cookie.text());
+        let ungated = send_raw(&w.app, request(HOST, None)).await;
+        assert_ne!(ungated.status, 403, "{path}: {}", ungated.text());
     }
 }

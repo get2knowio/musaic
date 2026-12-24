@@ -86,6 +86,13 @@ pub trait MusicBrainzSource {
             "release-group lookup not implemented by this source".to_owned(),
         ))
     }
+
+    /// Whether a request made through this source went unanswered (an outage,
+    /// a cancelled request), so that what was resolved with it may be
+    /// incomplete. [`crate::Resolver`] does not keep such a resolution.
+    fn unanswered(&self) -> bool {
+        false
+    }
 }
 
 /// The album the resolver works on, as the Python app's `cached_album_dict` row

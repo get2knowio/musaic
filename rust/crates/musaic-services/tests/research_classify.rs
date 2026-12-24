@@ -1,6 +1,8 @@
 //! What may be asked about an album and what is left out (spec 015): one row
 //! per case over plain facts.
 
+use std::collections::BTreeSet;
+
 use musaic_db::local_attempts::{Attempt, FailReason, Outcome};
 use musaic_services::research_classify::{
     Classified, Facts, Finding, QuestionKind, Reason, Request, classify,
@@ -606,6 +608,9 @@ fn no_combination_asks_what_it_leaves_out() {
         Some(Outcome::Failed),
     ];
     let mut cases = 0u32;
+    // What came up at all: a rule that asked nothing would pass the rest.
+    let mut kinds = BTreeSet::new();
+    let mut reasons = BTreeSet::new();
     for bits in 0u32..(1 << 17) {
         let on = |n: u32| bits & (1 << n) != 0;
         let mut facts = Facts {
@@ -632,6 +637,8 @@ fn no_combination_asks_what_it_leaves_out() {
             facts.attempts = outcome.map(attempt).into_iter().collect();
             let got = classify(&facts);
             cases += 1;
+            kinds.extend(got.questions.iter().map(|q| q.kind));
+            reasons.extend(got.excluded.iter().map(|e| e.reason));
             for q in &got.questions {
                 assert!(
                     !got.excluded
@@ -654,4 +661,10 @@ fn no_combination_asks_what_it_leaves_out() {
         }
     }
     assert_eq!(cases, (1 << 17) * 5);
+    assert_eq!(
+        kinds,
+        BTreeSet::from([Identification, Metadata, Artwork]),
+        "asked"
+    );
+    assert_eq!(reasons.len(), 11, "every reason came up: {reasons:?}");
 }

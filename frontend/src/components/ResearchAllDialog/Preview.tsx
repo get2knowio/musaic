@@ -1,5 +1,6 @@
 /** What would be asked, about which albums, and what is left out and why. */
 import { countsWithout } from "./counts";
+import { RESEARCH_PAGE } from "@/lib/api";
 import { ACTION_EFFECTS } from "@/lib/actionEffects";
 import { counted, KIND_COUNT_WORDS, KIND_WORDS, REASON_WORDS } from "@/lib/researchWords";
 import type { ResearchAllPreview, ResearchAllRow, ResearchQuestionKind } from "@/lib/types";
@@ -94,7 +95,7 @@ export default function Preview({
                 type="button"
                 className={PAGE_BUTTON}
                 disabled={busy || offset === 0}
-                onClick={() => onPage(Math.max(0, offset - preview.rows.length))}
+                onClick={() => onPage(Math.max(0, offset - RESEARCH_PAGE))}
               >
                 Previous albums
               </button>

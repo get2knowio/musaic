@@ -316,10 +316,14 @@ impl Resolver {
             }
             let (res, events) = self.resolve_uncached(env, &album, hint)?;
             let res = Arc::new(res);
-            self.memo
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(key, res.clone());
+            // An incomplete answer is never there for the next caller, who may
+            // be waiting for this album's lock, to take for the real one.
+            if !env.mb.unanswered() {
+                self.memo
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(key, res.clone());
+            }
             (res, events)
         };
         if prev_anchor.is_none()

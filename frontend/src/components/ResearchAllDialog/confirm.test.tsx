@@ -120,6 +120,24 @@ describe("confirming", () => {
     expect(view.confirmations()[1]!.body).toEqual(view.confirmations()[0]!.body);
   });
 
+  it("does not claim nothing was sent when continuing is refused after some was", async () => {
+    const s = stream();
+    renderDialog({ confirms: [s.response, refusal(410, "That preview is no longer held.")] });
+    await ready();
+    fireEvent.click(sendButton());
+    await tick();
+    act(() => {
+      s.send("start", { batch_id: "b", total: 14 });
+      s.send("progress", { done: 3, total: 14 });
+    });
+    await screen.findByText("Asked 3 of 14");
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Continue" }));
+    const said = await screen.findByText(/no longer held/, { ignore: "[data-research-status]" });
+    expect(said).toHaveTextContent("Nothing more was sent. What was queued before stays.");
+    expect(said).not.toHaveTextContent("Nothing was sent");
+  });
+
   it("leaves a run going when closed, and says so", async () => {
     const s = stream();
     const view = renderDialog({ confirms: [s.response] });

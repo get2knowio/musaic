@@ -31,7 +31,8 @@ describe("the preview", () => {
     const rows = [row("a", "identification"), row("b", "identification")];
     rows[1]!.questions[0]!.already_requested = true;
     renderDialog({ previews: [preview({ rows, already_requested: 1 })] });
-    expect(await screen.findByText("2 albums, 2 requests")).toBeInTheDocument();
+    // The header and the button name different numbers, so the header says why.
+    expect(await screen.findByText("2 albums, 2 requests, 1 of them already requested")).toBeInTheDocument();
     expect(dialog()).toHaveTextContent("1 is already requested and is not asked again.");
     expect(sendButton()).toHaveTextContent("Send 1 request");
   });
@@ -104,5 +105,58 @@ describe("the preview", () => {
     expect(view.sent).toEqual([
       { url: "/api/research/preview", body: { scope: { kind: "selected", album_ids: ["a", "b"] }, offset: 0, limit: 100 } },
     ]);
+  });
+
+  /** Page 2 of 250 albums; `ids` are the lists the pages are answered from. */
+  const paged = (ids: string[], albums = 250) => {
+    const rows = Array.from({ length: 100 }, (_, i) => row(`r${i}`, "identification"));
+    const of = (preview_id: string, n: number, total: number) =>
+      preview({ preview_id, rows: rows.slice(0, n), albums: total, questions: { identification: total, metadata: 0, artwork: 0 } });
+    return [of(ids[0]!, 100, 250), of(ids[1]!, Math.min(100, Math.max(0, albums - 100)), albums), of(ids[2]!, Math.min(100, albums), albums)];
+  };
+
+  it("says, for all to see, that the list changed and that a tick was lost, and starts from its top", async () => {
+    const view = renderDialog({ previews: paged(["one", "two", "two"]) });
+    expect(await screen.findByText("250 albums, 250 requests")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Ask about Title r3 — Artist r3" }));
+    expect(screen.getByText("249 albums, 249 requests")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Next albums" }));
+    const said = await screen.findByText(/The list changed/, { ignore: "[data-research-status]" });
+    expect(said).toHaveTextContent("The albums you took out are listed again.");
+    await waitFor(() => expect(view.previews().map((p) => p.body.offset)).toEqual([0, 100, 0]));
+    expect(await screen.findByText("250 albums, 250 requests")).toBeInTheDocument();
+    expect(dialog()).toHaveTextContent("Albums 1–100 of 250");
+  });
+
+  it("does not strand the collector past the end of a list that got shorter", async () => {
+    renderDialog({ previews: paged(["one", "two", "two"], 40) });
+    await screen.findByText("250 albums, 250 requests");
+    fireEvent.click(screen.getByRole("button", { name: "Next albums" }));
+    expect(await screen.findByText("40 albums, 40 requests")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByRole("checkbox")).toHaveLength(40));
+  });
+
+  it("says nothing of a change while the pages come from one list", async () => {
+    renderDialog({ previews: paged(["one", "one", "one"]) });
+    await screen.findByText("250 albums, 250 requests");
+    fireEvent.click(screen.getByRole("button", { name: "Next albums" }));
+    await waitFor(() => expect(dialog()).toHaveTextContent("Albums 101–200 of 250"));
+    expect(dialog()).not.toHaveTextContent("The list changed");
+  });
+
+  it("goes back by whole pages from a short last page", async () => {
+    const [first, , third] = paged(["one", "one", "one"]);
+    const last = preview({ ...third!, rows: third!.rows.slice(0, 50) });
+    const view = renderDialog({ previews: [first!, first!, last, first!] });
+    await screen.findByText("250 albums, 250 requests");
+    for (const from of [101, 201]) {
+      await waitFor(() => expect(screen.getByRole("button", { name: "Next albums" })).toBeEnabled());
+      fireEvent.click(screen.getByRole("button", { name: "Next albums" }));
+      await waitFor(() => expect(dialog()).toHaveTextContent(`Albums ${from}–`));
+    }
+    await waitFor(() => expect(dialog()).toHaveTextContent("Albums 201–250 of 250"));
+    fireEvent.click(screen.getByRole("button", { name: "Previous albums" }));
+    await waitFor(() => expect(view.previews()).toHaveLength(4));
+    expect(view.previews()[3]!.body.offset).toBe(100);
   });
 });

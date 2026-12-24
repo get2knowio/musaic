@@ -3,17 +3,20 @@
 //! MusicBrainz answers, a stub transport, no network.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use musaic_db::Db;
 use musaic_db::local_attempts::{self, Attempt, FailReason, Outcome};
 use musaic_events::Bus;
 use musaic_net::{Request, Response, Transport, TransportError};
-use musaic_resolve::Resolver;
+use musaic_resolve::db_store::DbStore;
+use musaic_resolve::{Env, Resolver};
 use musaic_services::attempt::attempt_digest;
 use musaic_services::fingerprint::Fingerprinter;
-use musaic_services::sources::{CheckedResolution, ResolveParts};
+use musaic_services::sources::{
+    AcoustIdFingerprints, CheckedResolution, DbAlbums, NetMusicBrainz, ResolveParts,
+};
 use rusqlite::Connection;
 use serde_json::json;
 
@@ -300,6 +303,49 @@ fn a_memoized_answer_adds_no_row_and_keeps_its_outcome() {
     w.lookup("a");
     let again = w.only("a");
     assert_eq!(again.reason, Some(FailReason::AudioIncomplete));
+}
+
+/// Two lookups of one album at once: the second waits for the first and is
+/// answered from the memo. Were an answer the services did not finish put
+/// there, even for a moment, the second would record it as "found nothing"
+/// and an offline album would be asked about. So the resolver itself, before
+/// any caller can drop the answer, must not keep it.
+#[test]
+fn an_unfinished_answer_is_never_there_for_another_lookup_to_record() {
+    for mode in [Mode::Offline, Mode::Down, Mode::Cancelled] {
+        let w = World::new(mode);
+        let conn = w.conn();
+        let albums = DbAlbums {
+            conn: &conn,
+            library_dir: Some(&w.lib),
+        };
+        let store = DbStore::new(&conn, "2026-12-01T00:00:00Z".into());
+        let mb = NetMusicBrainz::new(w.stub.clone());
+        let incomplete = AtomicBool::new(false);
+        let env = Env {
+            albums: &albums,
+            store: &store,
+            mb: &mb,
+            fingerprints: &AcoustIdFingerprints {
+                conn: &conn,
+                fingerprinter: &Prints,
+                acoustid: None,
+                bus: &w.parts.bus,
+                now_iso: "2026-12-01T00:00:00Z",
+                incomplete: &incomplete,
+            },
+            now_epoch_s: 1_796_083_200,
+        };
+        w.parts.resolver.resolve(&env, "a", "", false).unwrap();
+        // The other lookup, at the moment the first has just let go.
+        w.lookup("a");
+        assert_eq!(w.current("a"), None);
+        assert!(
+            w.attempts("a").iter().all(|a| a.outcome == Outcome::Failed),
+            "{:?}",
+            w.attempts("a")
+        );
+    }
 }
 
 #[test]

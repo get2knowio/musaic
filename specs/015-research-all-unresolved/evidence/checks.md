@@ -54,7 +54,8 @@ Per crate: db 166, checks 85, services 238, app 368, resolve 158, all passing. `
 Seen to fail first: `musaic-db/tests/delegated_work.rs` (3 of the 4 new cases, on a stub; the
 epoch refusal passes on a stub that writes nothing), `musaic-app/tests/ops_research.rs` (all 15,
 on a stub preview), `musaic-api/tests/research_http.rs` (5 of 6, with the routes not registered;
-the guard case passes, since the guards answer for any path) and
+the guard case passed, and its launch-cookie part accepted any 4xx, so it could not fail: see
+"Review after the build") and
 `research_writes_only_requests.rs` (same). The `ops_jobs_batches` research-all case and the
 `stream_equivalence` case were written after the code and not seen to fail.
 
@@ -134,7 +135,37 @@ preview's count.
 
 The presses were timed after the startup scan had finished. During that scan, and for a while
 after a restart, Review's page was too busy to answer within 30 s; a build without this
-spec's UI changes spent its time in the same places (see #437).
+spec's UI changes spent its time in the same places (see #437). This branch changes nothing that
+runs then on the server: the scan, the post-scan checks, the event relay and `review.snapshot`
+are as on `main`, the classifier runs only for a preview, and offline the sweep skips the one
+check that looks albums up, so no attempt is written. In the page it adds one list of matching
+albums per new snapshot.
+
+## Review after the build
+
+Found and fixed, each with a test that failed on the code before:
+
+- An unfinished lookup was in the resolver's memo for a moment, and a second lookup of the album
+  waiting for it could record it as "no match", so an offline album would have been asked about.
+  The resolver no longer keeps such an answer.
+- When the list changed while paging, the albums taken out were listed again, and only a screen
+  reader was told. It is now said in the dialog, and the new list starts from its top.
+- "Previous albums" stepped by the rows on screen: overlapping pages after a short last page, and
+  no way back from a page past the end.
+- A refused Continue said "Nothing was sent" although the first part had been queued.
+- The header said "5 albums, 5 requests" beside "Send 4 requests"; it now says how many of them
+  are already requested.
+
+Tests: the guard case now expects the launch gate's exact 403. The classifier's property test now
+requires every kind of question and every reason to come up. Seen to fail with the code broken on
+purpose: "no event touches an open preview", "not offered for a Missing album", the epoch refusal,
+the two confirmations at once, `scan_adopt`, `remove_album_records`, and
+`research_writes_only_requests` (a changed album row, and a file written by a preview).
+
+Gate after it: Rust 2289 passed, 17 failed (the list above), 11 ignored; desktop boot test 2
+passed; `fmt`, `clippy` and `catalog --check` clean. Frontend 1456 tests in 115 files, lint 0
+errors and 38 warnings (the one this spec added is gone), both type checks and the build.
+The real-app pass and the timings above were not repeated; its screenshots show the older header.
 
 ## Not run
 

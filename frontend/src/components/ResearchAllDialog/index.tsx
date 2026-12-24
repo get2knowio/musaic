@@ -91,24 +91,29 @@ function Body({
   const [removed, setRemoved] = useState<ReadonlyMap<string, ResearchAllRow>>(new Map());
   const [hint, setHint] = useState("");
   const [refusal, setRefusal] = useState<string | null>(null);
-  const [shown, setShown] = useState<{ id: string; text: string } | null>(null);
+  const [shown, setShown] = useState<{ id: string; text: string; changed: string | null } | null>(null);
+  // The run went on from one that was stopped or lost, so something may be queued.
+  const [continued, setContinued] = useState(false);
   const query = useResearchPreview(request.scope, offset, round, runId === null);
   const preview = query.data;
   const notice = useRef<HTMLParagraphElement>(null);
 
-  // Another list than the one seen: the ticks were made on that one.
+  // Another list than the one seen: the ticks and the page were of that one, so
+  // it is shown from its top and the change is said where everyone sees it.
   if (preview && !query.isPlaceholderData && preview.preview_id !== shown?.id) {
-    let text = `Preview ready: ${countsWithout(preview, new Map()).text}.`;
-    if (removed.size > 0) {
-      text = `The list changed, so the albums you took out are listed again. ${text}`;
-      setRemoved(new Map());
-    }
-    setShown({ id: preview.preview_id, text });
+    const changed = shown
+      ? `The list changed.${removed.size > 0 ? " The albums you took out are listed again." : ""}`
+      : null;
+    setRemoved(new Map());
+    setOffset(0);
+    const ready = `Preview ready: ${countsWithout(preview, new Map()).text}.`;
+    setShown({ id: preview.preview_id, text: changed ? `${changed} ${ready}` : ready, changed });
   }
 
   // Refused: say so and read the preview as it is now, to be sent again.
   if (run?.phase === "refused") {
-    setRefusal(`Nothing was sent. ${run.error} Check the list below, then send again.`);
+    const sent = continued ? "Nothing more was sent. What was queued before stays." : "Nothing was sent.";
+    setRefusal(`${sent} ${run.error} Check the list below, then send again.`);
     setRunId(null);
     setOffset(0);
     setRound((r) => r + 1);
@@ -130,7 +135,14 @@ function Body({
   const send = () => {
     if (!canSend || !preview) return;
     setRefusal(null);
+    setContinued(false);
     setRunId(startResearchRun(request.title, { preview_id: preview.preview_id, removed: [...removed.keys()], hint: hint || null }));
+  };
+
+  const resume = () => {
+    if (!going) return;
+    setContinued(true);
+    setRunId(startResearchRun(going.title, going.body));
   };
 
   const oneAlbum =
@@ -177,6 +189,7 @@ function Body({
                 {refusal}
               </p>
             )}
+            {shown?.changed && <p className="rounded border border-warn/40 bg-warn-soft px-3 py-2">{shown.changed}</p>}
             {!preview && !query.isError && <p className="text-fg-3">Reading what there is to ask…</p>}
             {query.isError && (
               <div>
@@ -224,7 +237,7 @@ function Body({
           </button>
         )}
         {(going?.phase === "stopped" || going?.phase === "interrupted") && (
-          <button type="button" className={PRIMARY} onClick={() => setRunId(startResearchRun(going.title, going.body))}>
+          <button type="button" className={PRIMARY} onClick={resume}>
             Continue
           </button>
         )}

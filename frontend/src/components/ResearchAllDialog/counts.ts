@@ -19,7 +19,10 @@ export function countsWithout(preview: ResearchAllPreview, removed: ReadonlyMap<
     kinds,
     already,
     toSend: questions - already,
-    text: `${counted(albums, "album")}, ${counted(questions, "request")}`,
+    // The Send button counts `toSend`, so a different number here is explained.
+    text:
+      `${counted(albums, "album")}, ${counted(questions, "request")}` +
+      (already > 0 ? `, ${already} of them already requested` : ""),
   };
 }
 

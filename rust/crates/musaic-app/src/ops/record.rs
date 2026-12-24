@@ -454,9 +454,10 @@ impl AbandonRecord {
     }
 }
 
-/// Marks a batch as held by the quick-fix-all run in progress, for as long
-/// as the run lasts (a panic included), so the batch is not "unfinished"
-/// while it is still being made.
+/// Marks a batch as held by the run in progress that makes it (a
+/// quick-fix-all, a research confirmation), for as long as the run lasts (a
+/// panic included), so the batch is not "unfinished" while it is still being
+/// made.
 pub(crate) struct HeldBatch<'a> {
     app: &'a App,
     id: String,
