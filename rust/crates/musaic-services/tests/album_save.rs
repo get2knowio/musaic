@@ -663,6 +663,7 @@ fn a_target_that_is_another_file_keeps_the_track_under_its_name() {
 }
 
 /// Drops the PADDING blocks, so that any longer tag rewrites the file.
+#[cfg(unix)]
 fn strip_padding(path: &std::path::Path) {
     let data = std::fs::read(path).unwrap();
     let (mut at, mut blocks) = (4, Vec::<(u8, &[u8])>::new());
@@ -688,7 +689,9 @@ fn strip_padding(path: &std::path::Path) {
 }
 
 /// What a rewritten file could not keep is part of the save, not only of the
-/// log.
+/// log. Unix only: a hard link is not detected on Windows
+/// (`musaic-tags/src/preserve.rs`).
+#[cfg(unix)]
 #[test]
 fn a_hard_link_a_rewrite_cannot_keep_is_reported() {
     let mut w = world();

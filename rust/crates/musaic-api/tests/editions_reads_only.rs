@@ -61,14 +61,16 @@ fn state(db: &Path, library: &Path, keys: &Keys) -> State {
     let mut files = Files::new();
     common::files(library, &mut files);
     // Thumbnails, records, `config.json`. Not the database, whose file a
-    // reader's WAL changes (its rows are compared), nor the log.
-    let mut config = Files::new();
-    common::files(db.parent().unwrap(), &mut config);
-    config.retain(|p, _| {
-        let name = p.file_name().unwrap().to_string_lossy();
-        !name.starts_with("library.db") && !name.starts_with("server.log")
-    });
-    files.extend(config);
+    // reader's WAL changes (its rows are compared) and which cannot be read
+    // on Windows while a connection holds its locks, nor the log.
+    common::files_where(
+        db.parent().unwrap(),
+        &|p| {
+            let name = p.file_name().unwrap().to_string_lossy();
+            !name.starts_with("library.db") && !name.starts_with("server.log")
+        },
+        &mut files,
+    );
     (tables(db), files, keys.0.lock().unwrap().clone())
 }
 
