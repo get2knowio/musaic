@@ -88,6 +88,22 @@ fn settle(app: &App) {
     }
 }
 
+/// Runs an operation that needs the library to itself. The reruns that events start run
+/// in the background and can take the work gate after `settle` has seen it free, so a
+/// refusal for work in progress is asked again.
+fn when_free<T>(mut op: impl FnMut() -> Result<T, OpError>) -> T {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        match op() {
+            Ok(v) => return v,
+            Err(OpError::Busy { .. }) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => panic!("the operation failed: {e:?}"),
+        }
+    }
+}
+
 fn conn(w: &World) -> rusqlite::Connection {
     musaic_db::open_connection(w.app.db_path()).unwrap()
 }
@@ -355,26 +371,24 @@ fn the_held_set_follows_renames_deletes_restores_and_the_folder() {
     // A restore and a new folder clear every set.
     let first = w.app.ops().editions().look_up(&w.night, "").unwrap();
     let backup = w.app.ops().database().backup().unwrap();
-    w.app
-        .ops()
-        .database()
-        .restore_from(&backup.file.path)
-        .unwrap();
+    when_free(|| w.app.ops().database().restore_from(&backup.file.path));
     assert_eq!(editions(&w.night), 0);
     let second = w.app.ops().editions().look_up(&w.night, "").unwrap();
     assert!(second.revision > first.revision, "a revision never repeats");
     let other = w.scratch.tmp.path().join("other");
     std::fs::create_dir_all(&other).unwrap();
-    w.app
-        .ops()
-        .library()
-        .set_library_dir(other.to_str().unwrap())
-        .unwrap();
-    w.app
-        .ops()
-        .library()
-        .set_library_dir(w.lib.to_str().unwrap())
-        .unwrap();
+    when_free(|| {
+        w.app
+            .ops()
+            .library()
+            .set_library_dir(other.to_str().unwrap())
+    });
+    when_free(|| {
+        w.app
+            .ops()
+            .library()
+            .set_library_dir(w.lib.to_str().unwrap())
+    });
     assert_eq!(editions(&w.night), 0);
 }
 
