@@ -272,7 +272,7 @@ pub(crate) fn create_fresh(conn: &mut Connection) -> Result<()> {
 /// transaction (each re-checks the version, so a step another process
 /// already ran is skipped): the Python app's own chain to v16 for an older file
 /// ([`crate::python_chain`], one transaction as in the Python app), then v17,
-/// v18, v19, v20, v21, v22, v23, v24.
+/// v18, v19, v20, v21, v22, v23, v24, v25.
 pub(crate) fn upgrade(conn: &mut Connection, found: i64) -> Result<()> {
     steps(conn, found, SCHEMA_VERSION)
 }
@@ -316,6 +316,9 @@ fn steps(conn: &mut Connection, found: i64, target: i64) -> Result<()> {
     }
     if found <= 23 && target >= 24 {
         v23_to_v24(conn)?;
+    }
+    if found <= 24 && target >= 25 {
+        v24_to_v25(conn)?;
     }
     Ok(())
 }
@@ -527,6 +530,25 @@ fn v23_to_v24(conn: &Connection) -> Result<()> {
         )?;
         // The literal, for the same reason as in v22 -> v23.
         tx.execute("UPDATE schema_version SET version = 24", [])?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// v24 -> v25: the mark on a match the collector approved (spec 014). Every
+/// existing row starts unmarked.
+fn v24_to_v25(conn: &Connection) -> Result<()> {
+    let tx = crate::immediate(conn)?;
+    let current: i64 = tx.query_row("SELECT version FROM schema_version LIMIT 1", [], |r| {
+        r.get(0)
+    })?;
+    if current == 24 {
+        tx.execute_batch(
+            "ALTER TABLE albums ADD COLUMN mb_anchor_chosen INTEGER NOT NULL DEFAULT 0
+                 CHECK (mb_anchor_chosen IN (0, 1))",
+        )?;
+        // The literal, for the same reason as in v22 -> v23.
+        tx.execute("UPDATE schema_version SET version = 25", [])?;
     }
     tx.commit()?;
     Ok(())

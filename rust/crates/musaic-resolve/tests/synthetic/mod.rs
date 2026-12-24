@@ -595,6 +595,8 @@ pub struct World {
     pub store: Mutex<Option<StoredAnchor>>,
     pub blocked: BTreeSet<String>,
     pub writes: Mutex<Vec<Write>>,
+    /// The release the collector chose.
+    pub chosen: Option<String>,
 }
 
 impl World {
@@ -610,6 +612,7 @@ impl World {
             fingerprints: Vec::new(),
             store: Mutex::new(None),
             blocked: BTreeSet::new(),
+            chosen: None,
             writes: Mutex::new(Vec::new()),
         }
     }
@@ -669,6 +672,9 @@ impl AlbumSource for World {
 }
 
 impl AnchorStore for World {
+    fn chosen_release(&self, _album_id: &str) -> Result<Option<String>, StoreError> {
+        Ok(self.chosen.clone())
+    }
     fn anchor(&self, _album_id: &str) -> Result<Option<StoredAnchor>, StoreError> {
         Ok(self.store.lock().unwrap().clone())
     }
@@ -678,7 +684,7 @@ impl AnchorStore for World {
         release_group_mbid: &str,
         release_mbid: Option<&str>,
         score: i64,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         self.writes.lock().unwrap().push((
             release_group_mbid.to_owned(),
             release_mbid.map(str::to_owned),
@@ -691,7 +697,7 @@ impl AnchorStore for World {
             score: Some(score),
             last_checked_at: Some(FRESH.to_owned()),
         });
-        Ok(())
+        Ok(true)
     }
     fn blocked(&self, _album_id: &str) -> Result<BTreeSet<String>, StoreError> {
         Ok(self.blocked.clone())

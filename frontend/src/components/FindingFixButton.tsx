@@ -38,10 +38,11 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { CheckCircle2, Clock, FileEdit, Files, Layers, Loader2, Users, Zap } from "lucide-react";
 import { toast } from "sonner";
 
-import { useActiveJobForAlbum, usePriorCoverAttempts } from "@/hooks/useJobs";
+import { useActiveJobForAlbum, useEnqueueJob, usePriorCoverAttempts } from "@/hooks/useJobs";
 import { useAlbumsSnapshot } from "@/hooks/useAlbumsSnapshot";
 import { useDelegatedWork } from "@/hooks/useDelegatedWork";
 import { useFixFinding } from "@/hooks/useChecks";
+import { openAlbumChanges, type ChangesSource } from "@/lib/albumChanges";
 import { batchedActiveJobs } from "@/lib/batchedResearch";
 import { fixActionCopy } from "@/lib/findingActions";
 import { consequenceFor } from "@/lib/fixConsequences";
@@ -67,6 +68,14 @@ const JOB_TYPES_FOR_CHECK: Record<string, JobType[]> = {
   "tags-out-of-sync":    ["metadata", "metadata+cover"],
 };
 
+/** The findings whose fix writes to the files: each opens the album's changes
+ *  dialog, where only Approve writes. */
+const PREVIEW_FOR_CHECK: Record<string, ChangesSource> = {
+  "no-cover-art": { kind: "edition" },
+  "track-gaps": { kind: "stored_match" },
+  "tags-out-of-sync": { kind: "stored_match" },
+};
+
 /** Which HintDialog mode to use for each research-capable check. The mode
  *  picks the dialog's title, placeholder, and whether prior-cover-attempts
  *  get shown. Checks not listed don't open the hint dialog (they're
@@ -90,6 +99,9 @@ interface Props {
   siblings?: Finding[];
   /** The album the page is narrowed to, for the cluster dialog's review. */
   viewAlbumId?: string | null;
+  /** Offer research beside a previewed fix; a row with one next action does
+   *  not. */
+  askResearch?: boolean;
 }
 
 /** The fix of a finding on a Missing album: its folder is not on disk, so no
@@ -109,7 +121,7 @@ export function UnavailableFix({ checkId }: { checkId: string }) {
   );
 }
 
-export default function FindingFixButton({ finding, fixKind, siblings, viewAlbumId }: Props) {
+export default function FindingFixButton({ finding, fixKind, siblings, viewAlbumId, askResearch = true }: Props) {
   const navigate = useNavigate();
   // From Review the album opens at its decision; in the album's own panel the
   // link stays plain.
@@ -271,6 +283,22 @@ export default function FindingFixButton({ finding, fixKind, siblings, viewAlbum
     );
   }
 
+  const preview = PREVIEW_FOR_CHECK[finding.check_id];
+  if (preview && !activeJob) {
+    return (
+      <PreviewFix
+        finding={finding}
+        source={preview}
+        label={copy.label}
+        title={copy.title}
+        albumTitle={albumTitle}
+        mode={hintMode!}
+        priorCoverAttempts={priorCoverAttempts}
+        askResearch={askResearch}
+      />
+    );
+  }
+
   // ---- Active job in flight: render the matching state -----------------
   if (activeJob) {
     if (activeJob.status === "queued") {
@@ -395,5 +423,79 @@ export default function FindingFixButton({ finding, fixKind, siblings, viewAlbum
         onCancel={() => setHintOpen(false)}
       />
     </>
+  );
+}
+
+/** A fix that is previewed before it is written, and the request for research
+ *  beside it. */
+function PreviewFix({
+  finding,
+  source,
+  label,
+  title,
+  albumTitle,
+  mode,
+  priorCoverAttempts,
+  askResearch,
+}: {
+  askResearch: boolean;
+  finding: Finding;
+  source: ChangesSource;
+  label: string;
+  title: string;
+  albumTitle: string;
+  mode: "metadata" | "cover";
+  priorCoverAttempts: ReturnType<typeof usePriorCoverAttempts>;
+}) {
+  const [asking, setAsking] = useState(false);
+  const enqueue = useEnqueueJob();
+  const ask = async (hint: string, attachCover: boolean) => {
+    setAsking(false);
+    try {
+      await enqueue.mutateAsync({ albumId: finding.album_id!, jobType: mode, hint, attachCover });
+      toast("Research requested", { duration: 3000 });
+    } catch (e) {
+      toast.error((e as Error).message || "Could not request research");
+    }
+  };
+  const open = (
+    <button
+      onClick={(e) => {
+        e.stopPropagation();
+        openAlbumChanges(finding.album_id!, source);
+      }}
+      className="h-7 px-2 rounded bg-accent text-accent-fg text-xs font-medium hover:opacity-90 transition inline-flex items-center gap-1"
+      title={title}
+    >
+      <Zap className="w-3 h-3" />
+      {label}
+    </button>
+  );
+  if (!askResearch) return open;
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1.5">
+      {open}
+      <button
+        onClick={(e) => {
+          e.stopPropagation();
+          setAsking(true);
+        }}
+        disabled={enqueue.isPending}
+        className="h-7 px-2 rounded border border-line text-xs text-fg-2 hover:bg-bg-3 transition disabled:opacity-60"
+        title="Send this album to your assistant for research"
+      >
+        Ask an assistant…
+      </button>
+      <HintDialog
+        open={asking}
+        purpose="research"
+        mode={mode}
+        albumTitle={albumTitle}
+        pending={enqueue.isPending}
+        priorCoverAttempts={mode === "cover" ? priorCoverAttempts : []}
+        onSubmit={(hint, attachCover) => void ask(hint, attachCover)}
+        onCancel={() => setAsking(false)}
+      />
+    </span>
   );
 }

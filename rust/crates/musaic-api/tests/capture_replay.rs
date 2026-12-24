@@ -228,7 +228,7 @@ fn cut(v: &Value) -> String {
 const DELTAS: &[(&str, &str)] = &[
     (
         "keyring",
-        "deliberate change: settings bodies gain keyring_available and keys_pending_removal",
+        "deliberate change: settings bodies gain keyring_available, keys_pending_removal and cleanup_mode (spec 014)",
     ),
     (
         "track_order",
@@ -486,6 +486,7 @@ fn apply_deltas(
     {
         want["json"]["keyring_available"] = json!(true);
         want["json"]["keys_pending_removal"] = json!(false);
+        want["json"]["cleanup_mode"] = json!("assisted");
         use_delta(used, "keyring");
     }
     // Night Mix.
@@ -1009,15 +1010,11 @@ async fn mutation_phase(run: &mut Run, st: &AppState) {
             json!({"suggestions": {"genre": "Drone"}, "track_suggestions": {}, "cover_url": null, "dry_run": false}),
         ),
     ] {
-        let got = call(
-            &run.app,
-            "POST",
-            &format!("/api/albums/{target}/apply/stream"),
-            Some(&body),
-        )
-        .await;
-        assert_eq!(got.status, 200, "{file}");
-        let got_ev: Vec<Value> = sse_events(&got.text())
+        let mut changes =
+            common::set_fields(&[("genre", body["suggestions"]["genre"].as_str().unwrap())]);
+        changes.dry_run = body["dry_run"].as_bool().unwrap();
+        let got = common::apply(st, &target, changes).expect(file);
+        let got_ev: Vec<Value> = sse_events(&got)
             .into_iter()
             .map(|(e, d)| json!({"event": e, "data": d}))
             .collect();

@@ -13,7 +13,8 @@
 //! SSE text for quick-fix-all), bus events and the state after the step.
 //! Finding ids are mapped by (check, album, summary).
 //!
-//! The eight steps where the Python app enqueued an AI job (or answered
+//! The eight steps (six of them now made through the service, see below)
+//! where the Python app enqueued an AI job (or answered
 //! its conflict) record a research request since every build delegates
 //! (the golden's `_meta.rust_changes`): `{ok, message, job_id}` with the
 //! request group's id masked `<JOB>` and checked to name a research group,
@@ -28,11 +29,12 @@
 //! Enumerated deltas (each must be used; anything else fails):
 //! - after "rename files" the Echo sidecar follows the moved
 //!   track_tags rows.
+//! - the one-finding fix of tags out of sync, track gaps and no cover art,
+//!   and a filename apply that renames files, are refused with 400 (spec
+//!   014); the harness then makes the recorded step through the service, so
+//!   the later steps start from the same state.
 //! - "delete unreachable album" is refused with 409; nothing
 //!   changes.
-//! - the "rename collision" refusal also carries `reason_code` and
-//!   `user_message` beside its recorded `detail`.
-//! - `dir_migration` also counts `album_blocked_mb_release_groups`.
 //! - "delete last copy (album empties)" keeps Juliet's row and marks
 //!   it Missing (AlbumMarkedMissing; its tags and surviving fingerprint
 //!   stay): musaic-services tests/deltas/check_fixes.rs. The harness then
@@ -68,8 +70,12 @@ use std::sync::{Arc, Mutex};
 
 use http_world::{World, svc};
 use musaic_checks::{CheckEnv, Fact, Resolution, ResolutionSource};
+use musaic_fsops::rename::PlanEntry;
+use musaic_scan::TrackOrder;
+use musaic_services::NoCovers;
 use musaic_services::check_fixes::{
-    Anchor, CoverMatch, FingerprintFailure, Fingerprinted, FixSources, TracklistMatch,
+    self, Anchor, CoverMatch, FingerprintFailure, Fingerprinted, FixEnv, FixOutcome, FixSources,
+    TracklistMatch,
 };
 use regex::Regex;
 use rusqlite::Connection;
@@ -471,6 +477,101 @@ fn sweep(run: &Run, ids: &mut Ids) {
     }
 }
 
+/// A step of a route that no longer writes (spec 014): the one-finding fix
+/// of a previewed check, and a filename apply that renames files.
+fn withdrawn(st: &Value) -> bool {
+    match st["op"].as_str().unwrap() {
+        "fix_finding" => {
+            matches!(
+                st["args"]["check_id"].as_str(),
+                Some("tags-out-of-sync" | "track-gaps" | "no-cover-art")
+            ) && st["status"] != 422
+        }
+        "apply_filename_rename" => st["args"]["plan"].as_array().is_some_and(|p| !p.is_empty()),
+        _ => false,
+    }
+}
+
+/// What the recorded step did, through the service the route called: the
+/// later steps start from its state. musaic-services' replay and
+/// golden_check_fixes compare its answer and events.
+fn apply_withdrawn(run: &Run, ids: &Ids, st: &Value) {
+    let mut conn = run.w.conn();
+    let checks = CheckEnv::new(run.stubs.clone());
+    let lib = musaic_scan::py_resolve(&run.w.lib)
+        .to_string_lossy()
+        .into_owned();
+    let trash = run.w.cfg.join("trash");
+    let now = || "2030-01-01T00:00:00Z".to_string();
+    let stamp = || "2030-01-01T00-00-00".to_string();
+    let mut env = FixEnv {
+        gate: None,
+        conn: &mut conn,
+        bus: run.w.state.bus(),
+        checks: &checks,
+        sources: run.stubs.as_ref(),
+        covers: &NoCovers,
+        library_dir: Some(&lib),
+        trash_root: &trash,
+        now: &now,
+        trash_stamp: &stamp,
+        track_order: TrackOrder::DiscTrack,
+    };
+    let a = &st["args"];
+    let fid = a["finding_id"].as_i64().unwrap();
+    let fid = *ids.to_ours.get(&fid).unwrap_or(&fid);
+    if st["op"] == "fix_finding" {
+        let done = check_fixes::fix_finding(
+            &mut env,
+            a["check_id"].as_str().unwrap(),
+            fid,
+            a["hint"].as_str().unwrap(),
+        );
+        if let Ok(FixOutcome::NeedsAiJob(r)) = done {
+            run.w
+                .state
+                .ops()
+                .jobs()
+                .enqueue(&r.album_id, r.job_type, &r.hint, false)
+                .unwrap();
+        }
+        return;
+    }
+    let entry = |e: &Value| PlanEntry {
+        old: e["old"].as_str().unwrap().into(),
+        new: e["new"].as_str().unwrap().into(),
+    };
+    let plan: Vec<PlanEntry> = a["plan"].as_array().unwrap().iter().map(entry).collect();
+    let dir = a["dir_rename"].is_object().then(|| entry(&a["dir_rename"]));
+    let done = check_fixes::apply_filename_rename(&mut env, fid, &plan, dir.as_ref());
+    assert_eq!(done.is_ok(), st["status"] == 200, "{}", st["label"]);
+}
+
+/// The Echo sidecar after its files were renamed (an enumerated delta).
+fn echo_sidecar(run: &Run, st: &Value) -> (String, String) {
+    let echo = run.n(&run.w.id("Echo - Five [FLAC]"));
+    let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for r in st["state"]["track_tags"].as_array().unwrap() {
+        if r[0] == json!(echo) {
+            map.entry(r[1].as_str().unwrap().into())
+                .or_default()
+                .push(r[2].as_str().unwrap().into());
+        }
+    }
+    (
+        "Echo - Five [FLAC]/.media-manager-tags.json".into(),
+        musaic_fsops::sidecar::render_sidecar(&map),
+    )
+}
+
+fn patch_tree(state: &mut Value, path: &str, text: &str) {
+    for e in state["tree"].as_array_mut().unwrap() {
+        if e[0] == json!(path) {
+            e[1] = json!(text);
+        }
+    }
+}
+
 // Every fix route (+ the enumerated deltas above).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn check_fix_routes_replay_the_python_app() {
@@ -485,9 +586,7 @@ async fn check_fix_routes_replay_the_python_app() {
     let mut used = BTreeMap::from([
         ("research requested", 0usize),
         ("sidecar after rename", 0),
-        ("rename refusal sentence", 0),
         ("delete unreachable", 0),
-        ("blocklist rows follow", 0),
         ("last copy keeps album", 0),
         ("no model backend", 0),
     ]);
@@ -525,6 +624,27 @@ async fn check_fix_routes_replay_the_python_app() {
             let path = request["path"].as_str().unwrap().to_string();
             let sep = if path.contains('?') { '&' } else { '?' };
             request["path"] = json!(format!("{path}{sep}confirmed={open}"));
+        }
+        if withdrawn(st) {
+            let got = run.w.send(&request).await;
+            // A finding that is not the check's is still 404.
+            let refused = if st["status"] == 404 { 404 } else { 400 };
+            assert_eq!(got.status, refused, "{label}: {}", got.text());
+            assert!(run.events().is_empty(), "{label}: refused");
+            apply_withdrawn(&run, &ids, st);
+            run.events();
+            if label == "rename files" {
+                *used.get_mut("sidecar after rename").unwrap() += 1;
+                sidecar_delta = Some(echo_sidecar(&run, st));
+            }
+            let mut want_state = st["state"].clone();
+            if let Some((path, text)) = &sidecar_delta {
+                patch_tree(&mut want_state, path, text);
+            }
+            cf_deltas::rerun_open_findings(&mut want_state, &rerun_resolved, &rerun_opened);
+            assert_eq!(canon(&run.state()), canon(&want_state), "{label}: state");
+            prev_state = st["state"].clone();
+            continue;
         }
         let got = run.w.send(&request).await;
         let mut body = if got.ctype().starts_with("text/event-stream") {
@@ -616,30 +736,6 @@ async fn check_fix_routes_replay_the_python_app() {
                 want_state[k] = prev_state[k].clone();
             }
         }
-        if label == "rename collision" {
-            *used.get_mut("rename refusal sentence").unwrap() += 1;
-            want_body["reason_code"] = json!("already_exists");
-            want_body["user_message"] = json!(
-                "A file named \u{201c}y.txt\u{201d} is already in the folder, so nothing was \
-                 renamed. Rename or move that file, then try again."
-            );
-        }
-        if label == "rename files" {
-            *used.get_mut("sidecar after rename").unwrap() += 1;
-            let echo = run.n(&run.w.id("Echo - Five [FLAC]"));
-            let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
-            for r in st["state"]["track_tags"].as_array().unwrap() {
-                if r[0] == json!(echo) {
-                    map.entry(r[1].as_str().unwrap().into())
-                        .or_default()
-                        .push(r[2].as_str().unwrap().into());
-                }
-            }
-            sidecar_delta = Some((
-                "Echo - Five [FLAC]/.media-manager-tags.json".into(),
-                musaic_fsops::sidecar::render_sidecar(&map),
-            ));
-        }
         if label == cf_deltas::LAST_COPY_STEP {
             *used.get_mut("last copy keeps album").unwrap() += 1;
             let want = cf_deltas::last_copy_expected(st, &prev_state);
@@ -675,16 +771,8 @@ async fn check_fix_routes_replay_the_python_app() {
                 .unwrap()
             });
         }
-        if want_body["dir_migration"]["albums"] == json!(1) {
-            *used.get_mut("blocklist rows follow").unwrap() += 1;
-            want_body["dir_migration"]["album_blocked_mb_release_groups"] = json!(0);
-        }
         if let Some((path, text)) = &sidecar_delta {
-            for e in want_state["tree"].as_array_mut().unwrap() {
-                if e[0] == json!(path) {
-                    e[1] = json!(text);
-                }
-            }
+            patch_tree(&mut want_state, path, text);
         }
 
         for r in &step_resolved {
@@ -738,12 +826,11 @@ async fn check_fix_routes_replay_the_python_app() {
         }
         prev_state = st["state"].clone();
     }
-    assert_eq!(used["research requested"], 8, "research request steps");
+    // The other six are the withdrawn fixes.
+    assert_eq!(used["research requested"], 2, "research request steps");
     assert_eq!(used["sidecar after rename"], 1);
-    assert_eq!(used["rename refusal sentence"], 1);
     assert_eq!(used["delete unreachable"], 1);
     assert_eq!(used["no model backend"], 11, "skipped unidentified albums");
-    assert_eq!(used["blocklist rows follow"], 1);
     assert_eq!(used["last copy keeps album"], 1);
     assert!(used_rerun > 0, "quick-fix-all rerun delta unused");
     // The last stream's work ends just after its final frame.

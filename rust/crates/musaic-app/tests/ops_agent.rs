@@ -2851,3 +2851,51 @@ fn claim_many_claims_with_own_leases_replays_and_renews_them_together() {
         .to_json();
     assert_eq!(theirs["claims"], json!([]));
 }
+
+// Spec 014 (FR-035): permissions, decisions, apply and undo do not read the mode.
+#[test]
+fn a_decision_an_apply_and_an_undo_are_the_same_in_both_modes() {
+    let run = |mode: &str| {
+        let f = fix_world(ALL_KINDS);
+        f.w.app.ops().settings().set_cleanup_mode(mode).unwrap();
+        let before = f.files();
+        let prev = f.preview(GENRE("Either mode")).unwrap();
+        let h = f.apply(&prev, "key-mode-0001").unwrap();
+        let asked = h["state"].clone();
+        let decided = f.decide(h["approvalId"].as_str().unwrap(), true).unwrap();
+        let id = h["operationId"].as_str().unwrap().to_string();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let op = loop {
+            let op = f.operation(&id);
+            if !["awaiting_approval", "queued", "running"].contains(&op["state"].as_str().unwrap())
+            {
+                break op;
+            }
+            assert!(std::time::Instant::now() < deadline, "{op}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let after = f.files();
+        assert_ne!(after, before);
+        let change =
+            f.w.app
+                .ops()
+                .agent()
+                .list_changes(Some(&f.pairing))
+                .unwrap()[0]
+                .id
+                .clone();
+        while let Err(e) = f.w.app.ops().agent().undo_change(&change) {
+            assert!(std::time::Instant::now() < deadline, "{e:?}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        (
+            asked,
+            decided.state,
+            op["state"].clone(),
+            before,
+            after,
+            f.files(),
+        )
+    };
+    assert_eq!(run("assisted"), run("manual"));
+}

@@ -8,11 +8,13 @@ import { FindingRow } from "@/components/FindingRow";
 import { SourceNotice } from "@/components/SourceNotice";
 import { DeleteConfirmDialog, type PendingDelete } from "@/components/JobRow";
 import { ReviewAlbumRow } from "@/components/ReviewAlbumRow";
-import EditionsDialog from "@/components/EditionsDialog";
+import AlbumChangesDialog from "@/components/AlbumChangesDialog";
+import { closeAlbumChanges, openAlbumChanges, useAlbumChanges } from "@/lib/albumChanges";
 import { ReviewGroupRow } from "@/components/ReviewGroupRow";
 import { useAgentApprovals } from "@/hooks/useAgents";
 import { useAlbumsSnapshot } from "@/hooks/useAlbumsSnapshot";
 import { useChecks, useFindings, useIgnoredFindings } from "@/hooks/useChecks";
+import { useCleanupMode } from "@/hooks/useCleanupMode";
 import { useCheckSweepStatus } from "@/hooks/useCheckSweepStatus";
 import { useDelegatedWork } from "@/hooks/useDelegatedWork";
 import { useJobs, useQueueState } from "@/hooks/useJobs";
@@ -266,7 +268,9 @@ export default function ReviewPage() {
   const filter: Filter = view.kind === "inbox" ? view.filter : { kind: "all" };
   const key = viewKey(view, album);
   // Dropped the moment the view differs, so it cannot come back with it.
-  if (bulk && bulk.view !== key) setBulk(null);
+  // Manual offers nothing that changes several albums at once (spec 014).
+  const manual = useCleanupMode() === "manual";
+  if (bulk && (bulk.view !== key || manual)) setBulk(null);
 
   const albumDecisions = snapshot?.albums ?? [];
   const groups = snapshot?.groups ?? [];
@@ -425,7 +429,8 @@ export default function ReviewPage() {
   const [openRow, setOpenRow] = useState<string | null>(null);
   // The comparison of editions belongs to the page: a row leaves the DOM when
   // scrolled away or when its last finding goes.
-  const [comparing, setComparing] = useState<{ album: string; row: string } | null>(null);
+  const changes = useAlbumChanges();
+  useEffect(() => () => closeAlbumChanges(), []);
   const [compared, setCompared] = useState<string | null>(null);
   const [wanted, setWanted] = useState<Wanted | null>(null);
   const [focusRow, setFocusRow] = useState<string | null>(null);
@@ -791,7 +796,7 @@ export default function ReviewPage() {
                 onToggle={() => setOpenRow(openRow === r.id ? null : r.id)}
                 onCompare={() => {
                   setCompared(r.id);
-                  setComparing({ album: r.album.albumId, row: r.id });
+                  openAlbumChanges(r.album.albumId);
                 }}
                 onOpenAt={(item) => {
                   setOpenRow(r.id);
@@ -971,7 +976,7 @@ export default function ReviewPage() {
                   {showIgnored ? "Hide ignored" : "Show ignored"}
                 </button>
               )}
-              {offer.kind === "offer" && check && (
+              {offer.kind === "offer" && check && !manual && (
                 <button
                   type="button"
                   onClick={() => setBulk({ check, notShown: offer.notShown, view: key })}
@@ -999,7 +1004,7 @@ export default function ReviewPage() {
             </>
           }
           note={
-            offer.kind === "withheld"
+            offer.kind === "withheld" && !manual
               ? `${check?.meta.bulk_action_label} isn't offered: the number of open findings isn't known.`
               : null
           }
@@ -1182,9 +1187,10 @@ export default function ReviewPage() {
         </div>
       </div>
 
-      <EditionsDialog
-        albumId={comparing?.album ?? null}
-        onClose={() => setComparing(null)}
+      <AlbumChangesDialog
+        albumId={changes?.albumId ?? null}
+        source={changes?.source}
+        onClose={closeAlbumChanges}
         fallbackFocus={() => {
           if (compared !== null && rowIds.includes(compared)) setWanted({ row: compared, item: null, say: null });
           else heading.current?.focus();

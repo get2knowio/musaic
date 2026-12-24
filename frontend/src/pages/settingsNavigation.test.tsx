@@ -51,12 +51,13 @@ function renderSettings(entry = "/settings") {
 }
 
 describe("Settings index", () => {
-  it("lists the six tasks as links in a named navigation", () => {
+  it("lists the seven tasks as links in a named navigation", () => {
     renderSettings();
     const nav = screen.getByRole("navigation", { name: "Settings sections" });
     const links = within(nav).getAllByRole("link").map((a) => a.textContent);
     expect(links).toEqual([
       "Library folder",
+      "Cleanup mode",
       "Tags",
       "File naming",
       "Matching & integrations",

@@ -70,6 +70,8 @@ describe("the collector's evidence", () => {
     const file = new File([new Uint8Array([1])], "sleeve.png", { type: "image/png" });
     fireEvent.change(await screen.findByLabelText("Cover from a file"), { target: { files: [file] } });
     expect(await screen.findByText(/Supplied by you: 600 × 600/)).toBeInTheDocument();
+    // Approving writes it, so the dialog must not say it never is.
+    expect(screen.getByText(/written only if you approve it/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /See the changes/ }));
     await waitFor(() =>
       expect(world.calls("POST", "/api/albums/a1/editions/preview")[0]?.body).toEqual({ release_id: "r1", staged_art: "t1" }),

@@ -943,6 +943,7 @@ export type ChangeGroup = "verified" | "conflict" | "excluded";
 export type ChangeReasonCode =
   | "rename_collision"
   | "value_disagrees"
+  | "sources_disagree"
   | "art_unavailable"
   | "not_requested"
   | "folder_rename_separate"
@@ -1003,6 +1004,60 @@ export interface ChangePlan {
   derived_from: string;
   changes: PlanChange[];
   removed: RemovedChange[];
+  /** What an approval returns; `null` exactly when `blocked` says why. */
+  approval: Approval | null;
+  effects: PlanEffects;
+  blocked: Blocked | null;
+  unfinished_save: string | null;
+}
+
+/** The digests a preview is bound by (spec 014). */
+export interface Approval {
+  library: string;
+  files: string;
+  settings: string;
+  evidence: string;
+  selection: string;
+}
+
+export interface PlanEffects {
+  catalog: number;
+  tags: number;
+  names: number;
+  beside: number;
+}
+
+export type Blocked = "album_missing" | "save_unfinished" | "stale" | "nothing_selected";
+
+export type SaveState = "running" | "confirmed" | "partly_saved" | "failed" | "unfinished";
+export type SaveOutcome = "confirmed" | "skipped" | "failed" | "unverified";
+
+/** One change in one file. */
+export interface SaveStep {
+  id: string;
+  group: "catalog" | "tags" | "names" | "beside";
+  file: string | null;
+  change_ids: string[];
+  summary: { field: string | null; old: string | null; new: string | null };
+  outcome: SaveOutcome | null;
+  reason: string | null;
+}
+
+export interface AlbumSave {
+  save_id: string;
+  album_id: string;
+  album: { title: string; artist: string };
+  state: SaveState;
+  mode: CleanupMode;
+  approved_at: string;
+  finished_at: string | null;
+  other_library: boolean;
+  dismissed: boolean;
+  /** What rewritten files could not keep; absent when nothing was lost. */
+  warnings?: string[];
+  counts: Record<SaveOutcome | "pending", number>;
+  /** Absent in the list. */
+  steps?: SaveStep[];
 }
 
 export interface StagedCover {
@@ -1011,3 +1066,6 @@ export interface StagedCover {
   width: number | null;
   height: number | null;
 }
+
+/** How changes are proposed and approved (spec 014). */
+export type CleanupMode = "assisted" | "manual";

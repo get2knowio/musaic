@@ -330,7 +330,7 @@ impl AnchorStore for World {
         release_group_mbid: &str,
         release_mbid: Option<&str>,
         score: i64,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         self.writes.lock().unwrap().push(serde_json::json!({
             "album_id": album_id,
             "release_group_mbid": release_group_mbid,
@@ -343,7 +343,7 @@ impl AnchorStore for World {
             score: Some(score),
             last_checked_at: Some(FRESH.to_owned()),
         });
-        Ok(())
+        Ok(true)
     }
     fn blocked(&self, _album_id: &str) -> Result<BTreeSet<String>, StoreError> {
         Ok(self.blocked.clone())

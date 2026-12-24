@@ -104,6 +104,7 @@ impl App {
             pool: Some(&self.0.pool),
             sweeper: Some(&self.0.sweeper),
             on_progress,
+            gate: self.gate(),
         };
         f(&mut env)
     }
@@ -151,6 +152,7 @@ impl App {
                 config_dir: self.config_dir(),
                 now_iso: &now,
                 track_order: self.0.track_order,
+                gate: Some(self.gate()),
             },
             f,
         )

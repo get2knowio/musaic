@@ -5,12 +5,15 @@ import { Link } from "react-router-dom";
 import { toast } from "sonner";
 
 import AlbumHero from "./AlbumHero";
+import { useCurrentSave } from "@/hooks/useAlbumSaves";
+import { stageEditionCover } from "@/lib/api";
+import { reviewUrl } from "@/lib/reviewLinks";
+import { openAlbumChanges } from "@/lib/albumChanges";
 import PropTable from "./PropTable";
 import AudioAnalysis from "./AudioAnalysis";
 import TrackList from "./TrackList";
-import CorrectionsDiff, { CORRECTIONS_ID } from "./CorrectionsDiff";
+import CorrectionsDiff from "./CorrectionsDiff";
 import { resolverOffersCover, useCorrections } from "./corrections";
-import ApplyProgress from "./ApplyProgress";
 import FindingsSection from "./FindingsSection";
 import { useAlbumFindings } from "@/hooks/useChecks";
 import MoreMenu from "./MoreMenu";
@@ -35,7 +38,6 @@ import {
 import { DELEGATED_WORK_QUERY_KEY, useDelegatedWork } from "@/hooks/useDelegatedWork";
 import { useAlbumLookup, useStoredResolution } from "@/hooks/useAlbumResolution";
 import { useAlbumsSnapshot } from "@/hooks/useAlbumsSnapshot";
-import { useApplyStream } from "@/hooks/useApplyStream";
 import { useResizableWidth } from "@/hooks/useResizableWidth";
 import {
   getAlbum,
@@ -46,7 +48,6 @@ import {
 } from "@/lib/api";
 import { getScanActivity, isScanActive, noteScanStatus, useScanActivity } from "@/lib/scanActivity";
 import { startScan } from "@/lib/scanSession";
-import { isApplyInFlight } from "@/lib/applyRegistry";
 import type { Album, AlbumResolution, Job, JobConflictDetail, JobType } from "@/lib/types";
 
 export interface AlbumPanelProps {
@@ -72,7 +73,6 @@ export interface AlbumPanelProps {
   /** When the library was last scanned and saved; shown for a Missing album. */
   lastScanned?: string | null;
   /** Called when an apply rewrote the album, so the owner can update its list. */
-  onAlbumUpdated?: (album: Album) => void;
   /** Width of the row the panel is docked in, when known. */
   availableWidth?: number | null;
   /** Px the list beside the panel keeps however wide the panel is dragged. */
@@ -104,7 +104,6 @@ export default function AlbumPanel({
   focusRequestId = null,
   onClose,
   returnLabel,
-  onAlbumUpdated,
   lastScanned = null,
   onRemoved,
   onCompare,
@@ -204,7 +203,6 @@ export default function AlbumPanel({
         focusFindingId={focusFindingId}
         decisionFirst={decisionFirst}
         focusRequestId={focusRequestId}
-        onAlbumUpdated={onAlbumUpdated}
         lastScanned={lastScanned}
         onRemoved={onRemoved}
         onCompare={onCompare}
@@ -222,7 +220,6 @@ function SheetBody({
   focusFindingId,
   decisionFirst,
   focusRequestId,
-  onAlbumUpdated,
   lastScanned,
   onRemoved,
   onCompare,
@@ -235,7 +232,6 @@ function SheetBody({
   focusFindingId: number | null;
   decisionFirst: boolean;
   focusRequestId: string | null;
-  onAlbumUpdated?: (a: Album) => void;
   lastScanned: string | null;
   onRemoved?: () => void;
   onCompare?: (albumId: string) => void;
@@ -251,7 +247,6 @@ function SheetBody({
   // Lives in the app-level apply registry: switching albums or closing the
   // panel mid-write is safe (the server finishes the apply regardless), and
   // the progress is back when this album is opened again.
-  const apply = useApplyStream(album.id);
   const enqueue = useEnqueueJob();
   const cancelGroup = useCancelResearchGroup();
   const { data: allJobs = [] } = useJobs();
@@ -288,7 +283,7 @@ function SheetBody({
   // Opening an album reads what is held and looks nothing up; the lookup is
   // the collector's to ask for (LookupSection).
   const stored = useStoredResolution(album.id);
-  const lookup = useAlbumLookup(apply.state.updatedAlbum ?? album);
+  const lookup = useAlbumLookup(album);
   const resolution = lookup.answer ?? stored.data ?? undefined;
 
   // Hint dialog state. `pendingType` is the request type the user is about
@@ -296,10 +291,6 @@ function SheetBody({
   const [pendingType, setPendingType] = useState<JobType | null>(null);
   // "Remove from library" confirmation (Missing albums only).
   const [confirmRemove, setConfirmRemove] = useState(false);
-  // The user asked for the MusicBrainz cover.
-  const [coverRequested, setCoverRequested] = useState(false);
-  // The user asked for a lookup since this album was opened.
-  const [lookedUp, setLookedUp] = useState(false);
   // The user discarded the resolver's corrections; they come back when the
   // album is opened again.
   const [resolverDismissed, setResolverDismissed] = useState(false);
@@ -311,8 +302,6 @@ function SheetBody({
   useEffect(() => {
     setPendingType(null);
     setConfirmRemove(false);
-    setCoverRequested(false);
-    setLookedUp(false);
     setResolverDismissed(false);
     setJobDismissed(null);
   }, [album.id]);
@@ -321,17 +310,16 @@ function SheetBody({
   // The backend refuses every write to it (apply, cover, My Tags, analysis:
   // 409) and reads tracks from disk, so the panel keeps only what is stored
   // (hero, album info) plus "Remove from library".
-  const isMissing = !!(apply.state.updatedAlbum ?? album).missing_since;
+  const isMissing = !!album.missing_since;
   // A Missing album's findings are not shown, so none is looked for.
   const { findings: albumFindings, isLoading: findingsLoading } = useAlbumFindings(
     album.id,
     isMissing ? null : focusFindingId,
   );
-  const isApplying = isApplyInFlight(apply.state);
-  const showApplying = isApplying || apply.state.status === "done" || apply.state.status === "error";
+  const currentSave = useCurrentSave(album.id).data?.save;
+  const unfinished = currentSave?.state === "unfinished" ? currentSave : null;
 
-  // Live album for hero — use the apply-updated version once available.
-  const displayAlbum: Album = apply.state.updatedAlbum ?? album;
+  const displayAlbum: Album = album;
 
   const reviewableJob =
     activeJob && !activeJob.result?.delegated && activeJob.id !== jobDismissed ? activeJob : null;
@@ -345,25 +333,21 @@ function SheetBody({
     activeJob: reviewableJob,
     resolution,
     tracks: tracks.data?.tracks ?? (tracks.isError ? [] : undefined),
-    coverRequested,
-    lookedUp,
     resolverDismissed,
-    suppressed: isMissing || isApplying,
+    suppressed: isMissing,
   });
   const reviewing = corrections.source !== null;
 
-  // A lookup answer or apply progress appears below the tracks: bring it into
-  // view when it arrives, not when an album showing one is opened.
+  // A lookup answer appears below the tracks: bring it into view when it
+  // arrives, not when an album showing one is opened.
   const lookupRef = useRef<HTMLDivElement>(null);
-  const progressRef = useRef<HTMLDivElement>(null);
-  const arriving = useRef({ albumId: album.id, running: lookup.isRunning, applying: showApplying });
+  const arriving = useRef({ albumId: album.id, running: lookup.isRunning });
   useEffect(() => {
     const before = arriving.current;
-    arriving.current = { albumId: album.id, running: lookup.isRunning, applying: showApplying };
+    arriving.current = { albumId: album.id, running: lookup.isRunning };
     if (before.albumId !== album.id) return;
     if (before.running && !lookup.isRunning) lookupRef.current?.scrollIntoView?.({ block: "nearest" });
-    if (!before.applying && showApplying) progressRef.current?.scrollIntoView?.({ block: "nearest" });
-  }, [album.id, lookup.isRunning, showApplying]);
+  }, [album.id, lookup.isRunning]);
   const reviewedJob = corrections.job;
   const isQueued = !isMissing && (activeJob?.status === "queued" || activeJob?.status === "running");
 
@@ -371,7 +355,7 @@ function SheetBody({
   // user can inspect the error inline; a research card's own items carry
   // their Retry (ResearchGroup), an old job's history record has none.
   const recentFailedJob =
-    !activeJob && !isApplying && !isMissing
+    !activeJob && !isMissing
       ? allJobs
           .filter((j) => j.album_id === album.id && j.status === "failed")
           .sort((a, b) => (a.created_at < b.created_at ? 1 : -1))[0]
@@ -399,11 +383,11 @@ function SheetBody({
 
   // ---- Request research ----
 
-  // Any present album that is not being applied and has no unresolved
+  // Any present album that has no unresolved
   // request (a card or a batched item) can get one, whatever the assistant
   // situation: a request made with no assistant added waits for one.
   const hasUnresolvedRequest = !!activeJob || batchedItems.length > 0;
-  const researchEntry = !isMissing && !isApplying;
+  const researchEntry = !isMissing;
   const onRequestResearch = (which: JobType) => {
     if (hasUnresolvedRequest) return;
     setPendingType(which);
@@ -443,44 +427,20 @@ function SheetBody({
 
   // ---- The cover ----
 
-  // "Use MusicBrainz cover" adds the cover row to the corrections, where it
-  // is previewed and applied with the rest. Offered while nothing else is
-  // under review from a job, when the resolver has a cover and it is not
-  // already proposed (a lookup of an album with no cover proposes it).
-  const coverAlreadyProposed = corrections.rows.some((r) => r.kind === "cover");
-  const offerMusicBrainzCover =
-    !isMissing && !isApplying && !hasUnresolvedRequest && resolverOffersCover(resolution) && !coverAlreadyProposed;
+  // "Use MusicBrainz cover" holds that image and shows the change in the
+  // album's changes dialog. Offered when the resolver has one and no request
+  // is unresolved.
+  const offerMusicBrainzCover = !isMissing && !hasUnresolvedRequest && resolverOffersCover(resolution);
   const onUseMusicBrainzCover = () => {
-    setCoverRequested(true);
-    setResolverDismissed(false);
-    requestAnimationFrame(() =>
-      document.getElementById(CORRECTIONS_ID)?.scrollIntoView?.({ block: "nearest", behavior: "smooth" }),
+    const url = resolution?.cover_url?.value;
+    if (!url) return;
+    void stageEditionCover(album.id, { url }).then(
+      (art) => openAlbumChanges(album.id, { kind: "supplied_cover", art }),
+      (e: Error) => toast.error(e.message || "That cover could not be fetched"),
     );
   };
 
-  // ---- Apply / Discard (the footer) ----
-
-  // When an apply finishes successfully — even if the panel has since moved
-  // to another album or closed — propagate the updated album to the owner
-  // (so the tile re-renders with new cover/title/etc.).
-  //
-  // Cache invalidation is handled by the App-level useLibraryEventsStream
-  // subscriber — the apply pipeline publishes AlbumTagsChanged (+
-  // AlbumCoverChanged when art changed), which fans out to
-  // ["albums-snapshot"], ["tracks", id], ["album-resolution", id],
-  // ["findings"], ["checks"] on its own.
-  const onApply = () => {
-    if (corrections.selectedCount === 0 || isApplying) return;
-    const payload = corrections.payload();
-    // The requested cover is part of this apply; once written, the album
-    // has it and nothing is left to ask for.
-    setCoverRequested(false);
-    void apply.start(payload, {
-      onUpdatedAlbum: (updated) => {
-        onAlbumUpdated?.(updated);
-      },
-    });
-  };
+  // ---- Discard the corrections shown ----
 
   const onDiscard = () => {
     if (reviewedJob) {
@@ -488,7 +448,6 @@ function SheetBody({
     } else {
       setResolverDismissed(true);
     }
-    setCoverRequested(false);
   };
 
   // "Remove from library" (`DELETE /api/albums/{id}`): the only path that
@@ -562,6 +521,18 @@ function SheetBody({
   // above the tracks when the album was opened to decide, else in place.
   const research = (
     <>
+        {unfinished && (
+          <div className="mx-4 my-3 rounded-md border border-warn/40 bg-warn-soft p-3 text-sm flex flex-wrap items-center gap-2">
+            <span className="flex-1 min-w-0">A save of this album did not finish.</span>
+            <button
+              type="button"
+              className="h-7 px-2.5 border border-line rounded text-xs text-fg-2 hover:bg-bg-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+              onClick={() => openAlbumChanges(album.id, { kind: "show_save", saveId: unfinished.save_id })}
+            >
+              See the save
+            </button>
+          </div>
+        )}
         {/* In-flight request banner — shown while a request for THIS album
             is waiting or in progress. Cancel cancels the research behind
             the card (POST /api/ai/jobs/{id}/cancel), never deletes it. */}
@@ -676,7 +647,7 @@ function SheetBody({
     target.focus({ preventScroll: true });
   });
 
-  const footerHasContent = isApplying || isMissing || reviewing || researchEntry;
+  const footerHasContent = isMissing || reviewing || researchEntry;
 
   return (
     <>
@@ -776,7 +747,6 @@ function SheetBody({
             <TrackList
               album={displayAlbum}
               tracks={tracks.data.tracks}
-              applyState={showApplying ? apply.state.filesByIndex : undefined}
               resolution={resolution}
             />
           ) : (
@@ -788,9 +758,6 @@ function SheetBody({
         <Section id="album-info" title="Album info">
           <PropTable album={displayAlbum} />
         </Section>
-
-        {/* Apply progress, then the research banners. */}
-        <div ref={progressRef}>{showApplying && <ApplyProgress state={apply.state} />}</div>
 
         {!toDecide && research}
 
@@ -805,15 +772,14 @@ function SheetBody({
               onCompare={onCompare && (() => onCompare(album.id))}
               lookup={lookup}
               onLookup={() => {
-                setLookedUp(true);
                 setResolverDismissed(false);
               }}
             />
           )}
         </div>
 
-        {/* The proposed corrections: the one place they are shown and
-            picked. Apply / Discard are in the footer. */}
+        {/* The proposed corrections. They are picked and approved in the
+            changes dialog; a finished result is decided in Review. */}
         {reviewing && (
           <CorrectionsDiff
             album={displayAlbum}
@@ -824,14 +790,10 @@ function SheetBody({
             }
             meta={correctionsMeta(corrections.source, reviewedJob, resolution)}
             rows={corrections.rows}
-            isSelected={corrections.isSelected}
-            isSelectable={corrections.isSelectable}
-            onToggle={corrections.toggle}
             coverPreview={corrections.coverPreview}
             onRetryCoverPreview={corrections.retryCoverPreview}
             emptyMessage={reviewedJob ? jobEmptyMessage(reviewedJob) : undefined}
             notes={reviewedJob ? jobNotes(reviewedJob) : null}
-            disabled={isApplying}
           />
         )}
 
@@ -889,11 +851,7 @@ function SheetBody({
           has something to offer. */}
       {footerHasContent && (
       <div className="flex items-center gap-2 h-12 px-3 border-t border-line bg-panel-2 shrink-0">
-        {isApplying ? (
-          <span className="text-xs text-fg-3 mono truncate">
-            Writing — you can switch albums or close the panel
-          </span>
-        ) : isMissing ? (
+        {isMissing ? (
           <>
             <div className="flex-1" />
             <button
@@ -935,16 +893,24 @@ function SheetBody({
                 >
                   Discard
                 </button>
-                {corrections.rows.length > 0 && (
+                {corrections.source === "resolver" ? (
                   <button
                     type="button"
-                    onClick={onApply}
-                    disabled={corrections.selectedCount === 0}
-                    className="h-8 px-3 rounded bg-accent text-accent-fg font-medium text-sm hover:opacity-90 transition disabled:opacity-60 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                    onClick={() => openAlbumChanges(album.id, { kind: "stored_match" })}
+                    className="h-8 px-3 rounded bg-accent text-accent-fg font-medium text-sm hover:opacity-90 transition inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
                   >
                     <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                    {applyLabel(corrections.selectedCount)}
+                    Preview changes…
                   </button>
+                ) : (
+                  reviewedJob && (
+                    <Link
+                      to={reviewUrl({ kind: "proposed", job: reviewedJob.id })}
+                      className="h-8 px-3 rounded bg-accent text-accent-fg font-medium text-sm hover:opacity-90 transition inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                    >
+                      Decide in Review
+                    </Link>
+                  )
                 )}
               </>
             )}
@@ -963,10 +929,6 @@ function SheetBody({
       />
     </>
   );
-}
-
-function applyLabel(n: number): string {
-  return n === 0 ? "Apply" : `Apply ${n} change${n === 1 ? "" : "s"}`;
 }
 
 function correctionsMeta(

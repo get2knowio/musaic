@@ -458,7 +458,18 @@ impl FixSources for AppFixSources<'_> {
             &self.mb(),
             &a.release_group_mbid,
         );
-        if let Ok((rid, tracks)) = browse.and_then(|b| find_release::parse_tracklist(&b)) {
+        // The tracks of the release the collector chose, never of another
+        // pressing: with none in the listing there is no track list to say
+        // what is missing from.
+        let listed = browse.and_then(|b| match (&a.chosen, &a.release_mbid) {
+            (true, Some(id)) => Ok(find_release::parse_listing(&b)?
+                .usable
+                .into_iter()
+                .find(|r| &r.id == id)
+                .map_or_else(|| (id.clone(), Vec::new()), |r| (r.id, r.tracks))),
+            _ => find_release::parse_tracklist(&b),
+        });
+        if let Ok((rid, tracks)) = listed {
             let previous = m.release_mbid.clone();
             m.release_mbid = Some(rid.clone());
             m.tracklist = tracks;
@@ -471,7 +482,8 @@ impl FixSources for AppFixSources<'_> {
                     score,
                     &(self.parts.now_iso)(),
                 );
-                if written.is_ok() {
+                // Nothing written (the collector chose the match) is no event.
+                if matches!(written, Ok(true)) {
                     self.parts.bus.publish(&Event::AlbumMbAnchorSet {
                         album_id: album_id.to_string(),
                         source: "musicbrainz".into(),

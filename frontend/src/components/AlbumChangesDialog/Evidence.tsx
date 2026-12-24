@@ -145,7 +145,7 @@ export default function Evidence({
             }
           }}
         >
-          <p className="text-sm text-fg-2">Artwork of your own, to see it in the changes. It is not written.</p>
+          <p className="text-sm text-fg-2">Artwork of your own, to see it in the changes. It is written only if you approve it.</p>
           <input
             ref={file}
             id={ids.file}

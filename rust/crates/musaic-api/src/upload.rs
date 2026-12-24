@@ -8,19 +8,14 @@ use crate::http::ApiError;
 pub(crate) enum PartError {
     /// Not a readable multipart body, or no file under that name.
     Missing,
-    /// The body passed the cap. `content_type` is the wanted part's, when it
-    /// was the one being read.
-    TooLarge {
-        content_type: Option<Option<String>>,
-    },
+    /// The body passed the cap.
+    TooLarge,
     Failed(ApiError),
 }
 
 /// The content type and bytes of the file part `name`. The body is counted as
 /// it is read (every part, not only the wanted one) and reading stops past
-/// `limit`. Not a `DefaultBodyLimit`: that refuses a too-long Content-Length
-/// before the part headers are read, and the Python app checks the part's MIME
-/// type (400) before its size (413).
+/// `limit`.
 pub(crate) async fn read_part(
     mut mp: Multipart,
     name: &str,
@@ -38,9 +33,7 @@ pub(crate) async fn read_part(
         {
             read += c.len();
             if read > limit {
-                return Err(PartError::TooLarge {
-                    content_type: wanted.then_some(content_type),
-                });
+                return Err(PartError::TooLarge);
             }
             if wanted {
                 bytes.extend_from_slice(&c);

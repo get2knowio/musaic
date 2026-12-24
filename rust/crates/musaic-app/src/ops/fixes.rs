@@ -26,6 +26,7 @@ use musaic_services::check_fixes::{self, AiJobRequest, Delegated, FixOutcome};
 use musaic_services::gate::WorkKind;
 use musaic_services::multi_disc_convert;
 use musaic_services::multi_disc_gather;
+use musaic_services::settings_patch::CleanupMode;
 
 pub use musaic_services::check_fixes::{
     DuplicateDeleted, FixResult, PlanEntry, QuickFixEvent, QuickFixOutcome, QuickFixSummary,
@@ -81,6 +82,15 @@ pub enum QuickFixEnd {
     Stopped,
 }
 
+/// Checks whose values the collector previews and approves (spec 014): the
+/// one-finding fix no longer writes them. A bulk run still does.
+const PREVIEWED_CHECKS: [&str; 3] = ["tags-out-of-sync", "track-gaps", "no-cover-art"];
+const PREVIEW_INSTEAD: &str =
+    "Open the album and use Preview changes; nothing is written before you approve.";
+/// Said of a file rename sent to the filename apply.
+const FOLDER_ONLY: &str = "Only the folder is renamed here. File names are previewed and \
+    approved with the album's other changes.";
+
 /// What a quick-fix-all run was asked to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BulkRun {
@@ -116,9 +126,18 @@ impl Fixes<'_> {
     /// another check (`NotFound`), a check that is not registered or has no fix
     /// path (`Rejected`). A finding of a Missing album is not attempted: the
     /// result says so (`ok` false). The checks feed is told after every attempt.
+    /// The checks of [`PREVIEWED_CHECKS`] are refused (`Rejected`).
     pub fn fix(&self, check_id: &str, finding_id: i64, hint: &str) -> Result<FixResult, OpError> {
         let _guard = self.app.gate().begin_work()?;
         let conn = musaic_db::open_connection(self.app.db_path())?;
+        // After the lookup, so a finding that is not this check's is still 404.
+        if PREVIEWED_CHECKS.contains(&check_id) {
+            check_fixes::finding_for(&conn, finding_id, check_id)?;
+            return Err(OpError::Rejected {
+                message: PREVIEW_INSTEAD.into(),
+                details: None,
+            });
+        }
         // Every build delegates: research the resolver cannot settle becomes
         // a research request, never a job a built-in worker runs.
         let outcome = self.app.with_fix_env(conn, |env| {
@@ -182,6 +201,9 @@ impl Fixes<'_> {
         } = request;
         let _guard = self.app.gate().begin(WorkKind::QuickFixAll)?;
         let conn = musaic_db::open_connection(self.app.db_path())?;
+        // Read once, before anything of the run: a run already going finishes
+        // when the mode changes.
+        CleanupMode::allow_several_albums(&conn)?;
         let pause = self.app.0.quick_fix_pause.clone();
         let mut listening = true;
         let mut summary = None;
@@ -276,8 +298,8 @@ impl Fixes<'_> {
         Ok(summary.map_or(QuickFixEnd::Stopped, QuickFixEnd::Finished))
     }
 
-    /// Carry out the rename plan of a filename-mismatch finding: `plan` (file
-    /// renames) and/or `dir_rename` (the folder).
+    /// Rename the folder of a filename-mismatch finding. `plan` (file
+    /// renames) must be empty: files are renamed by an approved save.
     ///
     /// Refusals, nothing changed: `Busy`; a finding that does not exist
     /// (`NotFound`); one with no album, or with neither a plan nor a folder
@@ -292,6 +314,14 @@ impl Fixes<'_> {
     ) -> Result<RenameOutcome, OpError> {
         let _guard = self.app.gate().begin_work()?;
         let conn = musaic_db::open_connection(self.app.db_path())?;
+        // After the lookup, so an unknown finding is still 404.
+        if !plan.is_empty() {
+            check_fixes::finding_for(&conn, finding_id, "filename-mismatch")?;
+            return Err(OpError::Rejected {
+                message: FOLDER_ONLY.into(),
+                details: None,
+            });
+        }
         self.app.with_fix_env(conn, |env| {
             musaic_services::check_fixes::apply_filename_rename(env, finding_id, plan, dir_rename)
         })
@@ -325,6 +355,7 @@ impl Fixes<'_> {
     ) -> Result<SortResult, OpError> {
         let _guard = self.app.gate().begin_work()?;
         let conn = musaic_db::open_connection(self.app.db_path())?;
+        CleanupMode::allow_several_albums(&conn)?;
         self.app.with_fix_env(conn, |env| {
             musaic_services::check_fixes::apply_cluster_sort(env, finding_id, sort_value)
         })

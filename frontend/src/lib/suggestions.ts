@@ -8,10 +8,10 @@
  *
  * The album panel shows every proposed correction — from the resolver or
  * from a job's result — as rows built here, so both sources follow one
- * comparison rule (`isChange`) and one payload shape (`correctionsPayload`).
+ * comparison rule (`isChange`).
  */
 
-import type { Album, ApplyPayload, Track } from "./types";
+import type { Album, Track } from "./types";
 
 /** Whether `v` would be written (non-empty after trimming). */
 export function writesValue(v: string | null | undefined): v is string {
@@ -75,7 +75,7 @@ export type CorrectionTrackField = (typeof CORRECTION_TRACK_FIELDS)[number];
 export interface Proposal {
   album: Partial<Record<CorrectionAlbumField, string | null>>;
   tracks: { filename: string; fields: Partial<Record<CorrectionTrackField, string | null>> }[];
-  /** A remote cover the apply downloads, and the same-origin route that
+  /** A remote cover a job proposes, and the same-origin route that
    *  previews it (the desktop CSP blocks remote images). */
   cover: { url: string; previewSrc: string } | null;
 }
@@ -87,8 +87,6 @@ export type CorrectionRow =
       field: CorrectionAlbumField;
       current: string;
       proposed: string;
-      /** Ticked until the user unticks it. */
-      defaultSelected: boolean;
     }
   | {
       kind: "track";
@@ -97,27 +95,15 @@ export type CorrectionRow =
       field: CorrectionTrackField;
       current: string;
       proposed: string;
-      defaultSelected: boolean;
     }
   | {
       kind: "cover";
       key: typeof COVER_ROW_KEY;
       url: string;
       previewSrc: string;
-      defaultSelected: boolean;
     };
 
 export const COVER_ROW_KEY = "cover";
-
-/**
- * Genre starts unticked. MusicBrainz's genre is its community's top-voted
- * tag (the resolver gives it 0.55 confidence, against 0.95 for the other
- * fields), often spelled differently from a library's own genres, and
- * writing it replaces the user's choice on every file.
- */
-function selectedByDefault(field: CorrectionAlbumField): boolean {
-  return field !== "genre";
-}
 
 /**
  * The rows a proposal shows for this album: one per field whose proposed
@@ -141,7 +127,6 @@ export function correctionRows(
       field,
       current: current.trim(),
       proposed: proposed!.trim(),
-      defaultSelected: selectedByDefault(field),
     });
   }
   const byName = new Map(tracks.map((t) => [t.filename, t]));
@@ -159,7 +144,6 @@ export function correctionRows(
         field,
         current: current.trim(),
         proposed: proposed!.trim(),
-        defaultSelected: true,
       });
     }
   }
@@ -169,36 +153,7 @@ export function correctionRows(
       key: COVER_ROW_KEY,
       url: proposal.cover.url.trim(),
       previewSrc: proposal.cover.previewSrc,
-      defaultSelected: true,
     });
   }
   return rows;
-}
-
-/**
- * The apply request for the selected rows, and nothing else: no `clear` /
- * `track_clear` (a correction never removes a tag), `cover_url` only when
- * the cover row is selected.
- */
-export function correctionsPayload(
-  rows: readonly CorrectionRow[],
-  selected: ReadonlySet<string>,
-): ApplyPayload {
-  const suggestions: Partial<Record<CorrectionAlbumField, string>> = {};
-  const trackSuggestions: Record<string, Partial<Record<CorrectionTrackField, string>>> = {};
-  let coverUrl: string | null = null;
-  for (const row of rows) {
-    if (!selected.has(row.key)) continue;
-    if (row.kind === "album") suggestions[row.field] = row.proposed;
-    else if (row.kind === "track") (trackSuggestions[row.filename] ??= {})[row.field] = row.proposed;
-    else coverUrl = row.url;
-  }
-  return {
-    // The apply route also accepts `album_artist_sort` (musaic-tags
-    // FIELD_TO_VORBIS); ApplyPayload's type lists only the fields a job
-    // result carries.
-    suggestions: suggestions as ApplyPayload["suggestions"],
-    track_suggestions: trackSuggestions,
-    cover_url: coverUrl,
-  };
 }

@@ -1359,19 +1359,29 @@ async fn the_general_apply_cannot_set_or_remove_the_disc_fields() {
     w.scan().await;
     let album = w.album_ids()[0].clone();
     let before = snapshot(&dir);
-    let r = call(
-        &w.app,
-        "POST",
-        &format!("/api/albums/{album}/apply/stream"),
-        Some(&json!({
-            "suggestions": {"disctotal": "9", "tracktotal": "9"},
-            "track_suggestions": {"01 - B1.flac": {
-                "tracktotal": "9", "discnumber": "9", "disctotal": "9", "totaldiscs": "9", "totaltracks": "9"
-            }},
-        })),
+    use musaic_app::ops::apply::ApplyChanges;
+    let pairs = |fields: &[&str]| -> Vec<(String, String)> {
+        fields.iter().map(|f| (f.to_string(), "9".into())).collect()
+    };
+    common::apply(
+        &w.st,
+        &album,
+        ApplyChanges {
+            suggestions: pairs(&["disctotal", "tracktotal"]),
+            track_suggestions: vec![(
+                "01 - B1.flac".into(),
+                pairs(&[
+                    "tracktotal",
+                    "discnumber",
+                    "disctotal",
+                    "totaldiscs",
+                    "totaltracks",
+                ]),
+            )],
+            ..ApplyChanges::default()
+        },
     )
-    .await;
-    assert_eq!(r.status, 200, "{}", r.text());
+    .expect("an apply");
     assert_eq!(snapshot(&dir), before);
     for field in [
         "discnumber",
@@ -1380,22 +1390,24 @@ async fn the_general_apply_cannot_set_or_remove_the_disc_fields() {
         "totaldiscs",
         "tracknumber",
     ] {
-        let r = call(
-            &w.app,
-            "POST",
-            &format!("/api/albums/{album}/apply/stream"),
-            Some(&json!({"track_clear": {"01 - B1.flac": [field]}})),
-        )
-        .await;
-        assert_eq!(r.status, 422, "{field}: {}", r.text());
-        let r = call(
-            &w.app,
-            "POST",
-            &format!("/api/albums/{album}/apply/stream"),
-            Some(&json!({"clear": [field]})),
-        )
-        .await;
-        assert_eq!(r.status, 422, "{field}: {}", r.text());
+        for changes in [
+            ApplyChanges {
+                track_clear: vec![("01 - B1.flac".into(), vec![field.into()])],
+                ..ApplyChanges::default()
+            },
+            ApplyChanges {
+                clear: vec![field.into()],
+                ..ApplyChanges::default()
+            },
+        ] {
+            assert!(
+                matches!(
+                    common::apply(&w.st, &album, changes),
+                    Err(musaic_app::ops::OpError::InvalidInput { .. })
+                ),
+                "{field}"
+            );
+        }
     }
     assert_eq!(snapshot(&dir), before);
 }

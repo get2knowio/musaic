@@ -210,6 +210,31 @@ pub fn save_snapshot_adopting(
     albums: &[Album],
     adoptions: &[Adoption],
 ) -> Result<SnapshotResult> {
+    save_snapshot_keeping(
+        conn,
+        library_dir,
+        scanned_at,
+        now,
+        albums,
+        adoptions,
+        &std::collections::HashSet::new(),
+    )
+}
+
+/// [`save_snapshot_adopting`] that leaves the rows of `keep` as they are now:
+/// albums the scan did not read, because another operation was writing them.
+/// That operation may have refreshed its row, or moved it to another id,
+/// since the scan began, so `albums` holds only what the row was. They still
+/// count as found.
+pub fn save_snapshot_keeping(
+    conn: &mut Connection,
+    library_dir: &str,
+    scanned_at: &str,
+    now: &str,
+    albums: &[Album],
+    adoptions: &[Adoption],
+    keep: &std::collections::HashSet<String>,
+) -> Result<SnapshotResult> {
     let tx = crate::immediate(conn)?;
     tx.execute(
         "INSERT INTO libraries(path, scanned_at) VALUES (?1, ?2)
@@ -259,7 +284,7 @@ pub fn save_snapshot_adopting(
         adopted.push((ad.old_id.clone(), ad.new_id.clone()));
     }
     let mut inserted = Vec::new();
-    for a in &rows {
+    for a in rows.iter().filter(|a| !keep.contains(&a.id)) {
         let existed: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM albums WHERE id = ?1)",
             [&a.id],
@@ -286,6 +311,9 @@ pub fn save_snapshot_adopting(
         ..Default::default()
     };
     for (id, was_missing) in cached {
+        if keep.contains(&id) {
+            continue;
+        }
         match (new_ids.contains(id.as_str()), was_missing) {
             (true, true) => {
                 tx.execute(

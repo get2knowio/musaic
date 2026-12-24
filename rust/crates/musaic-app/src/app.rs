@@ -40,10 +40,12 @@ use musaic_db::Db;
 use musaic_events::{Bus, Event, EventKind, Relay, Subscriber, Topic};
 use musaic_resolve::Resolver;
 use musaic_scan::TrackOrder;
+use musaic_services::album_save_record::{self, SaveStore};
 use musaic_services::analyze::{Analyzer, DspAnalyzer};
 use musaic_services::check_fixes::FixSources;
 use musaic_services::check_sweep::{CheckSweeper, SweepDeps};
 use musaic_services::fingerprint_pool::{FingerprintPool, PoolDeps, PoolSleeper, RealSleeper};
+use musaic_services::gate::WorkKind;
 use musaic_services::startup;
 use musaic_services::{ScanDeps, ScanService};
 use rusqlite::Connection;
@@ -110,6 +112,7 @@ pub struct AppBuilder {
     fix_sources: Option<Arc<dyn FixSources + Send + Sync>>,
     checks_resolution: Option<Arc<dyn ResolutionSource>>,
     analyzer: SharedAnalyzer,
+    save_stop_at: Option<musaic_services::album_save::StopAt>,
     log_sink: LogSink,
     log_masks: Masks,
     key_scrub_delays: Vec<Duration>,
@@ -132,6 +135,8 @@ pub const SHUTDOWN_POOL_WAIT: Duration = Duration::from_secs(15);
 /// cancelling it (it stops after the album it is reading, then waits for
 /// the thumbnails already queued).
 pub const SHUTDOWN_SCAN_WAIT: Duration = Duration::from_secs(15);
+/// How long [`App::shutdown`] waits for a running save.
+const SHUTDOWN_SAVE_WAIT: Duration = Duration::from_secs(30);
 /// How long [`App::shutdown`] waits for the check sweep's thread (it stops
 /// its network request at once and ends after the batch of local checks in
 /// progress).
@@ -182,6 +187,7 @@ impl AppBuilder {
             fix_sources: None,
             checks_resolution: None,
             analyzer: Arc::new(DspAnalyzer),
+            save_stop_at: None,
             log_sink: AppLog::stderr_sink(),
             log_masks: Masks::new(),
             key_scrub_delays: musaic_services::keyscrub::RETRY_DELAYS.to_vec(),
@@ -254,6 +260,13 @@ impl AppBuilder {
     /// hex characters.
     pub fn ai_job_ids(mut self, ids: crate::ai::JobIds) -> Self {
         self.ai_job_ids = Some(ids);
+        self
+    }
+
+    /// Test seam: every approved save stops here, as a process that died
+    /// would, and is left unfinished.
+    pub fn save_stop_at(mut self, at: musaic_services::album_save::StopAt) -> Self {
+        self.save_stop_at = Some(at);
         self
     }
 
@@ -543,6 +556,7 @@ impl AppBuilder {
         let network = self.network.clone();
 
         let clock_for_agent = clock.clone();
+        let saves = SaveStore::open(&album_save_record::save_dir(config.dir()));
         let state = App(Arc::new(AppInner {
             review_revision: std::sync::Mutex::new(0),
             config,
@@ -552,6 +566,7 @@ impl AppBuilder {
             parts,
             resolver,
             editions: musaic_services::editions::HeldEditions::new(),
+            saves,
             fingerprinting: self.fingerprinting,
             pool,
             pool_changes,
@@ -571,6 +586,7 @@ impl AppBuilder {
             gate,
             on_restore: self.on_restore,
             analyzer: self.analyzer,
+            save_stop_at: self.save_stop_at,
             log,
             pool_logged: std::sync::Mutex::new(None),
             key_scrub,
@@ -600,11 +616,21 @@ impl AppBuilder {
             ),
         }));
         // Scans leave the albums of an unfinished multi-disc conversion as
-        // they are (its resume, from the record, puts them together).
+        // they are (its resume, from the record, puts them together), and
+        // those of a running or unfinished save (N21, N22).
         let logs = musaic_services::multi_disc_convert::log_dir(state.config_dir());
+        let saves = state.0.saves.clone();
+        let config = state.0.config.clone();
         state.0.scan.set_held(Arc::new(move || {
-            musaic_services::multi_disc_convert::held_albums(&logs)
+            let mut held = musaic_services::multi_disc_convert::held_albums(&logs);
+            let saving = saves.held(config.load().library_dir.as_deref());
+            held.ids.extend(saving.ids);
+            held.paths.extend(saving.paths);
+            held
         }));
+        subscribe_save_renames(&state);
+        state.0.saves.retain(&state.now_iso());
+        crate::ops::album_saves::reconcile_at_start(&state);
         // Pool passes in the log (fingerprint_pool.py's INFO lines).
         let weak = Arc::downgrade(&state.0);
         state.0.pool.changed().add_listener(Arc::new(move || {
@@ -638,6 +664,33 @@ impl AppBuilder {
         }
         Ok(state)
     }
+}
+
+/// The records of saves follow their album to its new id and folder (N7).
+fn subscribe_save_renames(app: &App) {
+    let weak = Arc::downgrade(&app.0);
+    app.0.bus.register(
+        Topic::Kind(EventKind::AlbumRenamed),
+        Subscriber::from_fn(move |ev| {
+            if let (
+                Some(inner),
+                Event::AlbumRenamed {
+                    old_album_id,
+                    new_album_id,
+                },
+            ) = (weak.upgrade(), ev)
+            {
+                let conn = open_conn(&inner.db_path)?;
+                let row = musaic_db::renames::rename_plan_row(&conn, new_album_id)?;
+                if let Some(path) = row.and_then(|r| r.path) {
+                    inner.saves.album_renamed(old_album_id, new_album_id, &path);
+                }
+            }
+            Ok(())
+        })
+        .priority(255)
+        .name("album_save_records"),
+    );
 }
 
 /// Held editions follow their album (spec 013): moved on a rename, dropped on
@@ -708,6 +761,8 @@ pub struct AppInner {
     pub resolver: Arc<Resolver>,
     /// What explicit edition lookups saw, held in memory only.
     pub(crate) editions: musaic_services::editions::HeldEditions,
+    /// The records of approved saves (spec 014).
+    pub(crate) saves: Arc<SaveStore>,
     pub fingerprinting: Fingerprinting,
     pub pool: FingerprintPool,
     /// Bumped on every pool state change; one receiver per stream
@@ -733,6 +788,7 @@ pub struct AppInner {
     pub gate: Arc<WorkGate>,
     pub on_restore: Option<RestoreHook>,
     pub analyzer: SharedAnalyzer,
+    pub(crate) save_stop_at: Option<musaic_services::album_save::StopAt>,
     pub log: AppLog,
     /// The fingerprint pool state last logged (status, started_at, total).
     pub pool_logged: startup::PoolLogged,
@@ -958,6 +1014,26 @@ impl App {
     /// connection open, and a scan finishing during shutdown restarted the
     /// pool that had just been stopped.)
     pub fn shutdown(&self) -> ShutdownReport {
+        // A running save first, while its requests still work: what it has
+        // not done by then is accounted for at the next start (N25).
+        let deadline = std::time::Instant::now() + SHUTDOWN_SAVE_WAIT;
+        while self
+            .0
+            .gate
+            .running()
+            .0
+            .iter()
+            .any(|(k, _)| *k == WorkKind::AlbumSave)
+        {
+            if std::time::Instant::now() >= deadline {
+                self.0.log.warn(
+                    SHUTDOWN_TARGET,
+                    "a save is still running; closing without waiting for it",
+                );
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         self.0
             .net_cancel
             .store(true, std::sync::atomic::Ordering::SeqCst);

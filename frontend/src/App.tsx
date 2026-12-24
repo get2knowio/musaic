@@ -18,6 +18,7 @@ import { useScanFollower } from "@/hooks/useScanFollower";
 import { useStartupScan } from "@/hooks/useStartupScan";
 import { useActivityLinks } from "@/hooks/useActivityLinks";
 import ActivityPanel from "@/components/ActivityPanel";
+import { AlbumSaveAnnouncer } from "@/components/AlbumSaves";
 import KeyboardShortcutsDialog from "@/components/KeyboardShortcutsDialog";
 import { useCommandHost } from "@/hooks/useCommands";
 
@@ -108,6 +109,7 @@ export default function App() {
       {/* Over whichever page is open; opened by the titlebar's Activity
           control, openActivityPanel() or a `?activity=` link. */}
       <ActivityPanel />
+      <AlbumSaveAnnouncer />
       {/* Help → Keyboard Shortcuts, the View menu, or `?`. */}
       <KeyboardShortcutsDialog />
       {/* Top-right so toasts don't overlap with the right-anchored DetailSheet's

@@ -1,13 +1,10 @@
-import { CheckCircle2, Circle, Fingerprint, Loader2, XCircle } from "lucide-react";
+import { Fingerprint } from "lucide-react";
 import { displayArtist } from "@/lib/albumFields";
 import type { Album, AlbumResolution, Track } from "@/lib/types";
-import type { ApplyFileState } from "@/hooks/useApplyStream";
 
 interface TrackListProps {
   album: Album;
   tracks: Track[];
-  /** When applying, show per-file status icons + highlight active row. */
-  applyState?: Record<number, ApplyFileState>;
   /** Optional resolver output — drives per-track fingerprint indicators. */
   resolution?: AlbumResolution;
 }
@@ -16,9 +13,8 @@ interface TrackListProps {
  * Compact track grid. Columns adapt to:
  *   - whether this is a compilation (adds an artist column)
  *   - whether BPM/RG values exist on any track (adds those columns)
- *   - whether an apply is in progress (adds a status icon column)
  */
-export default function TrackList({ album, tracks, applyState, resolution }: TrackListProps) {
+export default function TrackList({ album, tracks, resolution }: TrackListProps) {
   // Show the artist column when either:
   //   - the directory parser flagged this as a compilation, OR
   //   - any track's artist differs from the album_artist (covers
@@ -34,7 +30,7 @@ export default function TrackList({ album, tracks, applyState, resolution }: Tra
   const showArtist = album.is_compilation || hasVaryingArtists;
   const showBpm = tracks.some((t) => t.bpm !== null);
   const showRg = tracks.some((t) => t.replaygain_track_gain);
-  const showStatus = applyState !== undefined && Object.keys(applyState).length > 0;
+
   // filename → fingerprint state for the per-track chip. Three
   // visual states:
   //   - matched   : Chromaprint computed AND AcoustID returned a
@@ -74,7 +70,6 @@ export default function TrackList({ album, tracks, applyState, resolution }: Tra
 
   // Build a CSS grid template for the row.
   const cols = [
-    showStatus && "20px",
     "32px",                                // track number
     "minmax(0, 1.4fr)",                    // title
     showArtist && "minmax(0, 1fr)",        // artist
@@ -90,7 +85,6 @@ export default function TrackList({ album, tracks, applyState, resolution }: Tra
           className="grid gap-2 px-3 py-2 border-b border-line text-fg-4 mono text-[10.5px] uppercase tracking-[0.06em]"
           style={{ gridTemplateColumns: cols }}
         >
-          {showStatus && <span />}
           <span className="text-right">#</span>
           <span>Title</span>
           {showArtist && <span>Artist</span>}
@@ -99,22 +93,12 @@ export default function TrackList({ album, tracks, applyState, resolution }: Tra
           <span className="text-right">Length</span>
         </div>
         {tracks.map((t, i) => {
-          const trackIndex = i;
-          const fileState = applyState?.[trackIndex];
-          const status = fileState?.status;
-          const rowBg =
-            status === "active" ? "bg-accent-soft"
-            : status === "error" ? "bg-err-soft"
-            : status === "done" ? "" // success styling is on the icon
-            : "";
-
           return (
             <div
               key={t.filename + i}
-              className={`grid gap-2 px-3 py-1.5 border-b border-line last:border-0 items-center text-sm ${rowBg}`}
+              className={`grid gap-2 px-3 py-1.5 border-b border-line last:border-0 items-center text-sm`}
               style={{ gridTemplateColumns: cols }}
             >
-              {showStatus && <StatusIcon status={status ?? "pending"} />}
               <span
                 className="mono tabular-nums text-fg-4 text-right"
                 title={t.filename}
@@ -194,13 +178,6 @@ export default function TrackList({ album, tracks, applyState, resolution }: Tra
       </div>
     </div>
   );
-}
-
-function StatusIcon({ status }: { status: ApplyFileState["status"] }) {
-  if (status === "done") return <CheckCircle2 className="w-3.5 h-3.5 text-ok" />;
-  if (status === "active") return <Loader2 className="w-3.5 h-3.5 text-accent spin" />;
-  if (status === "error") return <XCircle className="w-3.5 h-3.5 text-err" />;
-  return <Circle className="w-2 h-2 text-fg-4" />;
 }
 
 function formatTrackDuration(seconds: number): string {

@@ -1,10 +1,10 @@
 /**
- * The album panel's one corrections diff (#184, #183, #189): resolver data
- * and a finished job's result become the same rows with the same ticks and
- * the same apply; Apply / Discard live in the footer; the cover row
- * previews through the album or the job route and degrades on 404 / 409 /
- * 502; the hero's Cover control is the other way to a cover; Request
- * research is offered whatever the assistant situation.
+ * The album panel's proposed corrections (#184, #183, #189; spec 014):
+ * resolver data and a finished job's result become the same rows, which
+ * write nothing. The stored match's open the album's changes dialog, a
+ * finished result is decided in Review, and the hero's Cover control holds an
+ * image and opens the same dialog. Request research is offered whatever the
+ * assistant situation.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -14,14 +14,8 @@ import { MemoryRouter } from "react-router-dom";
 vi.mock("sonner", () => ({
   toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn(), warning: vi.fn() }),
 }));
-vi.mock("@/lib/sse", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/sse")>()),
-  postSse: vi.fn(),
-}));
-
 import AlbumPanel from "./index";
-import { postSse } from "@/lib/sse";
-import { resetApplyRegistryForTests } from "@/lib/applyRegistry";
+import { getAlbumChanges, resetAlbumChanges } from "@/lib/albumChanges";
 import { makeAlbum, makeJob } from "@/test/fixtures";
 import type { Album, AlbumResolution, AppConfig, Job, Track } from "@/lib/types";
 
@@ -103,7 +97,6 @@ let previewAnswers: (() => Response)[];
 let fetchMock: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
-  resetApplyRegistryForTests();
   previewAnswers = [() => jpeg()];
   fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
     if (url.endsWith("/cover-preview")) {
@@ -113,7 +106,7 @@ beforeEach(() => {
     return json({ detail: "not found" }, 404);
   });
   vi.stubGlobal("fetch", fetchMock);
-  vi.mocked(postSse).mockReset();
+  resetAlbumChanges();
 });
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -146,11 +139,12 @@ function renderPanel({ album = ALBUM, res = resolution(), jobs = [] }: Setup = {
 
 const panel = () => screen.getByRole("complementary");
 const diff = () => screen.queryByRole("region", { name: /corrections/i });
-const rowLabels = () =>
-  within(diff()!).getAllByRole("checkbox").map((c) => c.getAttribute("aria-label"));
-const box = (name: string) => within(diff()!).getByRole("checkbox", { name });
+/** What the diff proposes, as text; nothing in it can be ticked. */
+const proposed = () => {
+  expect(within(diff()!).queryAllByRole("checkbox")).toHaveLength(0);
+  return diff()!.textContent ?? "";
+};
 const footerButton = (name: string | RegExp) => within(panel()).queryByRole("button", { name });
-const sentPayload = () => vi.mocked(postSse).mock.calls.at(-1)?.[1];
 const previewRequests = () => fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/cover-preview"));
 
 /** The hero's Cover menu, opened by keyboard. */
@@ -159,59 +153,34 @@ const openCoverMenu = async (name: string) => {
   fireEvent.keyDown(trigger, { key: "Enter" });
   return screen.findByRole("menu");
 };
-/** Ask for the MusicBrainz cover of an album that has none. */
-const askForCover = async () => {
-  const menu = await openCoverMenu("Add cover");
-  fireEvent.click(within(menu).getByRole("menuitem", { name: "Use MusicBrainz cover" }));
-  await waitFor(() => expect(box("Apply cover correction")).toBeInTheDocument());
-};
-
-/** Answer the apply stream: one file written, then the rewritten album. */
-function applySucceeds() {
-  vi.mocked(postSse).mockImplementation(async (_url, _body, events) => {
-    events.start?.({ file_count: 1 });
-    events.done?.({ saved_count: 1, errors: 0, art_changed_count: 0 });
-    events.updated_album?.({ ...ALBUM, title: "Too Much Love" });
-  });
-}
+/** Every request that was not a read. */
+const writes = () =>
+  fetchMock.mock.calls.filter(([, init]) => ((init as RequestInit | undefined)?.method ?? "GET") !== "GET");
 
 describe("one diff, two feeds", () => {
-  it("resolver data: per-field rows with ticks, genre and the cover; Apply / Discard in the footer", async () => {
-    renderPanel({ album: NO_COVER });
-    await askForCover();
+  it("resolver data: rows that write nothing; Preview changes opens the stored match's", async () => {
+    renderPanel();
     expect(diff()).toHaveAccessibleName("MusicBrainz corrections");
-    expect(rowLabels()).toEqual([
-      "Apply title correction",
-      "Apply genre correction",
-      "Apply 01 - One.flac · title correction",
-      "Apply cover correction",
-    ]);
-    expect(box("Apply title correction")).toBeChecked();
-    expect(box("Apply genre correction")).not.toBeChecked();
-    await waitFor(() => expect(box("Apply cover correction")).toBeChecked());
-    expect(footerButton("Apply 3 changes")).toBeInTheDocument();
-    expect(footerButton("Discard")).toBeInTheDocument();
-    // The old routes are gone.
-    for (const old of [/Find MusicBrainz corrections/, /Suggest fixes/, /Get cover from MusicBrainz/, /Find cover art/]) {
-      expect(footerButton(old)).toBeNull();
-    }
-    // Tracks and the other sections stay visible beneath the diff.
+    expect(proposed()).toContain("Too Much Love");
+    expect(proposed()).toContain("genre");
+    expect(footerButton(/^Apply/)).toBeNull();
+    fireEvent.click(footerButton("Preview changes…")!);
+    expect(getAlbumChanges()).toEqual({ albumId: "a1", source: { kind: "stored_match" } });
+    expect(writes()).toHaveLength(0);
     expect(within(panel()).getByText("Tracks")).toBeInTheDocument();
     expect(within(panel()).getByText("Album info")).toBeInTheDocument();
   });
 
-  it("a finished job's result shows the same rows as the resolver for the same data, without taking over the panel", async () => {
-    const fromResolver = renderPanel();
-    const resolverRows = rowLabels();
-    fromResolver.unmount();
-
+  it("a finished job's result shows the same values, and is decided in Review", () => {
     renderPanel({ jobs: [finishedJob()], res: resolution({ anchor: null }) });
-    expect(rowLabels()).toEqual(resolverRows);
-    expect(within(panel()).getByText("Tracks")).toBeInTheDocument();
-    expect(within(panel()).getByText("Album info")).toBeInTheDocument();
-    // No identifier status line.
-    expect(panel()).not.toHaveTextContent(/identified as/);
+    expect(diff()).toHaveAccessibleName("Suggested corrections");
+    expect(proposed()).toContain("Too Much Love");
     expect(panel()).toHaveTextContent("Derived from MusicBrainz.");
+    expect(within(panel()).getByRole("link", { name: "Decide in Review" })).toHaveAttribute(
+      "href",
+      expect.stringContaining("job=j1"),
+    );
+    expect(footerButton("Preview changes…")).toBeNull();
   });
 
   it("whitespace-only or unchanged proposals make no rows", () => {
@@ -226,117 +195,32 @@ describe("one diff, two feeds", () => {
       },
     });
     renderPanel({ jobs: [job] });
-    expect(within(diff()!).queryAllByRole("checkbox")).toHaveLength(0);
     expect(diff()).toHaveTextContent("No corrections to apply.");
-    expect(footerButton(/^Apply/)).toBeNull();
     expect(footerButton("Discard")).toBeInTheDocument();
   });
 
-  it("a case-only proposal is a row, applied as proposed", async () => {
-    applySucceeds();
-    renderPanel({
-      res: resolution({ canonical_title: fact("So Much in Love"), canonical_genre: null, tracks: [] }),
-    });
-    expect(rowLabels()).toEqual(["Apply title correction"]);
-    expect(diff()).toHaveTextContent("So Much In Love");
-    expect(diff()).toHaveTextContent("So Much in Love");
-    fireEvent.click(footerButton("Apply 1 change")!);
-    await waitFor(() => expect(sentPayload()).toBeDefined());
-    expect(sentPayload()).toMatchObject({ suggestions: { title: "So Much in Love" } });
-  });
-
-  it("an album the resolver has nothing to correct shows no diff and no footer", () => {
+  it("an album the resolver has nothing to correct shows no diff", () => {
     renderPanel({
       res: resolution({ canonical_title: fact("So Much In Love"), canonical_genre: null, tracks: [] }),
     });
     expect(diff()).toBeNull();
-    expect(footerButton(/^Apply/)).toBeNull();
+    expect(footerButton("Preview changes…")).toBeNull();
     expect(footerButton("Discard")).toBeNull();
   });
-});
 
-describe("per-row selection shapes the apply", () => {
-  it("sends exactly the ticked rows (resolver)", async () => {
-    applySucceeds();
-    renderPanel();
-    fireEvent.click(box("Apply 01 - One.flac · title correction"));
-    fireEvent.click(box("Apply genre correction"));
-    expect(footerButton("Apply 2 changes")).toBeInTheDocument();
-    fireEvent.click(footerButton("Apply 2 changes")!);
-    await waitFor(() => expect(postSse).toHaveBeenCalledTimes(1));
-    expect(vi.mocked(postSse).mock.calls[0][0]).toBe("/api/albums/a1/apply/stream");
-    expect(sentPayload()).toEqual({
-      suggestions: { title: "Too Much Love", genre: "soul" },
-      track_suggestions: {},
-      cover_url: null,
-    });
-  });
-
-  it("Apply is disabled with nothing ticked", () => {
-    renderPanel({ res: resolution({ canonical_genre: null, tracks: [] }) });
-    fireEvent.click(box("Apply title correction"));
-    expect(footerButton("Apply")).toBeDisabled();
-  });
-
-  it("a job's apply sends its ticked rows and marks nothing acted on", async () => {
-    applySucceeds();
-    renderPanel({ jobs: [finishedJob()] });
-    fireEvent.click(footerButton("Apply 2 changes")!);
-    await waitFor(() => expect(postSse).toHaveBeenCalledTimes(1));
-    expect(sentPayload()).toEqual({
-      suggestions: { title: "Too Much Love" },
-      track_suggestions: { "01 - One.flac": { title: "One!" } },
-      cover_url: null,
-    });
-    // The old acted-on route is gone: research is reviewed through its items.
-    expect(fetchMock).not.toHaveBeenCalledWith(expect.stringMatching(/acted-on$/), expect.anything());
-  });
-
-  it("Discard hides a job's proposal (no acted-on call); on resolver data it hides the diff", async () => {
+  it("Discard hides either feed and writes nothing", () => {
     const { unmount } = renderPanel({ jobs: [finishedJob()], res: resolution({ anchor: null }) });
     fireEvent.click(footerButton("Discard")!);
     expect(diff()).toBeNull();
-    expect(fetchMock).not.toHaveBeenCalledWith(expect.stringMatching(/acted-on$/), expect.anything());
     unmount();
 
     renderPanel();
     fireEvent.click(footerButton("Discard")!);
     expect(diff()).toBeNull();
-    expect(postSse).not.toHaveBeenCalled();
+    expect(writes()).toHaveLength(0);
   });
 
-  it("while an apply runs the diff is gone and the footer says so (apply registry)", async () => {
-    vi.mocked(postSse).mockImplementation(async (_url, _body, events) => {
-      events.start?.({ file_count: 1 });
-      await new Promise(() => {});
-    });
-    renderPanel();
-    fireEvent.click(footerButton("Apply 2 changes")!);
-    await screen.findByText(/Writing FLAC tags/);
-    expect(diff()).toBeNull();
-    expect(panel()).toHaveTextContent("Writing — you can switch albums or close the panel");
-    expect(footerButton(/^Apply/)).toBeNull();
-  });
-});
-
-describe("the cover row", () => {
-  it("resolver: previews through the album route and applies the cover when ticked", async () => {
-    applySucceeds();
-    renderPanel({ album: NO_COVER, res: resolution({ canonical_title: fact("So Much In Love"), canonical_genre: null, tracks: [] }) });
-    await askForCover();
-    const img = await within(diff()!).findByAltText("proposed cover");
-    expect(img.getAttribute("src")).toBe("data:image/jpeg;base64,/9j/");
-    expect(fetchMock).toHaveBeenCalledWith("/api/albums/a1/cover-preview", expect.anything());
-    // Never the remote address as an image.
-    for (const i of Array.from(panel().querySelectorAll("img"))) {
-      expect(i.getAttribute("src") ?? "").not.toMatch(/^https?:/);
-    }
-    fireEvent.click(footerButton("Apply 1 change")!);
-    await waitFor(() => expect(postSse).toHaveBeenCalled());
-    expect(sentPayload()).toEqual({ suggestions: {}, track_suggestions: {}, cover_url: CAA });
-  });
-
-  it("job: previews through the job route", async () => {
+  it("a job's cover previews through the job route", async () => {
     const job = finishedJob({
       job_type: "metadata+cover",
       result: {
@@ -349,66 +233,22 @@ describe("the cover row", () => {
     expect(fetchMock).toHaveBeenCalledWith("/api/ai/jobs/j1/cover-preview", expect.anything());
     expect(fetchMock).not.toHaveBeenCalledWith("/api/albums/a1/cover-preview", expect.anything());
   });
-
-  it("404: nothing to preview, and nothing to tick", async () => {
-    previewAnswers = [() => json({ detail: "This album has no MusicBrainz cover to preview" }, 404)];
-    renderPanel({ album: NO_COVER });
-    await askForCover();
-    await within(diff()!).findByText(/No cover to preview/);
-    expect(box("Apply cover correction")).toBeDisabled();
-    expect(box("Apply cover correction")).not.toBeChecked();
-    expect(within(diff()!).queryByAltText("proposed cover")).toBeNull();
-    expect(footerButton("Apply 2 changes")).toBeInTheDocument();
-  });
-
-  it("409: the album is Missing as far as the server knows", async () => {
-    previewAnswers = [() => json({ detail: "missing" }, 409)];
-    renderPanel({ album: NO_COVER });
-    await askForCover();
-    await within(diff()!).findByText(/cannot change/);
-    expect(box("Apply cover correction")).toBeDisabled();
-  });
-
-  it("502: unavailable, not applied unseen, and Retry fetches again", async () => {
-    previewAnswers = [() => json({ detail: "refused" }, 502), () => jpeg()];
-    renderPanel({ album: NO_COVER });
-    await askForCover();
-    await within(diff()!).findByText(/Preview unavailable/);
-    expect(box("Apply cover correction")).toBeDisabled();
-    fireEvent.click(within(diff()!).getByRole("button", { name: "Retry preview" }));
-    await within(diff()!).findByAltText("proposed cover");
-    await waitFor(() => expect(box("Apply cover correction")).toBeChecked());
-  });
 });
 
 describe("the hero's Cover control", () => {
-  it("an album with a cover: 'Change cover'; 'Use MusicBrainz cover' adds the cover row to the diff", async () => {
-    renderPanel({ res: resolution({ canonical_title: fact("So Much In Love"), canonical_genre: null, tracks: [] }) });
-    expect(diff()).toBeNull();
+  it("'Use MusicBrainz cover' holds the image and opens the changes dialog", async () => {
+    const art = { token: "t1", mime: "image/jpeg", width: 4, height: 4 };
+    fetchMock.mockImplementation(async (url: string) =>
+      url.endsWith("/editions/art") ? json(art) : json({ detail: "not found" }, 404),
+    );
+    renderPanel();
     const menu = await openCoverMenu("Change cover");
-    expect(within(menu).getAllByRole("menuitem").map((i) => i.textContent?.trim())).toEqual([
-      "Use MusicBrainz cover",
-      "Upload, paste or URL…",
-      "Request cover research…",
-    ]);
     fireEvent.click(within(menu).getByRole("menuitem", { name: "Use MusicBrainz cover" }));
-    await waitFor(() => expect(diff()).not.toBeNull());
-    expect(rowLabels()).toEqual(["Apply cover correction"]);
-    await within(diff()!).findByAltText("proposed cover");
-    expect(footerButton("Apply 1 change")).toBeInTheDocument();
-  });
-
-  it("an album without a cover: a held match fetches no preview by itself; the menu offers the cover", async () => {
-    renderPanel({ album: NO_COVER });
-    await act(async () => {});
-    expect(rowLabels()).not.toContain("Apply cover correction");
+    await waitFor(() =>
+      expect(getAlbumChanges()).toEqual({ albumId: "a1", source: { kind: "supplied_cover", art } }),
+    );
+    expect(writes().map(([url]) => url)).toEqual(["/api/albums/a1/editions/art"]);
     expect(previewRequests()).toHaveLength(0);
-    await askForCover();
-    await within(diff()!).findByAltText("proposed cover");
-    expect(previewRequests()).toHaveLength(1);
-    // Proposed now, so not offered again.
-    const menu = await openCoverMenu("Add cover");
-    expect(within(menu).queryByRole("menuitem", { name: "Use MusicBrainz cover" })).toBeNull();
   });
 
   it("an album without a cover: 'Add cover', upload opens 'Add cover'", async () => {
@@ -417,7 +257,6 @@ describe("the hero's Cover control", () => {
     const menu = await openCoverMenu("Add cover");
     fireEvent.click(within(menu).getByRole("menuitem", { name: "Upload, paste or URL…" }));
     const dialog = await screen.findByRole("dialog", { name: "Add cover" });
-    // Focus goes into the dialog, and back to the Cover button after it.
     await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -446,19 +285,7 @@ describe("corrections after a lookup", () => {
     expect(diff()).toBeNull();
     fireEvent.click(within(panel()).getByRole("button", { name: "Look up this album" }));
     await waitFor(() => expect(diff()).toHaveAccessibleName("MusicBrainz corrections"));
-  });
-
-  it("proposes the cover of an album that has none", async () => {
-    fetchMock.mockImplementation(async (url: string) => {
-      if (url.endsWith("/resolution/stored")) return json(null);
-      if (url.endsWith("/resolution")) return json(resolution());
-      if (url.endsWith("/cover-preview")) return jpeg();
-      return json({ detail: "not found" }, 404);
-    });
-    renderPanel({ album: NO_COVER, res: null });
-    fireEvent.click(within(panel()).getByRole("button", { name: "Look up this album" }));
-    await waitFor(() => expect(box("Apply cover correction")).toBeChecked());
-    expect(previewRequests()).toHaveLength(1);
+    expect(previewRequests()).toHaveLength(0);
   });
 });
 
@@ -467,7 +294,7 @@ describe("Request research", () => {
     renderPanel();
     expect(footerButton("Request research…")).toBeEnabled();
     expect(panel()).not.toHaveTextContent(/\bAI\b|Claude/);
-    expect(footerButton("Apply 2 changes")).toBeInTheDocument();
+    expect(footerButton("Preview changes…")).toBeInTheDocument();
   });
 
   it("'Request research…' opens the hint dialog", async () => {
@@ -505,7 +332,7 @@ describe("a Missing album", () => {
     await act(async () => {});
     expect(diff()).toBeNull();
     expect(within(panel()).queryByRole("button", { name: /cover/i })).toBeNull();
-    expect(footerButton(/^Apply|Discard/)).toBeNull();
+    expect(footerButton(/^Preview|Discard|Decide/)).toBeNull();
     expect(fetchMock).not.toHaveBeenCalledWith(expect.stringMatching(/cover-preview$/), expect.anything());
   });
 });

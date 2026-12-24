@@ -9,7 +9,6 @@ import { MemoryRouter } from "react-router-dom";
 
 import AlbumPanel from "./index";
 import { ACTION_EFFECTS } from "@/lib/actionEffects";
-import { resetApplyRegistryForTests } from "@/lib/applyRegistry";
 import { makeAlbum } from "@/test/fixtures";
 import type { Album, AppConfig } from "@/lib/types";
 
@@ -40,7 +39,6 @@ let release: ((r: Response) => void) | null;
 let keySet: boolean;
 
 beforeEach(() => {
-  resetApplyRegistryForTests();
   calls = [];
   release = null;
   keySet = false;

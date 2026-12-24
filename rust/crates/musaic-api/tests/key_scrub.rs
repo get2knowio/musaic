@@ -136,11 +136,12 @@ async fn blocked_startup_scrub_is_logged_surfaced_and_retried() {
     assert_eq!(pending(&app).await, json!(false));
     assert_eq!(secret_row(&db), None);
     assert!(!on_disk(&db, SECRET), "no copy of the value left on disk");
-    assert!(
-        log.lock().unwrap().iter().any(|l| l.contains("completed")),
-        "{:?}",
-        log.lock().unwrap()
-    );
+    // The retry clears the pending flag before it writes its line, so the line is
+    // waited for rather than read at once.
+    eventually("the completed scrub is logged", 30, || {
+        log.lock().unwrap().iter().any(|l| l.contains("completed"))
+    })
+    .await;
     no_value_logged(&log);
 }
 

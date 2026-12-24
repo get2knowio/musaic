@@ -499,3 +499,41 @@ fn restoring_an_older_snapshot_leaves_it_and_the_set_aside_file_intact() {
         "the old live file is kept"
     );
 }
+
+/// A v24 library is copied before the v25 step, and the copy restores and
+/// upgrades again (spec 014, FR-043).
+#[test]
+fn a_v24_copy_restores_and_upgrades_again() {
+    let d = tempfile::tempdir().unwrap();
+    let cfg = musaic_testdata::canonical(d.path()).join("config");
+    std::fs::create_dir_all(&cfg).unwrap();
+    let live = cfg.join("library.db");
+    std::fs::copy(musaic_testdata::public("db/v24-library.db"), &live).unwrap();
+    drop(build(&cfg).unwrap());
+    let dir = snap_dir(&cfg);
+    let snaps = musaic_db::backup::list_snapshots(&dir).unwrap();
+    assert_eq!(snaps.len(), 1, "{snaps:?}");
+    assert_eq!(snaps[0].schema_version, Some(24));
+    assert!(snaps[0].valid);
+    assert_eq!(version(&dir.join(&snaps[0].filename)), 24);
+
+    let (db, _) = musaic_db::Db::open(&live).unwrap();
+    db.connection()
+        .execute("UPDATE albums SET mb_anchor_chosen = 1", [])
+        .unwrap();
+    let (db, info) = musaic_db::backup::restore_from_snapshot(
+        db,
+        &dir,
+        &snaps[0].filename,
+        "20300101-000000Z",
+        SystemTime::now(),
+    )
+    .unwrap();
+    assert_eq!(info.schema_version, 24);
+    assert_eq!(db.schema_version().unwrap(), musaic_db::SCHEMA_VERSION);
+    let chosen: i64 = db
+        .connection()
+        .query_row("SELECT SUM(mb_anchor_chosen) FROM albums", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(chosen, 0);
+}

@@ -32,6 +32,8 @@ async fn rendered(body: &Value) -> (String, String) {
     let e = ApiError {
         status: 422,
         detail: body["detail"].clone(),
+        code: None,
+        extra: Default::default(),
     };
     let got = read(e.into_response()).await;
     assert_eq!(got.status, 422);
@@ -127,8 +129,9 @@ fn json_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
 }
 
 /// Of the 59 recorded 422 bodies, those in the public test data (three
-/// recorded refusals of retired provider settings went with them, spec 006).
-const PUBLIC_422_BODIES: usize = 41;
+/// recorded refusals of retired provider settings went with them, spec 006,
+/// and one of the withdrawn apply stream, spec 014).
+const PUBLIC_422_BODIES: usize = 40;
 
 #[tokio::test]
 async fn every_recorded_422_renders_in_fastapi_key_order() {
@@ -190,7 +193,7 @@ async fn every_recorded_422_renders_in_fastapi_key_order() {
     .collect();
     if private {
         assert_eq!(types, want);
-        assert_eq!(bodies.len(), 59, "recorded 422 bodies");
+        assert_eq!(bodies.len(), 58, "recorded 422 bodies");
     } else {
         assert!(types.is_subset(&want), "{types:?}");
         assert_eq!(

@@ -157,7 +157,7 @@ fn every_fixture_keeps_each_old_job_as_history_and_its_requests() {
             "{name}: {opened:?}"
         );
         let c = db.connection();
-        assert_eq!(version(c), 24, "{name}");
+        assert_eq!(version(c), SCHEMA_VERSION, "{name}");
         assert!(!has_table(c, "ai_jobs"), "{name}");
 
         // Title, hint, times and outcome as they were, for every status and
@@ -172,7 +172,11 @@ fn every_fixture_keeps_each_old_job_as_history_and_its_requests() {
         );
         // No album row is read away or deleted.
         assert_eq!(
-            rows(c, "SELECT * FROM albums ORDER BY id"),
+            // The v25 step's column apart, which starts at 0 everywhere.
+            rows(c, "SELECT * FROM albums ORDER BY id")
+                .into_iter()
+                .map(|r| r.strip_suffix("|0").expect("unmarked").to_string())
+                .collect::<Vec<_>>(),
             albums_before,
             "{name}"
         );
@@ -368,7 +372,7 @@ fn an_interrupted_step_commits_nothing_and_the_next_open_completes_it() {
         }
     );
     let c = db.connection();
-    assert_eq!(version(c), 24);
+    assert_eq!(version(c), SCHEMA_VERSION);
     assert_eq!(one(c, "SELECT COUNT(*) FROM research_history"), 10);
     assert!(!has_table(c, "ai_jobs"));
 }

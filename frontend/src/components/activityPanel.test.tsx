@@ -27,6 +27,8 @@ import ActivityPanel from "@/components/ActivityPanel";
 import Titlebar from "@/components/Titlebar";
 import { CHECK_SWEEP_STATUS_KEY } from "@/hooks/useCheckSweepStatus";
 import { useChecksStream } from "@/hooks/useChecksStream";
+import { useLibraryEventsStream } from "@/hooks/useLibraryEventsStream";
+import { getAlbumChanges, resetAlbumChanges } from "@/lib/albumChanges";
 import { FINGERPRINT_POOL_STATUS_KEY } from "@/hooks/useFingerprintPoolStatus";
 import { QUEUE_STATE_QUERY_KEY } from "@/hooks/useJobs";
 import { useScanFollower } from "@/hooks/useScanFollower";
@@ -54,7 +56,8 @@ import { makeJob } from "@/test/fixtures";
 import { albumRow, requestItem, snapshot } from "@/test/reviewSnapshot";
 import { MockEventSource } from "@/test/setup";
 import type { BatchDetail, BatchSummary, DelegatedWorkItem } from "@/lib/api";
-import type { AppConfig, CheckSweepStatus, FingerprintPoolStatus, Job } from "@/lib/types";
+import { save, step } from "@/test/editions";
+import type { AlbumSave, AppConfig, CheckSweepStatus, FingerprintPoolStatus, Job } from "@/lib/types";
 
 const sweep = (over: Partial<CheckSweepStatus> = {}): CheckSweepStatus => ({
   status: "idle",
@@ -120,6 +123,7 @@ function Where() {
 /** What App mounts for activity: the streams' followers and the panel. */
 function Host() {
   useScanFollower();
+  useLibraryEventsStream();
   useChecksStream();
   return <ActivityPanel />;
 }
@@ -154,6 +158,7 @@ beforeEach(() => {
   resetScanSession();
   resetBulkRuns();
   resetStreamHealth();
+  resetAlbumChanges();
 });
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -747,5 +752,91 @@ describe("research requests moved from Review", () => {
     act(() => openActivityPanel({ section: "jobs" }));
     const panel = await screen.findByRole("dialog", { name: "Activity" });
     expect(await within(panel).findByText("Who holds these requests could not be loaded.")).toBeTruthy();
+  });
+});
+
+describe("album saves", () => {
+  const stub = (saves: () => AlbumSave[], extra: Handler = () => undefined) =>
+    stubFetch((url, init) => {
+      const other = extra(url, init);
+      if (other) return other;
+      if (url === "/api/album-saves") {
+        return json({ saves: saves().map((s) => ({ ...s, steps: undefined })), revision: 1 });
+      }
+      const found = saves().find((s) => url === `/api/album-saves/${s.save_id}`);
+      return found ? json({ save: found }) : undefined;
+    });
+  const section = () => screen.findByRole("region", { name: "Album saves" });
+  const changed = () =>
+    act(() =>
+      MockEventSource.instances
+        .find((e) => e.url === "/api/library-events/stream")!
+        .emit("AlbumSaveChanged", { album_id: "a1", save_id: "s_1" }),
+    );
+  const partly = save("partly_saved", [
+    step("s1", { outcome: "confirmed" }),
+    step("s2", { file: "02 - A.flac", change_ids: ["b"], outcome: "failed", reason: "not_writable" }),
+  ]);
+
+  it("lists each save with album, time, result and the result of every change", async () => {
+    stub(() => [partly]);
+    renderApp("/review");
+    fireEvent.click(toggle());
+    const region = await section();
+    expect(region).toHaveTextContent("Night Drive");
+    expect(region).toHaveTextContent("Partly saved");
+    expect(region.querySelector("time")).toHaveAttribute("datetime", partly.approved_at);
+    await waitFor(() => expect(region).toHaveTextContent("Not saved: the file cannot be written"));
+    expect(region).toHaveTextContent("Title in 01 - Dusk.flac");
+  });
+
+  it("is not shown with nothing saved", async () => {
+    stub(() => []);
+    renderApp("/review");
+    fireEvent.click(toggle());
+    await screen.findByRole("dialog", { name: "Activity" });
+    expect(screen.queryByRole("region", { name: "Album saves" })).toBeNull();
+  });
+
+  it("follows AlbumSaveChanged alone and announces the change once", async () => {
+    let now = save("running");
+    stub(() => [now]);
+    renderApp("/review");
+    fireEvent.click(toggle());
+    const region = await section();
+    expect(region).toHaveTextContent("Saving");
+    const said = () => screen.getByRole("status", { name: "Album save status" }).textContent;
+    expect(said()).toBe("");
+    now = save("confirmed", [step("s1", { outcome: "confirmed" })]);
+    changed();
+    await waitFor(() => expect(region).toHaveTextContent("Saved"));
+    await waitFor(() => expect(said()).toBe("Night Drive: Saved."));
+  });
+
+  it("opens a save and dismisses an ended, unresolved one", async () => {
+    let now = partly;
+    const calls = stub(
+      () => [now],
+      (url, init) => {
+        if (url !== "/api/album-saves/s_1/dismiss" || init?.method !== "POST") return undefined;
+        now = { ...now, dismissed: true };
+        return json({ save: now });
+      },
+    );
+    renderApp("/review");
+    fireEvent.click(toggle());
+    const region = await section();
+    fireEvent.click(within(region).getByRole("button", { name: "Dismiss the save of Night Drive" }));
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/dismiss"))).toBe(true));
+    changed();
+    await waitFor(() =>
+      expect(within(region).queryByRole("button", { name: /Dismiss/ })).toBeNull(),
+    );
+    fireEvent.click(within(region).getByRole("button", { name: "Open the save of Night Drive" }));
+    expect(where()).toBe("/library/a1");
+    await waitFor(() =>
+      expect(getAlbumChanges()).toEqual({ albumId: "a1", source: { kind: "show_save", saveId: "s_1" } }),
+    );
+    expect(screen.queryByRole("dialog", { name: "Activity" })).toBeNull();
   });
 });

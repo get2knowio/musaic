@@ -89,6 +89,8 @@
  *                                       TrackFingerprinted or
  *                                       AlbumCoverChanged, whose findings
  *                                       follow with ChecksRerunFinished.
+ *   AlbumSaveChanged(save, album)     → ["album-saves"] only (a report:
+ *                                       the save's writes publish their own)
  *   LibraryScanStopped(reason)        → ["albums-snapshot"] only: an
  *                                       aborted / cancelled / failed scan
  *                                       wrote no album, but a cancelled
@@ -120,6 +122,7 @@ import { AGENT_CHANGES_QUERY_KEY, AGENT_DIAGNOSTICS_QUERY_KEY, AGENT_QUERY_KEY }
 import { noteRename } from "@/lib/reviewPass";
 import { noteEditionEvent } from "@/lib/editionStale";
 import { DELEGATED_WORK_QUERY_KEY } from "./useDelegatedWork";
+import { ALBUM_SAVES_KEY } from "./useAlbumSaves";
 import { forgetReviewRevision, refreshReview } from "./useReviewSnapshot";
 
 type EventPayload = {
@@ -343,6 +346,11 @@ export function useLibraryEventsStream() {
       // A new pairing has its facts ("Paired") before its host ever connects.
       if (what === "pairings") qc.invalidateQueries({ queryKey: AGENT_DIAGNOSTICS_QUERY_KEY });
     });
+    // A save was recorded, advanced, ended or was dismissed. A report: the
+    // writes publish their own events.
+    es.addEventListener("AlbumSaveChanged", () => {
+      qc.invalidateQueries({ queryKey: ALBUM_SAVES_KEY });
+    });
     es.addEventListener("LibraryScanStopped", () => {
       qc.invalidateQueries({ queryKey: ["albums-snapshot"] });
     });
@@ -375,4 +383,5 @@ function resyncAllBusCaches(qc: QueryClient): void {
   qc.invalidateQueries({ queryKey: ["tracks"] });
   qc.invalidateQueries({ queryKey: ["album-resolution"] });
   qc.invalidateQueries({ queryKey: AGENT_QUERY_KEY });
+  qc.invalidateQueries({ queryKey: ALBUM_SAVES_KEY });
 }

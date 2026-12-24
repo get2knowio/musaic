@@ -60,7 +60,7 @@ pub use state::{
 pub use work::WorkSnapshot;
 
 use routes::{
-    agent, analyze, apply, checks, editions, fixes, jobs, library, preview, review, settings,
+    agent, album_saves, analyze, checks, editions, fixes, jobs, library, preview, review, settings,
     system, tags,
 };
 
@@ -134,6 +134,11 @@ pub const EXTRA_ROUTES: &[(&str, &str, &str)] = &[
         "change those preferences; not a route of the Python app",
     ),
     (
+        "PUT",
+        CLEANUP_MODE_ROUTE,
+        "choose Assisted or Manual (spec 014); not a route of the Python app",
+    ),
+    (
         "GET",
         "/api/research/groups/{group}",
         "read a desktop research group; not a route of the Python app",
@@ -177,6 +182,36 @@ pub const EXTRA_ROUTES: &[(&str, &str, &str)] = &[
         "GET",
         REVIEW_ROUTE,
         "what needs the user, one row per album, read in one snapshot for Review, the navigation and the scan sentence (spec 011); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::album_saves::APPROVE_ROUTE,
+        "save what a preview showed, once per request key (spec 014); not a route of the Python app",
+    ),
+    (
+        "GET",
+        routes::album_saves::CURRENT_ROUTE,
+        "the album's running or unfinished save (spec 014); not a route of the Python app",
+    ),
+    (
+        "GET",
+        routes::album_saves::LIST_ROUTE,
+        "the saves kept, newest first (spec 014); not a route of the Python app",
+    ),
+    (
+        "GET",
+        routes::album_saves::SAVE_ROUTE,
+        "one save and what became of each change (spec 014); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::album_saves::RECONCILE_ROUTE,
+        "account for an interrupted save from the files (spec 014); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::album_saves::DISMISS_ROUTE,
+        "mark an ended save as seen (spec 014); not a route of the Python app",
     ),
     (
         "GET",
@@ -347,6 +382,9 @@ pub const AGENT_SKILL_ARCHIVE_ROUTE: &str = "/api/agent/skill-archive";
 /// `GET` / `PUT /api/ui-prefs` ([`EXTRA_ROUTES`]).
 pub const UI_PREFS_ROUTE: &str = "/api/ui-prefs";
 
+/// `PUT /api/settings/cleanup-mode` ([`EXTRA_ROUTES`]).
+pub const CLEANUP_MODE_ROUTE: &str = "/api/settings/cleanup-mode";
+
 /// `GET /api/checks/multi-disc-layout/findings/{finding_id}/conversion-preview`
 /// ([`EXTRA_ROUTES`]).
 pub const MULTI_DISC_PREVIEW_ROUTE: &str =
@@ -505,6 +543,7 @@ fn routes() -> (Router<AppState>, Vec<RouteRow>) {
             UI_PREFS_ROUTE,
             get(settings::ui_prefs).put(settings::put_ui_prefs),
         )
+        .route(CLEANUP_MODE_ROUTE, put(settings::put_cleanup_mode))
         .route("/api/db/info", get(settings::db_info))
         .route("/api/db/backup", get(settings::db_backup))
         .route(
@@ -561,12 +600,27 @@ fn routes() -> (Router<AppState>, Vec<RouteRow>) {
             get(checks::duplicate_canonical),
         )
         .route(
-            "/api/albums/{album_id}/apply/stream",
-            post(apply::apply_stream),
-        )
-        .route(
             "/api/albums/{album_id}/analyze/stream",
             post(analyze::analyze_stream),
+        )
+        // Not Python app routes: approved saves ([`EXTRA_ROUTES`]).
+        .route(
+            routes::album_saves::APPROVE_ROUTE,
+            post(album_saves::approve),
+        )
+        .route(
+            routes::album_saves::CURRENT_ROUTE,
+            get(album_saves::current),
+        )
+        .route(routes::album_saves::LIST_ROUTE, get(album_saves::list))
+        .route(routes::album_saves::SAVE_ROUTE, get(album_saves::get))
+        .route(
+            routes::album_saves::RECONCILE_ROUTE,
+            post(album_saves::reconcile),
+        )
+        .route(
+            routes::album_saves::DISMISS_ROUTE,
+            post(album_saves::dismiss),
         )
         // Not Python app routes: edition comparison ([`EXTRA_ROUTES`]).
         .route(routes::editions::HELD_ROUTE, get(editions::held))
@@ -578,11 +632,6 @@ fn routes() -> (Router<AppState>, Vec<RouteRow>) {
             post(editions::stage_cover).no_body_limit(),
         )
         .route(routes::editions::COVER_ROUTE, get(editions::cover))
-        .route(
-            "/api/albums/{album_id}/cover/upload",
-            // Capped in the handler (AppState::cover_body_limit).
-            post(apply::upload_cover).no_body_limit(),
-        )
         .route(
             "/api/albums/{album_id}/tags",
             get(tags::get_album_tags)

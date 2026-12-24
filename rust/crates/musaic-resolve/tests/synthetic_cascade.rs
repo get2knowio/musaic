@@ -186,6 +186,53 @@ fn cached_anchor_is_used_without_searching() {
     }
 }
 
+/// The release the collector chose is the one answered from, though another
+/// fits the files better; nothing is written and no event published, stale or
+/// not. A listing without it lends no other release's tracks.
+#[test]
+fn a_chosen_release_is_answered_from_and_never_replaced() {
+    let other: Vec<TrackSpec<'static>> = album_medium()
+        .into_iter()
+        .map(|(_, len, rec)| ("Their Pressing", len.map(|l| l + 30_000), rec))
+        .collect();
+    for (stored, stale) in [(REL_OTHER, FRESH), (REL_OTHER, "2000-01-01T00:00:00Z")] {
+        let mut world = World::new().stored(RG_ALBUM, Some(stored), 100, stale);
+        world.chosen = Some(stored.to_owned());
+        let net = Net::new();
+        net.browse(
+            RG_ALBUM,
+            &browse_body(vec![
+                release(
+                    REL_ALBUM,
+                    ALBUM,
+                    Some("1987-03-02"),
+                    main_credit(),
+                    &[&album_medium()],
+                ),
+                release(REL_OTHER, ALBUM, Some("1999"), main_credit(), &[&other]),
+            ]),
+        );
+        net.cover_ok(RG_ALBUM);
+        net.group(RG_ALBUM, &album_group());
+        let resolved = resolve_once(&world, &net, &NoPrints);
+        let titles = titles(&resolved.resolution);
+        assert!(
+            titles.iter().all(|t| t.as_deref() != Some(TRACKS[0].3)),
+            "{titles:?}"
+        );
+        assert!(world.writes().is_empty());
+        assert!(resolved.events.is_empty());
+    }
+
+    // The control: without the choice the best-fitting release is written.
+    let world = World::new().stored(RG_ALBUM, Some(REL_OTHER), 100, FRESH);
+    let net = Net::new();
+    album_tier_1(&net);
+    let resolved = resolve_once(&world, &net, &NoPrints);
+    assert_eq!(world.writes().len(), 1);
+    assert_eq!(titles(&resolved.resolution), mb_titles());
+}
+
 /// A blocklisted stored anchor is skipped at Tier 0a (with the blocklist
 /// note) and filtered out of the name search, whose next hit anchors.
 #[test]

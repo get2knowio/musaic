@@ -1560,6 +1560,7 @@ pub fn abandon(env: &mut ConvertEnv<'_>, finding_id: i64) -> Result<Value, Refus
     }
     let preview = musaic_fsops::multi_disc::derive_conversion(env.conn, &album_id, Some(env.logs))
         .map_err(crate::multi_disc_convert::db)?;
+    let _slots = crate::multi_disc_convert::claim_set(env.gate, &album_id, preview.as_ref())?;
     let mut where_now: Vec<Value> = Vec::new();
     if let Some(p) = &preview {
         if let Some(g) = &p.gather {

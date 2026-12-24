@@ -2,7 +2,8 @@
   "_meta": {
     "python_git_sha": "6902c2324d401dc4845811a3fcb8289764382b8d",
     "starting_state": "fresh config dir, fresh copy of fixtures/library at <LIB>, SPA dir <WORK>/frontend, no lifespan, network off, no AcoustID key",
-    "tool": "tools.gen_api_golden"
+    "tool": "tools.gen_api_golden",
+    "removed_routes": "Spec 014 withdrew POST /api/albums/{album_id}/apply/stream and /cover/upload; their recorded requests are no longer replayed."
   },
   "routes": [
     {
@@ -108,15 +109,6 @@
       "query_params": []
     },
     {
-      "has_body": true,
-      "method": "POST",
-      "path": "/api/albums/{album_id}/apply/stream",
-      "path_params": [
-        "album_id"
-      ],
-      "query_params": []
-    },
-    {
       "has_body": false,
       "method": "GET",
       "path": "/api/albums/{album_id}/cover",
@@ -126,15 +118,6 @@
       "query_params": [
         "size"
       ]
-    },
-    {
-      "has_body": true,
-      "method": "POST",
-      "path": "/api/albums/{album_id}/cover/upload",
-      "path_params": [
-        "album_id"
-      ],
-      "query_params": []
     },
     {
       "has_body": false,

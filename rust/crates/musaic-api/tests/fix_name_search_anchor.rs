@@ -2,7 +2,7 @@
 //! MusicBrainz name-search hit is stored as the album's anchor, with
 //! `AlbumMbAnchorSet("musicbrainz")`, only when the name-search track-count /
 //! duration check passes, through the check-fix path the app wires:
-//! `POST /api/checks/no-cover-art/findings/{id}/fix`
+//! `POST /api/checks/no-cover-art/quick-fix-all`
 //! (`check_fixes::cover_fix` -> `AppFixSources::find_cover`). (The old
 //! built-in worker's cover fallback, the second caller, is gone with it.)
 //!
@@ -200,7 +200,7 @@ async fn world(case: &Value) -> World {
     }
 }
 
-/// The check-fix path: run no-cover-art, fix its finding.
+/// The check-fix path: run no-cover-art, fix its findings.
 async fn via_check_fix(w: &World) {
     let r = call(
         &w.app,
@@ -214,20 +214,19 @@ async fn via_check_fix(w: &World) {
         .await
         .json();
     let findings = f["findings"].as_array().expect("findings").clone();
-    let fid = findings
-        .iter()
-        .find(|x| x["album_id"] == w.id.as_str())
-        .unwrap_or_else(|| panic!("no finding for the album: {f}"))["id"]
-        .as_i64()
-        .unwrap();
+    assert!(
+        findings.iter().any(|x| x["album_id"] == w.id.as_str()),
+        "no finding for the album: {f}"
+    );
+    let open = findings.len();
     // The finding of the cover check is the only state the run adds;
     // nothing was requested yet.
     assert!(w.transport.log.lock().unwrap().is_empty());
     let r = call(
         &w.app,
         "POST",
-        &format!("/api/checks/no-cover-art/findings/{fid}/fix"),
-        Some(&json!({})),
+        &format!("/api/checks/no-cover-art/quick-fix-all?confirmed={open}"),
+        None,
     )
     .await;
     assert_eq!(r.status, 200, "{}", r.text());

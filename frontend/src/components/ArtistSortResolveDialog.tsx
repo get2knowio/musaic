@@ -33,6 +33,7 @@ import { toast } from "sonner";
 
 import { useReturnFocus } from "@/components/DetailSheet/useReturnFocus";
 import { useAlbumsSnapshot } from "@/hooks/useAlbumsSnapshot";
+import { useCleanupMode } from "@/hooks/useCleanupMode";
 import { applyInconsistentArtistSort } from "@/lib/api";
 import { isComposingKey } from "@/lib/ime";
 import type { Finding } from "@/lib/types";
@@ -121,6 +122,8 @@ export default function ArtistSortResolveDialog({
   // review's Confirm writes.
   const [reviewing, setReviewing] = useState(false);
   const returnFocus = useReturnFocus(open);
+  // Manual never writes one value to several albums (spec 014).
+  const manual = useCleanupMode() === "manual";
   const { data: albums } = useAlbumsSnapshot();
   const reviewRef = useRef<HTMLDivElement>(null);
   const reviewButtonRef = useRef<HTMLButtonElement>(null);
@@ -275,7 +278,7 @@ export default function ArtistSortResolveDialog({
 
   const onApply = () => {
     const v = sortValue.trim();
-    if (!v || mutation.isPending) return;
+    if (!v || manual || mutation.isPending) return;
     mutation.mutate(v);
   };
 
@@ -470,7 +473,11 @@ export default function ArtistSortResolveDialog({
                 Skip →
               </button>
             )}
-            {reviewing ? (
+            {manual ? (
+              <p className="text-xs text-fg-3 max-w-[32ch]">
+                Manual mode: a sort name is not written to several albums at once.
+              </p>
+            ) : reviewing ? (
               <button
                 key="confirm"
                 type="button"

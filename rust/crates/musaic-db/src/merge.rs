@@ -205,6 +205,7 @@ struct Member {
     missing: bool,
     release_group: Option<String>,
     release: Option<String>,
+    chosen: bool,
     score: Option<i64>,
     ai_acted_on_at: Option<String>,
 }
@@ -217,7 +218,7 @@ fn read_member(conn: &Connection, id: &str) -> Result<Option<Member>> {
     Ok(conn
         .query_row(
             "SELECT library_path, missing_since, mb_release_group_mbid, mb_release_mbid, \
-                    mb_match_score, metadata_ai_acted_on_at \
+                    mb_match_score, metadata_ai_acted_on_at, mb_anchor_chosen \
              FROM albums WHERE id = ?1",
             [id],
             |r| {
@@ -228,6 +229,7 @@ fn read_member(conn: &Connection, id: &str) -> Result<Option<Member>> {
                     missing: non_empty(r.get(1)?).is_some(),
                     release_group: non_empty(r.get(2)?),
                     release: non_empty(r.get(3)?),
+                    chosen: r.get(6)?,
                     score: r.get(4)?,
                     ai_acted_on_at: non_empty(r.get(5)?),
                 })
@@ -434,6 +436,9 @@ pub fn merge_album_rows(conn: &Connection, req: &MergeRequest<'_>) -> Result<Mer
 ///   * `mb_release_mbid`: kept only when every member that names a release
 ///     names the same one, otherwise cleared ([`MergeReport::release_cleared`]);
 ///     the next resolve picks the best-fitting release of the group;
+///   * `mb_anchor_chosen`: a release the collector chose wins over unchosen
+///     ones and stays chosen; two different choices clear the release and the
+///     mark (the group they share is kept);
 ///   * `mb_match_score`: the lowest score among the members anchored to
 ///     that group (the set is no more certain than its least certain disc);
 ///   * `mb_last_checked_at`: cleared, so the next resolve re-confirms the
@@ -606,6 +611,20 @@ pub fn merge_album_rows_tx(tx: &Transaction<'_>, req: &MergeRequest<'_>) -> Resu
         (Some(_), [one]) => (Some(one.to_string()), false),
         (Some(_), _) => (None, true),
     };
+    // A release the collector chose wins over unchosen ones and stays chosen;
+    // two different choices cancel each other, and are reported.
+    let mut choices: Vec<&str> = members
+        .iter()
+        .filter(|m| m.chosen)
+        .filter_map(|m| m.release.as_deref())
+        .collect();
+    choices.sort_unstable();
+    choices.dedup();
+    let (release, release_cleared, chosen) = match choices.as_slice() {
+        [] => (release, release_cleared, false),
+        [one] => (Some(one.to_string()), false, true),
+        _ => (None, true, false),
+    };
     let score = release_group.as_ref().and_then(|rg| {
         members
             .iter()
@@ -656,9 +675,16 @@ pub fn merge_album_rows_tx(tx: &Transaction<'_>, req: &MergeRequest<'_>) -> Resu
     )?;
     tx.execute(
         "UPDATE albums SET mb_release_group_mbid = ?1, mb_release_mbid = ?2, \
-         mb_match_score = ?3, mb_last_checked_at = NULL, metadata_ai_acted_on_at = ?4 \
-         WHERE id = ?5",
-        params![release_group, release, score, ai_acted_on_at, into_id],
+         mb_match_score = ?3, mb_last_checked_at = NULL, metadata_ai_acted_on_at = ?4, \
+         mb_anchor_chosen = ?6 WHERE id = ?5",
+        params![
+            release_group,
+            release,
+            score,
+            ai_acted_on_at,
+            into_id,
+            chosen
+        ],
     )?;
     let albums_deleted = tx.execute(
         &format!("DELETE FROM albums WHERE id IN ({in_from})"),

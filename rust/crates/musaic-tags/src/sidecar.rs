@@ -64,6 +64,18 @@ pub fn save_cover_to_album_dir(album_dir: &Path, jpeg_bytes: &[u8]) -> Option<Pa
     Some(target)
 }
 
+/// Write `cover.jpg` and say whether it was written; competing cover files
+/// are left to the caller.
+pub fn write_cover_file(album_dir: &Path, jpeg_bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = album_dir.join(".cover.jpg.tmp");
+    let written =
+        fs::write(&tmp, jpeg_bytes).and_then(|()| fs::rename(&tmp, album_dir.join("cover.jpg")));
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
+}
+
 /// Whether `name` is a sidecar a cover apply writes or deletes
 /// (`cover.jpg`, `cover.jpeg`, `cover.png`), in any case, so that nothing it
 /// could replace on a case-insensitive volume is missed.

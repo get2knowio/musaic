@@ -799,3 +799,31 @@ fn restore_waits_for_a_reader_that_is_still_open() {
         .expect("restore");
     closer.join().unwrap();
 }
+
+/// A backup carries the collector's mark, a restore brings it back, and a
+/// restored v24 file has it on no album (spec 014).
+#[test]
+fn the_chosen_match_mark_survives_backup_and_restore() {
+    let (_t, cfg, db) = live("v24-library.db");
+    let id = "b000000000000001";
+    musaic_db::mb_anchor::set_chosen_mb_anchor(db.connection(), id, "g1", "r1", "t").unwrap();
+    let chosen = |c: &Connection| -> i64 {
+        c.query_row("SELECT SUM(mb_anchor_chosen) FROM albums", [], |r| r.get(0))
+            .unwrap()
+    };
+    let backup_file =
+        backup::make_backup_in(&db, &cfg.join("exports"), "20300101-000000Z").unwrap();
+    musaic_db::mb_anchor::clear_album_mb_anchor(db.connection(), id).unwrap();
+    assert_eq!(chosen(db.connection()), 0);
+    let (db, _) =
+        backup::restore_from(db, &backup_file, "20300101-000001Z", SystemTime::now()).unwrap();
+    assert_eq!(chosen(db.connection()), 1);
+
+    let old = cfg.join("old.db");
+    std::fs::copy(musaic_testdata::public("db/v24-library.db"), &old).unwrap();
+    let (db, info) = backup::restore_from(db, &old, "20300101-000002Z", SystemTime::now()).unwrap();
+    // The answer names the version of the file given; the live one is upgraded.
+    assert_eq!(info.schema_version, 24);
+    assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+    assert_eq!(chosen(db.connection()), 0);
+}

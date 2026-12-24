@@ -566,10 +566,12 @@ impl Run<'_, '_> {
             .store
             .set_anchor(&self.album.id, rg, release, score)
         {
-            Ok(()) => self.events.push(AnchorSetEvent {
+            Ok(true) => self.events.push(AnchorSetEvent {
                 album_id: self.album.id.clone(),
                 source: sources::MUSICBRAINZ.to_owned(),
             }),
+            // The collector's choice stays, quietly.
+            Ok(false) => {}
             // `log.exception`: ERROR; the error text stands in for the traceback.
             Err(e) => {
                 musaic_log::error(MB_LOOKUP_LOG, &format!("{failure} {}: {e}", self.album.id))
@@ -761,8 +763,15 @@ impl Run<'_, '_> {
             .as_ref()
             .map_err(Clone::clone)
             .and_then(|b| find_release::parse_listing(b));
+        // The release the collector chose is the one answered from; when the
+        // listing lacks it, no other release's tracks stand in for it.
+        let approved = self.env.store.chosen_release(&self.album.id)?;
+        let approved = approved.filter(|_| own.is_some());
         let chosen = match &listing {
-            Ok(l) => find_release::best_fit_release(l, flac).cloned(),
+            Ok(l) => match &approved {
+                Some(id) => l.usable.iter().find(|r| &r.id == id).cloned(),
+                None => find_release::best_fit_release(l, flac).cloned(),
+            },
             Err(e) => {
                 // The Python app's Tier 1 is `find_release_cached`: a fresh
                 // stored anchor takes the cached path (mb_lookup.py:454),
@@ -832,7 +841,8 @@ impl Run<'_, '_> {
             }
         }
 
-        if let Some(a) = own {
+        // A chosen match is neither refreshed nor backfilled.
+        if let Some(a) = own.filter(|_| approved.is_none()) {
             if is_stale(a.last_checked_at.as_deref(), self.env.now_epoch_s) {
                 match &listing {
                     Ok(l) if l.listed > 0 => {
@@ -895,7 +905,13 @@ mod tests {
                 last_checked_at: None,
             }))
         }
-        fn set_anchor(&self, _: &str, _: &str, _: Option<&str>, _: i64) -> Result<(), StoreError> {
+        fn set_anchor(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+            _: i64,
+        ) -> Result<bool, StoreError> {
             unreachable!("read only")
         }
         fn blocked(&self, _: &str) -> Result<BTreeSet<String>, StoreError> {

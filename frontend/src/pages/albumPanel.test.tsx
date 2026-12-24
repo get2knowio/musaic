@@ -14,10 +14,6 @@ import { Link, MemoryRouter, Route, Routes, useLocation, useNavigationType } fro
 vi.mock("sonner", () => ({
   toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn(), warning: vi.fn() }),
 }));
-vi.mock("@/lib/sse", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/sse")>()),
-  postSse: vi.fn(),
-}));
 
 /** ResizeObserver stand-in: every observed element reports `rowWidth`. */
 const observers = new Set<{ cb: ResizeObserverCallback; els: Element[] }>();
@@ -50,8 +46,6 @@ function setRowWidth(width: number) {
 import LibraryPage from "@/pages/Library";
 import { useTrackLibraryUrl } from "@/hooks/useRememberedLibraryUrl";
 import { useLibraryEventsStream } from "@/hooks/useLibraryEventsStream";
-import { postSse } from "@/lib/sse";
-import { resetApplyRegistryForTests, startApply } from "@/lib/applyRegistry";
 import { makeAlbum } from "@/test/fixtures";
 import type { Album, AppConfig } from "@/lib/types";
 
@@ -66,7 +60,6 @@ function json(body: unknown, status = 200): Response {
 
 beforeEach(() => {
   observers.clear();
-  resetApplyRegistryForTests();
   vi.stubGlobal("ResizeObserver", FakeResizeObserver);
   sessionStorage.clear();
   try { window.localStorage?.clear(); } catch { /* unavailable under some Node versions */ }
@@ -341,18 +334,10 @@ describe("album panel at narrow widths", () => {
     expect(document.activeElement).toBe(tile("a2"));
   });
 
-  it("switches modes on resize without losing the album or its apply progress", async () => {
-    vi.mocked(postSse).mockImplementation(async (_url, _body, events) => {
-      events.start?.({ file_count: 2 });
-      await new Promise(() => {}); // still writing
-    });
+  it("switches modes on resize without losing the album ", async () => {
     renderAt("/library/a1");
     await tilesReady();
     setRowWidth(1000);
-    act(() => {
-      void startApply("a1", { suggestions: {} } as never);
-    });
-    await screen.findByText(/Writing FLAC tags/);
     const aside = panel();
 
     tile("a2").focus();
@@ -362,13 +347,11 @@ describe("album panel at narrow widths", () => {
     expect(document.activeElement).toBe(within(panel()!).getByRole("heading"));
     expect(panel()).toHaveAttribute("data-fills-row");
     expect(panel()).toHaveAccessibleName("First Album");
-    expect(screen.getByText(/Writing FLAC tags/)).toBeInTheDocument();
 
     setRowWidth(1000);
     expect(panel()).toBe(aside);
     expect(panel()).not.toHaveAttribute("data-fills-row");
     expect(separator()).not.toBeNull();
-    expect(screen.getByText(/Writing FLAC tags/)).toBeInTheDocument();
   });
 });
 
@@ -384,6 +367,8 @@ describe("what opening an album requests", () => {
   const ALLOWED = [
     /^\/api\/albums(\?.*)?$/,
     /^\/api\/albums\/m\d+\/(tracks|cover|tags|resolution\/stored)(\?.*)?$/,
+    // Whether a save of the album was interrupted (spec 014): a read.
+    /^\/api\/albums\/m\d+\/saves\/current$/,
     /^\/api\/(tags|vocabulary|settings|config|prefs\/ui)(\/.*)?$/,
     /^\/api\/ai\/(jobs|queue)(\/state)?(\?.*)?$/,
     /^\/api\/(research|agent)\/.*$/,
