@@ -28,8 +28,8 @@ No schema change. No new writer of music files: every byte is written by
 **Target Platform**: macOS, Linux, Windows desktop
 **Project Type**: desktop app (Rust backend, web UI in one webview)
 **Performance Goals**: first page of an all-matching preview on 10,000 albums within 3 s;
-preparation reads no music file's audio (digests are taken at each member's turn, see
-research D4)
+preparation reads no music file's audio (names, sizes and times are frozen; digests are
+taken at each member's turn, see research D4)
 **Constraints**: nothing written before approval; one batch run at a time; no path in any
 answer
 **Scale/Scope**: up to every album of a 10,000-album library in one batch
@@ -56,9 +56,8 @@ rust/crates/musaic-services/src/
   batch_plan.rs          eligibility, the batch-kind single-album plan, totals, folder check (pure over a connection and the held editions)
   batch_record.rs        the batch record file and its store
   batch_run.rs           the run: members in order, stop flag, outcomes
-  change_plan.rs         a `Source` for the batch kinds, reusing derive
+  change_plan.rs         `Others::confirm_match`, the match-only source
   album_save_record.rs   optional `batch_id`
-  editions.rs            pin held editions of an open batch against eviction
 rust/crates/musaic-app/src/
   ops/batches.rs         prepare, page, select, approve, stop, discard, list, get
   app.rs                 the prepared-batch store, shutdown stops a run, interrupted batches at start
@@ -82,8 +81,8 @@ Each leaves the workspace green and is reviewable on its own.
    exclusion of FR-001 and FR-003, same folder and nested folders. (FR-001 to FR-004,
    FR-009, FR-012)
 2. **Prepare, page, select.** The in-memory store, scopes, frozen membership, exclusions
-   across sort and page, the completeness rule for all matching, Manual refusal, pinning of
-   held covers; operations and routes. Tests: late arrival, scope reset, paging on 10,000
+   across sort and page, the completeness rule for all matching, Manual refusal, the batch's
+   own copy of held covers; operations and routes. Tests: late arrival, scope reset, paging on 10,000
    albums, nothing written. (FR-005 to FR-008, FR-011 to FR-014, FR-021, FR-028, FR-029)
 3. **Approve, run, stop.** Approval check against the held batch, request identity, one
    run at a time, the run over `album_save`, skip reasons, stop flag, shutdown, library

@@ -24,6 +24,7 @@ fn view(v: &SaveView) -> serde_json::Map<String, Value> {
         "save_id": r.save_id,
         "album_id": r.album.id,
         "album": {"title": r.album.title, "artist": r.album.artist},
+        "batch_id": r.batch_id,
         "state": r.state.code(),
         "mode": r.mode,
         "approved_at": r.approved_at,

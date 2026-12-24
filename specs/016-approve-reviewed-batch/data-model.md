@@ -6,34 +6,41 @@ No database change.
 
 | Field | Meaning |
 |---|---|
-| `id` | random, 22 url-safe characters |
+| `id` | random hex |
 | `library` | library epoch at preparation |
 | `scope` | `category{filter}` \| `page` \| `selection` \| `all` |
-| `members` | ordered: album id, display artist and title, track count, changes |
-| `left_out` | ids asked for but not eligible, with reason (`nothing_eligible`, `missing`, `unfinished_save`, `proposal_waiting`, `shared_folder`, `cover_limit`) |
+| `members` | ordered: album id, display artist and title, track count, `editions_compared`, changes, frozen state, and for a cover its own copy of the edition |
+| `left_out` | ids asked for (for `all`, albums that had something to approve) that are not members, with reason: `nothing_eligible`, `missing`, `unfinished_save`, `proposal_waiting`, `conversion_unfinished`, `shared_folder`, `skipped_for_now` |
 | `excluded` | set of change ids (`<album id>:match`, `<album id>:cover`) |
-| `review_revision` | Review's revision at preparation, to say "new items" |
+| `review_ids` | Review's album, group and request ids at preparation, to say "new items" (its revision rises with every read) |
 
-Change: `kind` (`match` \| `cover`), `id`, `frozen` (anchor release ids and score for a
-match; held image digest for a cover), `effects` (music files, cover files).
+Change: `kind` (`match` \| `cover`), `id`, `effects` (music files, cover files).
 
-Totals (derived): `albums`, `changes`, `music_files`, `cover_files`, `digest`.
+Frozen per member: the stored match (group, release, score, chosen, blocked), and name, size
+and modification time of its FLACs and cover files.
 
-Rules: membership never changes after creation. `excluded` only names change ids of
-members. A batch is dropped on approval, discard, library change, restore, restart, or
-when a fifth is prepared.
+Totals (derived): `albums`, `changes`, `music_files`, `cover_files`, `digest` (over the batch
+id, the included change ids, their frozen values and the totals).
 
-## Batch record (file, `<config dir>/album-save-batches/<id>.json`)
+Rules: membership never changes after creation. `excluded` only names change ids of members.
+A batch is dropped on approval, discard, library change, restore, a switch to Manual,
+restart, or when a fifth is prepared.
 
-`version` 1, `id`, `key`, `request_digest`, `library`, `scope`, `totals`, `started_at`,
-`ended_at`, `state`, `members[]`: `album_id`, `artist`, `title`, `changes[]` (kinds),
-`outcome`, `reason`, `save_id`.
+## Batch record (files under `<config dir>/album-save-batches/`)
 
-States: `running` → `finished` | `finished_with_problems` | `stopped`; `running` found at
+`<id>.json`: `version` 1, `id`, `request_key`, `request_digest`, `library_epoch`, `mode`, `scope`,
+`totals`, `started_at`, `ended_at`, `state`, `dismissed_at`, `members[]` (`album_id`,
+`artist`, `title`, `changes[]`), `excluded[]` (change ids), `left_out[]`.
+
+`<id>.outcomes.jsonl`: one line per member reached: `album_id`, `outcome`, `reason`,
+`save_id`.
+
+States: `running` → `finished` \| `finished_with_problems` \| `stopped`; `running` found at
 start → `interrupted`.
 
-Outcomes: `saved`, `partly_saved`, `failed`, `skipped`, `not_reached`. Skip reasons:
-`changed`, `missing`, `busy`, `unfinished_save`, `shared_folder`.
+Outcomes: `saved`, `partly_saved`, `failed`, `skipped`, `not_reached`, `unfinished` (the save
+cannot be accounted for yet). Skip reasons: `changed`, `missing`, `busy`, `unfinished_save`,
+`shared_folder`. A partly saved or failed member carries its save's first reason code.
 
 ## Save record
 
@@ -41,4 +48,5 @@ Outcomes: `saved`, `partly_saved`, `failed`, `skipped`, `not_reached`. Skip reas
 
 ## Event
 
-`AlbumBatchChanged { batch_id }`: a report; relay family `saves`.
+`AlbumBatchChanged { batch_id }`: a report; relay family `saves`. Published at the start, at
+the end, on dismissal and at most twice a second between.

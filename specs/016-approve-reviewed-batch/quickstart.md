@@ -24,13 +24,17 @@ stored and covers held through the stub transport.
 3. Approve all five: files and catalog differ only in the five changes; Review lists three
    albums.
 4. Stop during the second album; kill the server during a batch and start again.
-5. Edit a member's tag that the batch writes to (its picture) before its turn: skipped as
-   changed.
+5. Edit any tag of a member's music file before its turn: skipped as changed.
 6. Send the approval twice with one key: one run.
 7. 10,000-album catalog (`scripts/bench/gen_bench_library.py` or the store bench fixture):
    prepare all matching, make one more album eligible, approve, compare that album.
 
 ## Real app
+
+`All matching` needs a completed run of every check: offline on a fresh config the sweep
+skips the network checks, so first complete them with replayed answers (`--network replay`,
+as `musaic-api/tests/editions_fixture.rs` does for spec 014) or run each check by hand, then
+go offline.
 
 `cargo run -p musaic-api -- --config-dir "$(mktemp -d)/config" --verification-memory-secrets --network offline`
 with a copy of the generated library; keyboard only, 720 × 480 and 1280 × 860, text at 200%:

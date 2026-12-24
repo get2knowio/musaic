@@ -81,12 +81,15 @@ pub async fn current(State(st): State<AppState>, UrlPath(album_id): UrlPath<Stri
 #[derive(Debug, Deserialize)]
 pub struct ListQuery {
     album: Option<String>,
+    batch: Option<String>,
 }
 
 pub async fn list(State(st): State<AppState>, Query(q): Query<ListQuery>) -> ApiResult {
     blocking(move || {
         ok_value(render::list(
-            &st.ops().album_saves().list(q.album.as_deref())?,
+            &st.ops()
+                .album_saves()
+                .list(q.album.as_deref(), q.batch.as_deref())?,
         ))
     })
     .await?

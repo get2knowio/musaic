@@ -20,20 +20,33 @@ with record and recovery).
 ## D2. Eligibility
 
 **Decision**, read in one transaction at preparation:
-- Match: `MbAnchorRow.score >= 88` (the high band of `find_release.rs`), `chosen` false, a
-  release id present, the held view (if any) not `indistinguishable`, the release group not
-  blocked.
+- Match: `MbAnchorRow.score >= HIGH_CONFIDENCE_SCORE` (a NULL score is not eligible),
+  `chosen` false, a release id present, the held view (if any) not `indistinguishable`, the
+  release group not blocked. With nothing held, or the release not among what is held, the
+  match is eligible and `editions_compared` is false. Automatic lookups store only matches of
+  88 or more, so the score filters little.
 - Cover: no picture in any track and no sidecar (the absence of `Mark::Replacement` in
   `change_plan.rs`), the album's release held by `editions.rs` with art state held, and the
   match eligible or already chosen.
 - Never: `missing_since` set, an unfinished save (`SaveStore::held`), an unresolved
-  research request or a proposal awaiting review for the album
-  (`delegated_work::unresolved_for_albums`), a member of an unfinished multi-disc
+  proposal awaiting review for the album (`delegated_work::unresolved_for_albums`, state
+  `awaiting_review` only; a queued or claimed request does not exclude), a member of an unfinished multi-disc
   conversion.
 
 **Rationale**: The album-field confidence is a fixed 0.95 whatever the anchor's score, so
 eligibility reads the anchor itself. An album with only a match that is already chosen and
 no eligible cover is not a member.
+
+**Matches are decided from the database alone.** Files are read only for cover candidates
+(their picture count) and for albums that hold editions (the comparison), both at most 64.
+Every member's folder is listed and its FLAC and cover files stat-ed (D4).
+
+**The match-only plan is a source of its own** (`Others::confirm_match`): the single-album
+plan could not derive it (it adds the match row only for a held edition and only beside
+another row). Its one row has the stored release as old and new value, needs no FLAC to be
+read, and the group is read from the stored match. The save records it as that edition plus
+`stored_match`. A cover (with or without its match) is the edition plan for the stored
+release with the kinds `match` and `cover` and only the included rows selected.
 
 ## D3. Where a prepared batch lives
 
@@ -47,20 +60,18 @@ the process id). The page sends only the batch id and what it excludes.
 
 ## D4. What is frozen, and when the files are read
 
-**Decision**: Preparation freezes, per member, the *selection* (change ids and intended
-values: anchor ids, the held image's digest) and a light fingerprint of the album row
-(anchor, track count, cover presence, row revision). It does not hash music files. At a
-member's turn the run asks `change_plan::derive` for the batch-kind plan, checks that its
-selection equals the frozen one, and passes that plan's `Approval` to `album_save::begin`,
-which hashes and re-checks the files itself immediately before writing.
+**Decision**: Preparation freezes, per member, the included changes, the stored match
+(group, release, score, chosen, blocked), and the name, size and modification time of its
+FLACs and cover files. At the member's turn the run compares these with the present and
+skips the member as `changed` on any difference; then it derives the plan and hands its
+`Approval` to `album_save::begin`, which hashes and re-checks the files immediately before
+writing. So any edit of a member's music or cover file (a tag the batch does not write
+included) makes it stale. An unrelated file in the folder, or a rescan that changes nothing,
+does not.
 
-**Rationale**: Hashing every file of 10,000 albums at preparation would take minutes and
-buy nothing: the single save's own check happens closer to the write. What the collector
-approved is the selection and the totals; a member whose selection no longer derives the
-same is skipped as changed. Tag edits that do not touch what the batch writes do not make a
-member stale, as in a single save (`plan.touched`).
-
-**Alternatives**: full digests at preparation (rejected: cost; a second, weaker window).
+**Alternatives**: deriving the approval only at the member's turn (rejected: the digests
+would be compared with themselves and an edited file would go unnoticed); full digests at
+preparation (rejected: reads every file).
 
 ## D5. Totals
 
@@ -68,6 +79,9 @@ member stale, as in a single save (`plan.touched`).
 included change; changes; music files = sum over albums with an included cover of their
 track count; cover files = albums with an included cover. Returned with every page and
 every selection change, with a `totals_digest` the approval echoes.
+
+The totals digest is over the batch id, the included change ids with their frozen values,
+and the totals, so swapping one excluded album for a similar one changes it.
 
 ## D6. Cross-album folders
 
@@ -79,42 +93,54 @@ index) in a set, plus an ancestor walk.
 
 ## D7. The run
 
-**Decision**: One run at a time (`BatchRuns` in the app, refuses a second with `busy`).
-It takes the work gate once as `WorkKind::AlbumSave` for its whole length and each album's
-slot at that album's turn (a busy slot skips the member). Order: the preview's default
-order (artist, album). A stop flag is checked between members; `App::shutdown`, a library
-change and a restore set it. Each member's save runs on the run's thread through the same
-`begin` and `run`; the save's record carries `batch_id`. The request key of a member's save
-is derived from the batch key and the album id, so a replay finds it.
+**Decision**: One run at a time, on its own thread under `in_bulk_run`, holding one work
+guard of kind `AlbumSave` for its length and each album's slot at that album's turn (a busy
+slot skips the member). Order: artist, album. Between members it waits while a scan runs
+and then looks at the stop flag. A restore and a library change are refused while the guard
+is held, as for any long work. `begin_shutdown` and `shutdown` set the stop flag before
+waiting for a running save. Each save records `batch_id`; its request key is a hash of the
+batch key and the album id. One `BulkBatchCompleted` follows the last save, when anything
+was saved. No member starts a rerun of its own; holding the gate does keep the sweep
+waiting, so `tags-out-of-sync`, `filename-mismatch` and `multi-disc-layout` refresh after
+the run, which is acceptable as no batch change settles those findings.
 
 ## D8. The batch record
 
-**Decision**: `<config dir>/album-save-batches/<batch id>.json`, written before the first
-member and after each: key, request digest, library epoch, scope, totals, members in order
-with outcome (`saved`, `partly_saved`, `failed`, `skipped{reason}`, `not_reached`) and save
-id, state (`running`, `finished`, `finished_with_problems`, `stopped`, `interrupted`). At
-start a `running` record becomes `interrupted` after single-save reconciliation; members
-without an outcome become `not_reached`. Kept 90 days like saves. Holds album ids and
-display names, no path.
+**Decision**: `<config dir>/album-save-batches/<batch id>.json` holds the header (key,
+request digest, library epoch, scope, totals, members in order, exclusions, left out, state,
+times, dismissal), written before the first member and rewritten only when the batch ends or
+is dismissed; each member's outcome is one line appended to `<batch id>.outcomes.jsonl` and
+flushed (rewriting the member list per member grows with the square of the batch). A cut last
+line is ignored. At start a `running` record becomes `interrupted` at once (single-save
+reconciliation is asynchronous); the outcome of a member with no line is read from its save,
+found by the member's derived key: none means `not_reached`, an open save `unfinished`.
+Resolved records (finished, or dismissed) are kept 90 days. No path.
 
 ## D9. Scopes
 
-**Decision**: `category{filter}`, `page{album_ids}`, `selection{album_ids}`, `all`. For
+**Decision**: `category{filter}`, `page{album_ids}` (the album rows on screen; Review has no
+pages), `selection{album_ids}`, `all`. For
 category the app applies the Review filter itself from one `review.snapshot` read; page and
-selection send ids, which the app intersects with eligibility. `all` is refused with
-`incomplete` when the snapshot says incomplete, a check failed, or a scan or sweep is
-working (`lib/reviewEmpty.ts` holds the same rule for the page).
+selection send ids, which the app intersects with eligibility. The category filter is
+`ops::review::matching_albums` (albums of album rows and of group rows), for `all_open`,
+`check:<id>`, `proposed` and `failed`; the page sends the ids it skipped for now. `all` is
+refused with `incomplete`, naming why, while a scan or check runs, the sweep runs or waits,
+a check has no completed run, or a part of the snapshot could not be read. Queued research
+does not withhold it (unlike `lib/reviewEmpty.ts`). Offline, a check that needs the network
+may never complete and `all` stays refused.
 
 ## D10. Covers held
 
-**Decision**: An open batch pins the held editions it previews covers from, so the LRU cap
-of 64 albums does not evict them; a batch previews at most 500 covers, and albums beyond
-that keep their match change with the cover reported as "not in this batch". The preview
-image is served by the existing held-art route; the page mounts it only for drawn rows.
+**Decision**: The batch keeps its own copy of the one edition each cover comes from (the
+image bytes are shared, held editions are capped at 64 albums), so nothing is pinned and no
+cap on covers is needed. The image is served from the batch
+(`GET /api/review/batches/{id}/covers/{album_id}`). It is a thumbnail: the full-size cover is
+fetched at the member's turn, so a run contacts the archive and a fetch can still fail.
 
 ## D11. Activity
 
 **Decision**: `GET /api/album-batches` lists batch records (counts per outcome);
 `GET /api/album-batches/{id}` gives members with outcome and save id. The saves list keeps
 its rows and gains `batch_id`, so the panel can fold a batch's saves under its entry.
-Announcements: start, every tenth album or every five seconds whichever is later, end.
+Announcements: start, at most every ten seconds and only when the count changed, end. The
+saves list leaves a batch's saves out unless the batch or an album is named.

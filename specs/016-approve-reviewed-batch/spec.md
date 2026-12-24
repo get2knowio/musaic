@@ -35,8 +35,9 @@ The collector was not available; each question was settled with the most defensi
   none: embedded in each music file and written beside them as `cover.jpg`). An album can
   carry both.
 - Q: When is a catalog match eligible? → A: When the stored match is in the highest
-  confidence band, is not already the collector's choice, has no other edition the app
-  cannot tell apart from it, and the album has no assistant proposal waiting, no unfinished
+  confidence band, is not already the collector's choice, has no other edition among those
+  looked up this run that the app cannot tell apart from it (when none was looked up the row
+  says so), and the album has no assistant proposal waiting, no unfinished
   save and is not Missing. Anything less certain stays in Review for an album-by-album
   decision.
 - Q: When is a cover eligible? → A: When the album has no embedded picture and no cover file
@@ -62,7 +63,7 @@ The collector was not available; each question was settled with the most defensi
 After a scan, a collector in Assisted mode opens Review and chooses "Preview batch". A dialog
 lists the albums with eligible changes, grouped by album, each change ticked, each cover
 shown as an image. Above the list are four totals: albums, changes, music files, cover files.
-The collector approves; the albums are saved one after another; the albums whose decisions
+The collector approves; the albums are saved one after another; the albums whose findings
 are all settled leave Review.
 
 **Why this priority**: This is the feature.
@@ -80,7 +81,8 @@ for all matching, approve it, and compare every file and the catalog before and 
    Horizon) and two covers (Sunday, Tides). Night Drive is not in it.
 2. **Given** that preview, **When** the collector approves, **Then** exactly those changes
    are made, nothing else on any album changes, and Review then lists three albums (Night
-   Drive, Sunday, Burn Bright).
+   Drive, Sunday, Burn Bright). Horizon is in Review neither before nor after: an unconfirmed
+   match alone makes no Review row, and the dialog says how many members Review does not list.
 3. **Given** the preview is open, **When** the collector presses Enter in the search field or
    ticks a row, **Then** nothing is saved; only the Approve button, pressed, starts the batch.
 4. **Given** a batch was approved, **When** the same approval is sent again (a double click,
@@ -206,8 +208,11 @@ shown; this gives the subset its own action.
   eligible; the album's match can still be.
 - A batch of thousands of albums: the preview is read a page at a time and images load only
   for rows on screen.
-- The library folder changes, or a database restore happens, while a batch is open or
-  running: an open batch is discarded; a running one stops after the album in hand.
+- The library folder changes, or a database restore happens: an open batch is discarded.
+  While a batch runs both are refused as busy, as during any other long work; the collector
+  presses Stop first.
+- A scan starts while a batch runs: the batch waits between albums until the scan ends.
+  Approval is refused while a scan runs.
 - Two batches at once: a second cannot be approved while one runs.
 - The collector closes the dialog without approving: nothing is kept.
 - Mode changes to Manual while a batch runs: the running batch finishes.
@@ -279,14 +284,16 @@ shown; this gives the subset its own action.
 **Stopping and results**
 
 - **FR-022**: A running batch MUST be stoppable. Stopping completes the album in hand and
-  starts no other. App shutdown, a library folder change and a restore stop it the same way.
+  starts no other. App shutdown stops it the same way. A library folder change and a restore
+  are refused while a batch runs.
 - **FR-023**: A batch MUST keep a record outside the catalog database of its scope, members,
   exclusions, and each member's outcome: saved, partly saved, failed, skipped (with reason)
   or not reached.
 - **FR-024**: A batch interrupted by the app stopping MUST be shown as interrupted at the
   next start, with its album in hand reconciled as a single save is; it MUST NOT be carried
   out again.
-- **FR-025**: Activity MUST show each batch as one entry with counts per outcome, and its
+- **FR-025**: A batch MUST be dismissable once it has ended and none of its saves is open.
+  Activity MUST show each batch as one entry with counts per outcome, and its
   albums beneath it with each save's own detail; partial and unconfirmed results stay
   visible until dismissed as single saves are.
 - **FR-026**: After a batch, Review's remaining decisions MUST be current through the app's

@@ -241,7 +241,7 @@ pub fn art_request(release: &str) -> Request {
 }
 
 /// The redirect the archive answers with, then the image at its end.
-fn art_answers(release: &str, bytes: &[u8]) -> Vec<(Request, Response)> {
+pub fn preview_art_answers(release: &str, bytes: &[u8]) -> Vec<(Request, Response)> {
     let end = format!("https://archive.example.org/art/{release}.jpg");
     vec![
         (
@@ -314,9 +314,9 @@ pub fn answers() -> Vec<(Request, Response)> {
         &tides_group(),
         &tides_releases(),
     ));
-    out.extend(art_answers(NIGHT_ORIGINAL, ART_BLUE));
-    out.extend(art_answers(NIGHT_REISSUE, ART_ORANGE));
-    out.extend(art_answers(TIDES_EDITION, ART_ORANGE));
+    out.extend(preview_art_answers(NIGHT_ORIGINAL, ART_BLUE));
+    out.extend(preview_art_answers(NIGHT_REISSUE, ART_ORANGE));
+    out.extend(preview_art_answers(TIDES_EDITION, ART_ORANGE));
     out.extend(full_art_answers(NIGHT_ORIGINAL, ART_GREEN));
     out.extend(full_art_answers(NIGHT_REISSUE, ART_GREEN));
     out.extend(full_art_answers(TIDES_EDITION, ART_GREEN));

@@ -5,6 +5,7 @@
 pub mod album_saves;
 pub mod analyze;
 pub mod apply;
+pub mod batches;
 pub mod checks;
 pub mod editions;
 pub mod fixes;
@@ -51,8 +52,12 @@ impl From<OpError> for ApiError {
         }
         let mut out = ApiError::new(status(&e), e.message());
         out.extra = e.details().map(refusal_keys).unwrap_or_default();
-        if let OpError::Refused { code, .. } = e {
-            out.code = Some(code);
+        match e {
+            OpError::Refused { code, .. } => out.code = Some(code),
+            OpError::Gone {
+                code: Some(code), ..
+            } => out.code = Some(code.into()),
+            _ => {}
         }
         out
     }
@@ -75,6 +80,11 @@ fn refusal_keys(details: &Details) -> Map<String, Value> {
         Details::OtherLibrary => json!({"reason": "other_library"}),
         Details::LibraryChanged => json!({"reason": "library_changed"}),
         Details::AssistantsChanged => json!({"reason": "assistants_changed"}),
+        Details::Incomplete { why } => json!({"reason": "incomplete", "why": why}),
+        Details::TotalsChanged => json!({"reason": "totals_changed"}),
+        Details::BatchBusy => json!({"reason": "batch_busy"}),
+        Details::ScanRunning => json!({"reason": "scan_running"}),
+        Details::SharedFolder => json!({"reason": "shared_folder"}),
         Details::Refusal(_) | Details::ExistingJob { .. } | Details::OpenFindings { .. } => {
             json!({})
         }

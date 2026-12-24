@@ -481,7 +481,7 @@ fn refused(w: &World, approve: &Approve, parts: &[&str]) {
         w.app
             .ops()
             .album_saves()
-            .list(None)
+            .list(None, None)
             .unwrap()
             .saves
             .is_empty()
@@ -654,7 +654,16 @@ fn two_requests_at_once_make_one_save() {
     assert_eq!(ids[0].0, ids[1].0);
     assert_ne!(ids[0].1, ids[1].1);
     w.finished(&ids[0].0);
-    assert_eq!(w.app.ops().album_saves().list(None).unwrap().saves.len(), 1);
+    assert_eq!(
+        w.app
+            .ops()
+            .album_saves()
+            .list(None, None)
+            .unwrap()
+            .saves
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -876,12 +885,12 @@ fn a_save_is_listed_read_and_its_album_has_it_as_current() {
             .iter()
             .all(|s| s.outcome == Some(Outcome::Confirmed))
     );
-    let listed = ops.album_saves().list(Some(&w.night)).unwrap();
+    let listed = ops.album_saves().list(Some(&w.night), None).unwrap();
     assert_eq!(listed.saves.len(), 1);
     assert!(listed.revision > 0);
     assert!(
         ops.album_saves()
-            .list(Some(&w.tides))
+            .list(Some(&w.tides), None)
             .unwrap()
             .saves
             .is_empty()
@@ -1149,7 +1158,7 @@ fn a_renamed_albums_record_follows_it() {
         w.app
             .ops()
             .album_saves()
-            .list(Some(&new_id))
+            .list(Some(&new_id), None)
             .unwrap()
             .saves
             .len(),

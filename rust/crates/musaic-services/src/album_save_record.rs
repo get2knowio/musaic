@@ -230,6 +230,9 @@ pub struct SaveRecord {
     /// a hard link), one line each.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// The batch this save was part of (spec 016).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_id: Option<String>,
 }
 
 impl SaveRecord {
@@ -601,6 +604,7 @@ mod tests {
             state,
             dismissed_at: None,
             warnings: Vec::new(),
+            batch_id: None,
             finished_at: (state != SaveState::Unfinished).then(|| finished.into()),
         }
     }
