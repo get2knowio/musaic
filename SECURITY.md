@@ -14,8 +14,9 @@ Please include:
 - steps to reproduce (a minimal proof of concept if possible),
 - the affected version or commit, and your OS.
 
-We aim to acknowledge reports within a few days and will keep you updated while we
-investigate and prepare a fix.
+The maintainer, [@pofallon](https://github.com/pofallon), acknowledges every report within
+7 days. Once a report is confirmed, we share a plan for the fix; we do not promise a fix
+date. We follow a 90-day coordinated-disclosure window.
 
 ## Supported versions
 
