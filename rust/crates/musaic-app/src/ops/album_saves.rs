@@ -57,6 +57,33 @@ pub struct AlbumSaves<'a> {
     pub(super) app: &'a App,
 }
 
+/// What every save is run with. `stop_at` is the tests' seam.
+pub(super) fn with_env<R>(
+    app: &App,
+    conn: &mut rusqlite::Connection,
+    library: Option<&str>,
+    stop_at: Option<album_save::StopAt>,
+    f: impl FnOnce(&mut SaveEnv<'_>) -> R,
+) -> R {
+    let now = || app.now_iso();
+    let covers = NetCovers {
+        transport: app.0.transport.clone(),
+    };
+    let scan = || app.scan().is_running();
+    f(&mut SaveEnv {
+        conn,
+        bus: app.bus(),
+        library_dir: library,
+        now: &now,
+        track_order: app.0.track_order,
+        store: &app.0.saves,
+        covers: &covers,
+        scan_running: &scan,
+        stop_at,
+        before_write: None,
+    })
+}
+
 /// The writer's place for one album, or why there is none: an unfinished save
 /// is named, else another writer is running.
 pub(crate) fn album_slot(app: &App, album_id: &str) -> Result<AlbumSlot, OpError> {
@@ -128,6 +155,7 @@ impl AlbumSaves<'_> {
                 .map(std::sync::Arc::new),
             supplied_cover: preview.supplied_cover,
             file_names: preview.file_names,
+            confirm_match: false,
             editions: held
                 .editions
                 .into_iter()
@@ -146,6 +174,7 @@ impl AlbumSaves<'_> {
             approval: request.approval.clone(),
             mode: if manual { "manual" } else { "assisted" }.into(),
             save: preview.save.clone(),
+            batch_id: None,
         };
         if let Some(record) = album_save::repeated(store, &asked)? {
             return Ok(Approved {
@@ -169,24 +198,10 @@ impl AlbumSaves<'_> {
         }
         let slot = album_slot(self.app, album_id)?;
 
-        let now = || self.app.now_iso();
-        let covers = NetCovers {
-            transport: self.app.0.transport.clone(),
-        };
-        let scan = || self.app.scan().is_running();
-        let mut env = SaveEnv {
-            conn: &mut conn,
-            bus: self.app.bus(),
-            library_dir: Some(&library),
-            now: &now,
-            track_order: self.app.0.track_order,
-            store,
-            covers: &covers,
-            scan_running: &scan,
-            stop_at: None,
-            before_write: None,
-        };
-        match album_save::begin(&mut env, &asked)? {
+        let begun = with_env(self.app, &mut conn, Some(&library), None, |env| {
+            album_save::begin(env, &asked)
+        })?;
+        match begun {
             Begun::Existing(record) => Ok(Approved {
                 save: self.view(*record),
                 repeated: true,
@@ -242,13 +257,22 @@ impl AlbumSaves<'_> {
         Ok(self.app.0.saves.open_save(album_id).map(|r| self.view(r)))
     }
 
-    /// Every save kept, newest first; one album's when named.
-    pub fn list(&self, album_id: Option<&str>) -> Result<SaveList, OpError> {
+    /// The saves kept, newest first: one album's or one batch's when named,
+    /// else those that were approved one at a time.
+    pub fn list(
+        &self,
+        album_id: Option<&str>,
+        batch_id: Option<&str>,
+    ) -> Result<SaveList, OpError> {
         let (records, revision) = self.app.0.saves.list(album_id);
         Ok(SaveList {
             saves: records
                 .into_iter()
                 .filter(|r| !r.expired(&self.app.now_iso()))
+                .filter(|r| match batch_id {
+                    Some(b) => r.batch_id.as_deref() == Some(b),
+                    None => album_id.is_some() || r.batch_id.is_none(),
+                })
                 .map(|r| self.view(r))
                 .collect(),
             revision,
@@ -281,7 +305,7 @@ fn as_asked(p: &PreviewRequest) -> Vec<String> {
 }
 
 /// The save has stopped without an account of what it did.
-fn unaccounted(app: &App, save_id: &str) {
+pub(super) fn unaccounted(app: &App, save_id: &str) {
     let Some(mut record) = app.0.saves.get(save_id) else {
         return;
     };
@@ -343,24 +367,9 @@ fn reconcile_with(app: &App, save_id: &str) -> Result<SaveRecord, OpError> {
     let library = app.library_dir();
     let _db = app.0.db_gate.read().unwrap_or_else(|e| e.into_inner());
     let mut conn = musaic_db::open_connection(app.db_path())?;
-    let now = || app.now_iso();
-    let covers = NetCovers {
-        transport: app.0.transport.clone(),
-    };
-    let scan = || app.scan().is_running();
-    let mut env = SaveEnv {
-        conn: &mut conn,
-        bus: app.bus(),
-        library_dir: library.as_deref(),
-        now: &now,
-        track_order: app.0.track_order,
-        store: &app.0.saves,
-        covers: &covers,
-        scan_running: &scan,
-        stop_at: None,
-        before_write: None,
-    };
-    album_save_reconcile::reconcile(&mut env, save_id)
+    with_env(app, &mut conn, library.as_deref(), None, |env| {
+        album_save_reconcile::reconcile(env, save_id)
+    })
 }
 
 /// At startup: account for the current library's unfinished saves (N25). The
@@ -426,24 +435,10 @@ fn start(
                     Ok(conn) => conn,
                     Err(e) => return Err(e.to_string()),
                 };
-                let now = || app.now_iso();
-                let covers = NetCovers {
-                    transport: app.0.transport.clone(),
-                };
-                let scan = || app.scan().is_running();
-                let mut env = SaveEnv {
-                    conn: &mut conn,
-                    bus: app.bus(),
-                    library_dir: Some(&library),
-                    now: &now,
-                    track_order: app.0.track_order,
-                    store: &app.0.saves,
-                    covers: &covers,
-                    scan_running: &scan,
-                    stop_at: app.0.save_stop_at,
-                    before_write: None,
-                };
-                let mut ended = album_save::run(&mut env, prepared);
+                let mut ended =
+                    with_env(&app, &mut conn, Some(&library), app.0.save_stop_at, |env| {
+                        album_save::run(env, prepared)
+                    });
                 // Stopped by the test seam: no longer running.
                 if app.0.save_stop_at.is_some() && ended.state == SaveState::Running {
                     ended.state = SaveState::Unfinished;

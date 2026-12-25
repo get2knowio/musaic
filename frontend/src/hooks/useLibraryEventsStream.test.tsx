@@ -83,6 +83,18 @@ describe("useLibraryEventsStream", () => {
     expect(allKeysOf(invalidate)).toEqual([["album-saves"]]);
   });
 
+  it("AlbumBatchChanged refreshes the batches and nothing else", () => {
+    const { invalidate, es } = setup();
+    es.emit("AlbumBatchChanged", { batch_id: "b1" });
+    expect(allKeysOf(invalidate)).toEqual([["album-batches"]]);
+  });
+
+  it("every (re)connect asks for the batches again", () => {
+    const { invalidate, es } = setup();
+    es.emit("open", {});
+    expect(keysOf(invalidate)).toContainEqual(["album-batches"]);
+  });
+
   it("every (re)connect asks for the album saves again", () => {
     const { invalidate, es } = setup();
     es.emit("open", {});
@@ -204,6 +216,7 @@ describe("useLibraryEventsStream", () => {
       ["album-resolution"],
       ["agent"],
       ["album-saves"],
+      ["album-batches"],
     ]);
   });
 
@@ -417,5 +430,72 @@ describe("research all (spec 015)", () => {
     const keys = [...keysOf(invalidate), ...keysOf(remove)];
     expect(keys.filter((k) => k[0] === "research-preview")).toEqual([]);
     expect(MockEventSource.instances).toHaveLength(1);
+  });
+});
+
+describe("a batch's steady stream of events", () => {
+  it("lets the read running finish, and follows it with one more", async () => {
+    const qc = new QueryClient();
+    const answers: ((v: number) => void)[] = [];
+    const reads: AbortSignal[] = [];
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+    );
+    const { result } = renderHook(
+      () => {
+        useLibraryEventsStream();
+        return useQuery({
+          queryKey: ["album-batches", "list"],
+          queryFn: ({ signal }) => {
+            reads.push(signal);
+            return new Promise<number>((r) => answers.push(r));
+          },
+          staleTime: Infinity,
+        });
+      },
+      { wrapper },
+    );
+    const es = MockEventSource.last!;
+    for (let i = 0; i < 5; i++) es.emit("AlbumBatchChanged", { batch_id: "b1" });
+    expect(reads).toHaveLength(1);
+    expect(reads[0]!.aborted).toBe(false);
+    await act(async () => answers[0]!(1));
+    await waitFor(() => expect(reads).toHaveLength(2));
+    await act(async () => answers[1]!(2));
+    await waitFor(() => expect(result.current.data).toBe(2));
+    expect(reads).toHaveLength(2);
+  });
+});
+
+describe("a batch's saves, one after another", () => {
+  // A read that cannot be aborted goes on when it is cancelled, so cancelling
+  // for every event would leave requests to pile up until the browser refuses.
+  it.each([
+    ["AlbumMbAnchorSet", ["albums-snapshot"]],
+    ["AlbumSaveChanged", ["album-saves"]],
+    ["AlbumCoverChanged", ["albums-snapshot"]],
+  ])("starts no second read of %s's list while one runs", async (name, key) => {
+    const qc = new QueryClient();
+    const answers: ((v: number) => void)[] = [];
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+    );
+    renderHook(
+      () => {
+        useLibraryEventsStream();
+        return useQuery({
+          queryKey: key,
+          queryFn: () => new Promise<number>((r) => answers.push(r)),
+          staleTime: Infinity,
+        });
+      },
+      { wrapper },
+    );
+    await act(async () => answers[0]!(0));
+    const es = MockEventSource.last!;
+    for (let i = 0; i < 20; i++) es.emit(name, { album_id: `a${i}`, save_id: "s" });
+    expect(answers).toHaveLength(2);
+    await act(async () => answers[1]!(1));
+    await waitFor(() => expect(answers).toHaveLength(3));
   });
 });

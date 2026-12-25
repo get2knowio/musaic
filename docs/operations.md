@@ -11,7 +11,14 @@ and a handler must follow are in `specs/001-operations-without-http/contracts/`
 and the per-route inventory.
 
 Groups: `system`, `library`, `scan`, `settings`, `database`, `tags`, `analyze`, `apply`,
-`checks`, `fixes`, `jobs`, `review`, `editions`, `album_saves`, `agent`.
+`checks`, `fixes`, `jobs`, `review`, `editions`, `research`, `album_saves`, `batches`, `agent`.
+
+The `batches` group is a reviewed batch of album saves. A prepared batch is held in memory (four
+at most) and writes nothing; its totals and their digest are computed there, never by a face, and
+approval names the digest the collector saw. A page also answers `not_listed` (members with no row
+in Review). A run's record says `other_library` when it was made in another library than the one
+open. Each member is saved by the single-album save; no operation of this group writes a music or
+cover file itself.
 
 ## Placement decision
 
@@ -55,11 +62,11 @@ requirement FR-019.
 ## The inventory
 
 The table below has one row per row of `musaic_api::route_table()`, in registration order.
-**126 rows**: 64 routes of the Python app (its one-album apply stream and cover upload, which
+**136 rows**: 64 routes of the Python app (its one-album apply stream and cover upload, which
 wrote without a preview, are withdrawn; its provider list, queue resume, job retry and
 acted-on routes are removed: Musaic has no built-in model, research goes to an assistant
-the user added; its `GET /api/scan/stream`, which started a scan on connect, is retired), the 60 `EXTRA_ROUTES` (the agent bridge's routes among them), and 2 routing aliases
-(`DELETE /api/ai/jobs/stream`, `POST /api/ai/jobs/active/{album_id}`). **122 rows are
+the user added; its `GET /api/scan/stream`, which started a scan on connect, is retired), the 70 `EXTRA_ROUTES` (the agent bridge's routes among them), and 2 routing aliases
+(`DELETE /api/ai/jobs/stream`, `POST /api/ai/jobs/active/{album_id}`). **132 rows are
 operation-bearing** (each names exactly one operation, which `operations_inventory.rs`
 checks); 4 are HTTP face only (the two aliases and the two static-file routes).
 **9 rows are streamed**: the scan (`scan.follow`), 4 runs (analyze, quick-fix-all, the
@@ -134,10 +141,20 @@ is `{*full_path}` and a path parameter keeps its name). Further cells are free t
 | `POST` | `/api/albums/{album_id}/analyze/stream` | analyze | carries behaviour | guard (`Analyze`); album resolve; request assembly; run with the bus context; stream assembly; abort reason logged | `analyze.run` | AnalyzeOutcome (Finished with the summary, or Aborted); the events are AnalyzeEvent | Busy, NoLibrary, NotFound, Conflict (Missing, or the folder cannot be listed), Internal | run | body 422 (`what`), guard, album, run. An aborted run ends the body with no final frame |
 | `POST` | `/api/albums/{album_id}/saves` | album_saves | carries behaviour | key, kinds and one of ticked/unticked checked; a repeat of the key answers its save; guard (`AlbumSave`), the album's writer slot; the changes derived again and compared with the approval, the record written before any file; the save then runs on its own thread to its end; `AlbumSaveChanged` per record write, then the events of what was written (`AlbumTagsChanged`, `AlbumCoverChanged`, `AlbumMbAnchorSet`, `AlbumRenamed`) | `album_saves.approve` | Approved (202 new, 200 repeat) | InvalidInput, NoLibrary, NotFound, Busy, Conflict (stale with its parts, Missing, key reused, album busy), Internal | no | body 422, key, kinds, library, repeat, guard, unfinished save, writer, Missing, held edition, comparison, selection |
 | `GET` | `/api/albums/{album_id}/saves/current` | album_saves | thin adapter | the album's running or unfinished save, from the records; no guard | `album_saves.current` | Option of SaveView | Internal | no | default |
-| `GET` | `/api/album-saves` | album_saves | thin adapter | the saves kept, newest first, one album's with `album`; no guard | `album_saves.list` | SaveList | Internal | no | default |
+| `GET` | `/api/album-saves` | album_saves | thin adapter | the saves kept, newest first: one album's with `album`, one batch's with `batch`, else those approved one at a time; no guard | `album_saves.list` | SaveList | Internal | no | default |
 | `GET` | `/api/album-saves/{save_id}` | album_saves | thin adapter | one save with each change's outcome; no guard | `album_saves.get` | SaveView | NotFound, Internal | no | save (404) |
 | `POST` | `/api/album-saves/{save_id}/reconcile` | album_saves | carries behaviour | an ended save is answered as it is; guard (`AlbumSave`), the album's writer slot; each step without an outcome compared with its file, no audio, tag or picture written; a rename caught half-way completed, reversed, or, with both names taken, given a visible name the record holds; then `AlbumSaveChanged` and the events of what was found written. Also run at startup and before an album's preview | `album_saves.reconcile` | SaveView | NotFound, Busy, Conflict (writer, other library), Internal | no | save (404), guard, writer, library, comparison |
 | `POST` | `/api/album-saves/{save_id}/dismiss` | album_saves | carries behaviour | marks an ended save as seen; `AlbumSaveChanged` | `album_saves.dismiss` | SaveView | NotFound, Conflict (not ended), Internal | no | save (404), ended |
+| `POST` | `/api/review/batches` | batches | carries behaviour | Manual refused before anything is read; the scope and filter checked; for `all`, refused while a scan or check runs, the sweep works or waits, a check has no completed run or a part of Review cannot be read; members decided from the catalog, the held editions and the albums' folders; the batch held in memory (four at most). Writes, asks and publishes nothing | `batches.prepare` | BatchPage | Refused, InvalidInput, NoLibrary, Conflict (incomplete), Internal | no | body 422, mode, scope, library, completeness |
+| `GET` | `/api/review/batches/{batch_id}` | batches | thin adapter | one page of a held batch in the asked order, the totals, and whether Review has a row it did not have | `batches.page` | BatchPage | Gone, InvalidInput, Internal | no | query 422, batch (410), limit, sort |
+| `PATCH` | `/api/review/batches/{batch_id}` | batches | carries behaviour | changes left out of, or taken back into, a held batch; an id outside it refuses the whole request | `batches.select` | Totals | Gone, InvalidInput, Internal | no | body 422, batch (410), ids |
+| `DELETE` | `/api/review/batches/{batch_id}` | batches | thin adapter | the batch forgotten; idempotent | `batches.discard` | () | Internal | no | default |
+| `GET` | `/api/review/batches/{batch_id}/covers/{album_id}` | batches | carries behaviour | the image of a member's cover change from the batch's own copy; never fetches. Stays HTTP: the response headers | `batches.cover` | BatchCover (bytes, mime) | Gone, NotFound, Internal | no | batch (410), member (404) |
+| `POST` | `/api/review/batches/{batch_id}/approve` | batches | carries behaviour | the request key checked; a run recorded under it answered, or the key refused for other content; Manual refused; the batch held, the same library, the totals digest, something included, no shared folder, no scan, no run going and the work guard, in that order; then the batch record written and the run started on its own thread, each album through the single-album save. 202, or 200 for a repeat | `batches.approve` | ApprovedBatch (batch id, repeated) | InvalidInput, Refused, Gone, NoLibrary, Conflict, Busy, Internal | yes (`AlbumBatchChanged`; each save's events; one `BulkBatchCompleted` if anything was saved) | body 422, key, replay, mode, batch (410), library, totals, included, folders, scan, running, guard |
+| `POST` | `/api/album-batches/{batch_id}/stop` | batches | carries behaviour | the run's stop flag set: the album in hand ends, no further one starts; idempotent; 202 | `batches.stop` | () | NotFound, Internal | no | batch (404) |
+| `POST` | `/api/album-batches/{batch_id}/dismiss` | batches | carries behaviour | the batch and its ended saves marked as seen; refused while it runs or one of its saves is open | `batches.dismiss` | BatchRunDetail | NotFound, Conflict, Internal | yes (`AlbumSaveChanged`, `AlbumBatchChanged`) | batch (404), running, open save |
+| `GET` | `/api/album-batches` | batches | thin adapter | the batch records kept, newest first, with members counted by outcome | `batches.list` | Vec of BatchRun | Internal | no | default |
+| `GET` | `/api/album-batches/{batch_id}` | batches | thin adapter | one batch and each member's outcome, reason and save id, read from the saves where there is one | `batches.get` | BatchRunDetail | NotFound, Internal | no | batch (404) |
 | `GET` | `/api/albums/{album_id}/editions` | editions | thin adapter | reads only: the album row, its stored match, blocked groups and waiting research, the folder's FLACs, and the held editions compared with them; no guard, no event, no request | `editions.held` | HeldView | NoLibrary, NotFound, Internal | no | default |
 | `POST` | `/api/albums/{album_id}/editions/look-up` | editions | carries behaviour | asks MusicBrainz and the Cover Art Archive and holds the answer in memory; stores no match, writes nothing, publishes nothing; no guard, so it works during a restore | `editions.look_up` | HeldView | NoLibrary, NotFound, Conflict (Missing with no stored match), Unavailable, Internal | no | body 422, library, album (404), Missing (409), lookup |
 | `POST` | `/api/albums/{album_id}/editions/preview` | editions | thin adapter | a read sent as a POST for its body: the album row, its folder and the named sources (one held edition, the match already looked up, a held cover, the file-name template, or an earlier save; `release_id` alone is one edition) folded into what approving would change (`change_plan::derive`); `lookup_needed` when no match is held; contacts nobody, writes nothing, no guard, no event; works during a restore | `editions.preview` | ChangePlan | NoLibrary, NotFound, InvalidInput, Gone, Conflict (files unreadable), Internal | no | body 422, kinds, library, image (410), album (404), edition (410) |

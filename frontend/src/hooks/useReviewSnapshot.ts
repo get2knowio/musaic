@@ -14,6 +14,7 @@
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 
 import { getReview } from "@/lib/api";
+import { refreshSteadily } from "@/lib/refreshSteadily";
 import type { ReviewSnapshot } from "@/lib/reviewSnapshot";
 import { sourceStateOf, type SourceState } from "@/lib/sourceState";
 
@@ -25,26 +26,9 @@ export function forgetReviewRevision(qc: QueryClient): void {
   forgotten.add(qc);
 }
 
-const owed = new WeakSet<QueryClient>();
-
-/**
- * Read the snapshot again because an event said it changed. A read already
- * running may predate the change, so another follows it; it is not cancelled,
- * since a steady stream of events would then never let one finish. However
- * many events arrive meanwhile, one read is owed.
- */
+/** Read the snapshot again because an event said it changed. */
 export function refreshReview(qc: QueryClient): void {
-  if (owed.has(qc)) return;
-  const filters = { queryKey: REVIEW_QUERY_KEY };
-  if (!qc.isFetching(filters)) {
-    void qc.invalidateQueries(filters);
-    return;
-  }
-  owed.add(qc);
-  void qc.invalidateQueries(filters, { cancelRefetch: false }).finally(() => {
-    owed.delete(qc);
-    void qc.invalidateQueries(filters);
-  });
+  refreshSteadily(qc, REVIEW_QUERY_KEY);
 }
 
 export interface ReviewRead {

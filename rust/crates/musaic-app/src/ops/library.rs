@@ -141,6 +141,7 @@ impl Library<'_> {
         if before != choice.library_dir {
             // Held editions are of the other folder's albums.
             self.app.0.editions.clear();
+            self.app.0.batches.clear();
         }
         Ok(choice)
     }

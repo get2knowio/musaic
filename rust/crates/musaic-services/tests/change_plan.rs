@@ -1348,6 +1348,7 @@ fn the_stored_match_gives_old_and_new_and_genre_starts_unticked() {
     let w = night_world();
     let stored = stored_for(&w);
     let others = Others {
+        confirm_match: false,
         stored: Some(&stored),
         ..Others::default()
     };
@@ -1382,6 +1383,7 @@ fn a_source_has_its_own_ids_and_edition_ids_are_unchanged() {
     let stored = stored_for(&w);
     let edition = w.plan(NIGHT_REISSUE);
     let others = Others {
+        confirm_match: false,
         stored: Some(&stored),
         ..Others::default()
     };
@@ -1407,6 +1409,7 @@ fn two_values_for_one_field_are_a_conflict() {
     let mut stored = stored_for(&w);
     stored.canonical_album_artist = fact("Invented, The", 0.95);
     let others = Others {
+        confirm_match: false,
         stored: Some(&stored),
         ..Others::default()
     };
@@ -1428,6 +1431,7 @@ fn a_supplied_cover_needs_no_edition() {
         height: 4,
     };
     let others = Others {
+        confirm_match: false,
         supplied_cover: true,
         ..Others::default()
     };
@@ -1444,6 +1448,7 @@ fn a_supplied_cover_needs_no_edition() {
 fn file_names_are_the_templates_without_the_folder() {
     let w = night_world();
     let others = Others {
+        confirm_match: false,
         file_names: true,
         ..Others::default()
     };
@@ -1469,4 +1474,87 @@ fn file_names_are_the_templates_without_the_folder() {
             .all(|c| c.kind == ChangeKind::File && c.source == Source::Files && c.ticked)
     );
     assert_eq!(p.effects.names, expected.len());
+}
+
+fn set_match(w: &World, release: &str, chosen: bool) {
+    musaic_db::mb_anchor::set_album_mb_anchor(
+        &w.conn,
+        &w.ids[0],
+        "stored-group",
+        Some(release),
+        90,
+        "2030-01-01T00:00:00Z",
+    )
+    .unwrap();
+    w.conn
+        .execute(
+            "UPDATE albums SET mb_anchor_chosen = ?1 WHERE id = ?2",
+            rusqlite::params![chosen, w.ids[0]],
+        )
+        .unwrap();
+}
+
+fn confirm(w: &World) -> ChangePlan {
+    let none = BTreeSet::new();
+    let request = PlanRequest {
+        album_id: &w.ids[0],
+        release_id: "",
+        others: Others {
+            confirm_match: true,
+            ..Others::default()
+        },
+        editions: &[],
+        unticked: &none,
+        only: None,
+        kinds: &Kind::ALL,
+        staged: None,
+        held_revision: 0,
+    };
+    derive(&w.conn, &w.lib.to_string_lossy(), &[request])
+        .unwrap()
+        .remove(0)
+}
+
+#[test]
+fn confirming_the_stored_match_is_one_row_and_writes_no_file() {
+    let w = night_world();
+    set_match(&w, NIGHT_ORIGINAL, false);
+    let p = confirm(&w);
+    let [row] = p.changes.as_slice() else {
+        panic!("one row: {:?}", p.changes)
+    };
+    assert_eq!(row.kind, ChangeKind::Match);
+    assert!(row.ticked);
+    assert_eq!(row.old.as_deref(), Some(NIGHT_ORIGINAL));
+    assert_eq!(row.new.as_deref(), Some(NIGHT_ORIGINAL));
+    assert!(row.effects.is_empty() && row.requires.is_empty());
+    assert_eq!(p.release_id, NIGHT_ORIGINAL);
+    assert!(p.approval.is_some());
+    assert!(
+        p.touched
+            .iter()
+            .all(|f| f.to_lowercase().starts_with("cover.")),
+        "{:?}",
+        p.touched
+    );
+
+    set_match(&w, NIGHT_ORIGINAL, true);
+    let p = confirm(&w);
+    assert!(p.changes.is_empty());
+    assert!(p.approval.is_none());
+}
+
+#[test]
+fn a_cover_of_the_stored_release_brings_no_tag_or_name_row() {
+    let w = night_world();
+    set_match(&w, NIGHT_ORIGINAL, false);
+    let p = w.plan_with(
+        NIGHT_ORIGINAL,
+        Ask {
+            kinds: Some(vec![Kind::Match, Kind::Cover]),
+            ..Ask::default()
+        },
+    );
+    let kinds: Vec<ChangeKind> = p.changes.iter().map(|c| c.kind).collect();
+    assert_eq!(kinds, [ChangeKind::Match, ChangeKind::Cover]);
 }

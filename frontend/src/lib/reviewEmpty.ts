@@ -71,3 +71,20 @@ export function nothingLeft(
   if (!snapshot || snapshot.counts.albums > 0) return false;
   return reviewState({ snapshot, incomplete, running, filtered: false, shown: 0, skipped: 0 }) === "clear";
 }
+
+/** Why "all matching" cannot be offered now (spec 016, N10), or null. Queued
+ *  research does not withhold it, unlike the all-clear. */
+export function allWithheld({
+  snapshot,
+  incomplete,
+  running,
+}: Pick<ReviewStateInput, "snapshot" | "incomplete" | "running">): string | null {
+  if (running.scanning) return "a scan is running";
+  if (running.checkRunning === true) return "a check is running";
+  if (running.sweep === "running" || running.sweep === "waiting") return "checks are still running";
+  if (running.sweep === null || running.checkRunning === null) return "what the checks are doing is not known";
+  if (!snapshot) return "Review has not been read";
+  if (incomplete.length > 0 || snapshot.incomplete.length > 0) return "part of Review could not be read";
+  if (snapshot.checksFailed.length > 0) return "a check has not completed";
+  return null;
+}

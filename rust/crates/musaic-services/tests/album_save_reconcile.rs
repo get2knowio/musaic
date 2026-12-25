@@ -143,6 +143,7 @@ fn world_named(
         stored: None,
         supplied_cover: false,
         file_names: false,
+        confirm_match: false,
         editions,
         held_revision: 1,
         unticked: none,
@@ -153,6 +154,7 @@ fn world_named(
         approval,
         mode: "assisted".into(),
         save: None,
+        batch_id: None,
     };
     let records = base.join("album-saves");
     let (bus, _) = recording_bus();

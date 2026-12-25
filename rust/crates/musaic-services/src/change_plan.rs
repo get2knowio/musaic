@@ -191,7 +191,7 @@ pub struct Removed {
 
 /// What an approval of a preview is bound by: one lower-case hex SHA-256 per
 /// part of the state read (spec 014, data-model.md).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Approval {
     pub library: String,
     pub files: String,
@@ -289,17 +289,21 @@ pub struct Others<'a> {
     pub supplied_cover: bool,
     /// Track file names from the naming template.
     pub file_names: bool,
+    /// The collector's mark on the stored release, with no edition looked up
+    /// (the match-only change of a batch).
+    pub confirm_match: bool,
 }
 
 impl Others<'_> {
     pub fn is_empty(&self) -> bool {
-        self.stored.is_none() && !self.supplied_cover && !self.file_names
+        self.stored.is_none() && !self.supplied_cover && !self.file_names && !self.confirm_match
     }
 }
 
 const STORED: &str = "stored_match";
 const SUPPLIED: &str = "supplied_cover";
 const NAMES: &str = "file_names";
+const CONFIRM: &str = "stored_confirm";
 
 /// What one album's plan is asked for.
 #[derive(Debug, Clone, Copy)]
@@ -560,7 +564,7 @@ fn approval(
 }
 
 /// `from` is the release, or the name of another source (N11).
-fn change_id(album_id: &str, from: &str, kind: &str, file: &str, field: &str) -> String {
+pub(crate) fn change_id(album_id: &str, from: &str, kind: &str, file: &str, field: &str) -> String {
     let mut h = Sha256::new();
     for part in [album_id, from, kind, file, field] {
         h.update((part.len() as u64).to_be_bytes());
@@ -1222,7 +1226,24 @@ fn all_candidates(
             off: BTreeSet::new(),
         },
     };
-    if request.others.is_empty() {
+    if request.others.confirm_match
+        && !f.stored_chosen
+        && let Some((_, Some(release))) = &f.stored
+    {
+        let mut c = row_of(request, ChangeKind::Match, None, None);
+        c.id = change_id(request.album_id, CONFIRM, "match", "", "");
+        c.source = Source::StoredMatch;
+        c.certainty = Certainty::Likely;
+        c.old = Some(release.clone());
+        c.new.clone_from(&c.old);
+        merge(&mut out.changes, c);
+    }
+    // Confirming alone writes no file, so none is read.
+    let reads = Others {
+        confirm_match: false,
+        ..request.others
+    };
+    if reads.is_empty() {
         return Ok(out);
     }
     let names: Vec<String> = disk_tracks(&f.row.album.path)
@@ -1422,6 +1443,9 @@ fn evidence_of(request: &PlanRequest<'_>) -> String {
     if request.others.file_names {
         out.push_str(&format!("+{NAMES}"));
     }
+    if request.others.confirm_match {
+        out.push_str(&format!("+{CONFIRM}"));
+    }
     out
 }
 
@@ -1440,12 +1464,20 @@ fn plan_one(
             .position(|e| e.release_id == request.release_id)
             .ok_or_else(|| OpError::Gone {
                 message: "That edition is no longer held. Look up the editions again.".into(),
+                code: None,
             })?;
         Some(at)
     };
     let mut plan = ChangePlan {
         album_id: request.album_id.to_string(),
-        release_id: request.release_id.to_string(),
+        release_id: match &f.stored {
+            Some((_, Some(release)))
+                if request.release_id.is_empty() && request.others.confirm_match =>
+            {
+                release.clone()
+            }
+            _ => request.release_id.to_string(),
+        },
         missing: f.missing,
         folder: f.row.album.dir_name.clone(),
         kinds: request.kinds.to_vec(),

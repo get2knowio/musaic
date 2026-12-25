@@ -61,6 +61,7 @@ impl Database<'_> {
         self.app.research_library_changed();
         self.app.0.resolver.invalidate(None);
         self.app.0.editions.clear();
+        self.app.0.batches.clear();
     }
 
     fn restore_with(

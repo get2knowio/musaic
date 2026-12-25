@@ -76,23 +76,46 @@ export function AlbumSavesSection({ onNavigate }: { onNavigate: () => void }) {
   );
 }
 
-function SaveEntry({ save, onNavigate }: { save: AlbumSave; onNavigate: () => void }) {
-  const changesId = useId();
+/** Go to an album and show one of its saves. */
+export function useOpenSave(onNavigate: () => void) {
   const navigate = useNavigate();
   const location = useLocation();
+  return (albumId: string, saveId: string) => {
+    onNavigate();
+    const onLibrary = location.pathname.startsWith("/library");
+    navigate(`/library/${encodeURIComponent(albumId)}${onLibrary ? withoutFinding(location.search) : ""}`);
+    // After the page left has closed its own dialog.
+    setTimeout(() => openAlbumChanges(albumId, { kind: "show_save", saveId }), 0);
+  };
+}
+
+/** What became of each change of one save, read when shown. */
+export function SaveChanges({ id, saveId }: { id?: string; saveId: string }) {
+  const whole = useAlbumSave(saveId);
+  return (
+    <>
+      <ul id={id}>
+        {changeResults(whole.data?.save.steps ?? []).map((line) => (
+          <li key={line.key} className="break-words">
+            <span className="text-fg-2">{line.name}</span>
+            <span className="text-fg-3">: {line.result}</span>
+          </li>
+        ))}
+      </ul>
+      {whole.isError && <p className="text-warn">The changes could not be read.</p>}
+    </>
+  );
+}
+
+function SaveEntry({ save, onNavigate }: { save: AlbumSave; onNavigate: () => void }) {
+  const changesId = useId();
+  const openSave = useOpenSave(onNavigate);
   const dismiss = useDismissSave();
   const [asked, setAsked] = useState<boolean | null>(null);
   // What waits for the collector is shown open.
   const expanded = asked ?? !isResolved(save);
-  const whole = useAlbumSave(expanded ? save.save_id : null);
   const title = save.album.title;
-  const open = () => {
-    onNavigate();
-    const onLibrary = location.pathname.startsWith("/library");
-    navigate(`/library/${encodeURIComponent(save.album_id)}${onLibrary ? withoutFinding(location.search) : ""}`);
-    // After the page left has closed its own dialog.
-    setTimeout(() => openAlbumChanges(save.album_id, { kind: "show_save", saveId: save.save_id }), 0);
-  };
+  const open = () => openSave(save.album_id, save.save_id);
   return (
     <li className="px-2 py-1.5 text-xs space-y-1">
       <div className="flex items-center gap-2 min-w-0">
@@ -105,17 +128,7 @@ function SaveEntry({ save, onNavigate }: { save: AlbumSave; onNavigate: () => vo
         </time>
       </div>
       {save.other_library && <p className="text-fg-3">Belongs to another library.</p>}
-      {expanded && (
-        <ul id={changesId}>
-          {changeResults(whole.data?.save.steps ?? []).map((line) => (
-            <li key={line.key} className="break-words">
-              <span className="text-fg-2">{line.name}</span>
-              <span className="text-fg-3">: {line.result}</span>
-            </li>
-          ))}
-        </ul>
-      )}
-      {expanded && whole.isError && <p className="text-warn">The changes could not be read.</p>}
+      {expanded && <SaveChanges id={changesId} saveId={save.save_id} />}
       {dismiss.isError && <p className="text-err">{errorText(dismiss.error, "Could not dismiss it.")}</p>}
       <div className="flex flex-wrap items-center gap-2">
         <button

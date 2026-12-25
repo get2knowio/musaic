@@ -421,6 +421,13 @@ pub fn album_row_missing_since(
         .optional()?)
 }
 
+/// The id of every album row, Missing ones included.
+pub fn all_ids(conn: &Connection) -> Result<std::collections::BTreeSet<String>> {
+    let mut query = conn.prepare("SELECT id FROM albums")?;
+    let ids = query.query_map([], |r| r.get(0))?;
+    Ok(ids.collect::<std::result::Result<_, _>>()?)
+}
+
 pub fn missing_since(conn: &Connection, album_id: &str) -> Result<Option<String>> {
     Ok(album_row_missing_since(conn, album_id)?.flatten())
 }

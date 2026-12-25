@@ -15,6 +15,16 @@ Security.
 
 ### Added
 
+- **Approve a reviewed batch.** In Assisted mode, **Preview batch** in Review shows the
+  catalog matches and missing covers that can be approved together, for all matching albums,
+  one category, the albums on screen or the ones you tick, with how many albums, changes,
+  music files and cover files that is. You can leave out an album or a single change; nothing
+  is written until you press **Approve**, and each album is then saved exactly as a single
+  approval would be, one at a time. **Stop** lets the album in hand finish. **Activity** keeps
+  one entry per batch, with what became of each album, and a batch interrupted by a quit or a
+  crash is shown as such and not carried on. A batch never holds tag corrections, renames,
+  Missing albums, albums with an unfinished save or with an assistant's proposal waiting, and
+  it sends no research request. Manual mode offers no batch.
 - **Research all unresolved albums** from Review, for one filter, for albums you select, or
   from one album's panel. A preview lists what an assistant would be asked, which albums are
   left out and why, and what is shared; nothing is sent until you confirm, and no file, tag,

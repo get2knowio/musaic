@@ -170,7 +170,9 @@ fn payloads_match_python_bytes() {
 ///   relay acts on it;
 /// * `AlbumSaveChanged` (spec 014, an album save moved on): ids only, and
 ///   a report like the two above. It names an album but is not album-scoped,
-///   so that no rerun or memo subscriber takes it.
+///   so that no rerun or memo subscriber takes it;
+/// * `AlbumBatchChanged` (spec 016, an approved batch moved on): the batch id
+///   only, a report like the ones above.
 ///
 /// Every other kind must match the recording.
 const ADDED_KINDS: &[EventKind] = &[
@@ -179,6 +181,7 @@ const ADDED_KINDS: &[EventKind] = &[
     EventKind::ChecksRerunFinished,
     EventKind::AgentStateChanged,
     EventKind::AlbumSaveChanged,
+    EventKind::AlbumBatchChanged,
 ];
 
 /// Deliberate addition (issue #187): the background check sweep's

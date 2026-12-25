@@ -38,15 +38,20 @@ export function noteSelectionRename(from: string, to: string) {
   set(new Set([...selected].map((id) => (id === from ? to : id))));
 }
 
-/** Drop the albums the view no longer lists. */
-export function pruneSelection(keep: ReadonlySet<string>) {
-  if ([...selected].some((id) => !keep.has(id))) set(new Set([...selected].filter((id) => keep.has(id))));
+/** Drop the albums the view no longer lists; answers how many. */
+export function pruneSelection(keep: ReadonlySet<string>): number {
+  const dropped = [...selected].filter((id) => !keep.has(id)).length;
+  if (dropped > 0) set(new Set([...selected].filter((id) => keep.has(id))));
+  return dropped;
 }
 
-/** The view shown: another one than before clears the selection. */
-export function selectFor(key: string) {
-  if (view !== null && view !== key && selected.size > 0) set(new Set());
+/** The view shown: another one than before clears the selection; answers
+ *  whether it did. */
+export function selectFor(key: string): boolean {
+  const cleared = view !== null && view !== key && selected.size > 0;
+  if (cleared) set(new Set());
   view = key;
+  return cleared;
 }
 
 export function useSelectedAlbums(): ReadonlySet<string> {
