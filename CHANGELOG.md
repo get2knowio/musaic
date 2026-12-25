@@ -131,6 +131,10 @@ Security.
 
 ### Fixed
 
+- Offline, **Tags don't match canonical** never ran and Review did not say so. It now checks
+  the albums that have no MusicBrainz match, whose missing tags and sort names need no
+  lookup, and Review says for how many others it has not run. Those keep their findings and
+  are checked once Musaic is online again.
 - The Library search no longer loses letters typed faster than a large collection could be
   filtered: the field keeps what you typed and the list follows.
 - A full rescan of a library folder that went away could mark every album Missing; such a

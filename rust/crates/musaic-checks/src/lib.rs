@@ -37,6 +37,7 @@
 pub mod base;
 pub mod checks;
 pub mod inputs;
+pub mod offline;
 pub mod post_scan;
 pub mod pyjson;
 pub mod registry;

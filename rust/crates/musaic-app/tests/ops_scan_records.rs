@@ -351,6 +351,19 @@ fn a_new_album_a_check_could_not_look_at_is_incomplete_an_old_one_is_not() {
     );
 }
 
+/// A stored match, which the tag check compares with MusicBrainz.
+fn matched(app: &App, dir_name: &str) {
+    conn(app)
+        .execute(
+            "UPDATE albums SET mb_release_group_mbid = '11111111-1111-4111-8111-111111111111' \
+             WHERE dir_name = ?1",
+            [dir_name],
+        )
+        .unwrap();
+}
+
+/// Offline the tag check still judges an album with no match, so it is to be
+/// waited for there; on a matched one it cannot run.
 #[test]
 fn offline_a_network_check_is_incomplete_not_running() {
     let (app, _s, _lib) = with_new();
@@ -359,6 +372,11 @@ fn offline_a_network_check_is_incomplete_not_running() {
             run(&app, &c);
         }
     }
+    assert_eq!(checks(&app).state, CheckState::Running);
+    assert!(incomplete(&app).is_empty());
+    matched(&app, NEW[0]);
+    assert_eq!(checks(&app).state, CheckState::Running, "the other album");
+    run(&app, "tags-out-of-sync");
     assert_eq!(checks(&app).state, CheckState::Incomplete);
     assert_eq!(
         incomplete(&app),
@@ -697,6 +715,7 @@ fn a_removed_album_that_returns_as_new_is_checked_again() {
     scan(&app);
     assert_eq!(summary(&app).record.counts.new, 1);
     assert!(lib.join(NEW[0]).exists());
+    matched(&app, NEW[0]);
     app.shutdown();
     drop(app);
 
