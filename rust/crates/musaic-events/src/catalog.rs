@@ -282,12 +282,15 @@ fn guarded_rerun(
 }
 
 /// Events that only report something already done: a finished rerun, a
-/// change of the agent state, and an album save's progress (its writes publish
-/// their own events). None changes an input of any check.
+/// change of the agent state, and the progress of an album save or of a batch
+/// (their writes publish their own events). None changes an input of any check.
 fn is_rerun_finished(ev: &Event) -> bool {
     matches!(
         ev.kind(),
-        EventKind::ChecksRerunFinished | EventKind::AgentStateChanged | EventKind::AlbumSaveChanged
+        EventKind::ChecksRerunFinished
+            | EventKind::AgentStateChanged
+            | EventKind::AlbumSaveChanged
+            | EventKind::AlbumBatchChanged
     )
 }
 

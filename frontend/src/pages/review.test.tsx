@@ -15,6 +15,7 @@ import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "rea
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
 import ReviewPage from "@/pages/Review";
+import { acceptance, totals } from "@/test/batches";
 import ActivityPanel from "@/components/ActivityPanel";
 import { useActivityLinks } from "@/hooks/useActivityLinks";
 import { resetActivityPanel } from "@/lib/activityPanel";
@@ -670,7 +671,11 @@ function recordRequests(): string[] {
     vi.fn(async (url: string, init?: RequestInit) => {
       const method = init?.method ?? "GET";
       sent.push(`${method} ${String(url)}`);
-      const [status, body] = method === "GET" ? [404, { detail: "no" }] : [200, { ok: true, message: "ok" }];
+      let [status, body]: [number, unknown] =
+        method === "GET" ? [404, { detail: "no" }] : [200, { ok: true, message: "ok" }];
+      // A batch preview draws what it is answered.
+      if (method === "POST" && url === "/api/review/batches") [status, body] = [201, acceptance()];
+      if (url.startsWith("/api/review/batches/") && method === "PATCH") body = { totals: totals(4, 5, 16, 2) };
       return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
     }),
   );

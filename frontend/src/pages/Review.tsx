@@ -9,6 +9,8 @@ import { SourceNotice } from "@/components/SourceNotice";
 import { DeleteConfirmDialog, type PendingDelete } from "@/components/JobRow";
 import { ReviewAlbumRow } from "@/components/ReviewAlbumRow";
 import AlbumChangesDialog from "@/components/AlbumChangesDialog";
+import BatchDialog, { type BatchRequest } from "@/components/BatchDialog";
+import BatchEntry from "@/components/BatchEntry";
 import { closeAlbumChanges, openAlbumChanges, useAlbumChanges } from "@/lib/albumChanges";
 import { ReviewGroupRow } from "@/components/ReviewGroupRow";
 import ResearchAllDialog, { type ResearchRequest } from "@/components/ResearchAllDialog";
@@ -24,9 +26,11 @@ import { usePageTitle } from "@/hooks/usePageTitle";
 import { useReviewSnapshot } from "@/hooks/useReviewSnapshot";
 import { useRowWindow } from "@/hooks/useRowWindow";
 import { openActivityPanel, type ActivitySection } from "@/lib/activityPanel";
+import { batchOptions, type BatchOption } from "@/lib/albumBatch";
 import { displayArtist } from "@/lib/albumFields";
 import { consequenceFor } from "@/lib/fixConsequences";
-import { reviewState } from "@/lib/reviewEmpty";
+import { onScreen } from "@/lib/listGeometry";
+import { allWithheld, reviewState, type Running } from "@/lib/reviewEmpty";
 import { clearPass, renamedTo, skipRow, unskipRows, useSkippedRows } from "@/lib/reviewPass";
 import { groupRowId, itemKey, type RowContext } from "@/lib/reviewRows";
 import {
@@ -88,6 +92,10 @@ import type { Album, CheckSummary, Finding, Job, ResearchFilter } from "@/lib/ty
  * (hooks/useRowWindow). "Skip for now" hides a row until the collector
  * leaves Review (lib/reviewPass). A focused row that leaves hands focus to
  * the next row, else the heading, and a status says why.
+ *
+ * In Assisted mode a batch of plain changes can be previewed and approved
+ * (spec 016), for all matching albums, the filter's, those on screen or the
+ * ticked ones.
  *
  * Checks run on their own, so there is nothing to run from here.
  */
@@ -461,12 +469,26 @@ export default function ReviewPage() {
   const selected = useSelectedAlbums();
   const selection = useMemo(() => selectedOffer(matchingIds.filter((id) => selected.has(id))), [matchingIds, selected]);
   useEffect(() => clearSelection, []);
-  useEffect(() => selectFor(key), [key]);
+  const selectionStatus = useRef<HTMLParagraphElement>(null);
+  const saySelection = (text: string) => {
+    if (selectionStatus.current) selectionStatus.current.textContent = text;
+  };
+  useEffect(() => {
+    if (selectFor(key)) saySelection("The filter changed, so the selection was cleared.");
+  }, [key]);
   // A list that could not be read proves nothing about what left it.
   const listKnown = !!snapshot && snapshot.incomplete.length === 0 && researchFilter !== null;
   const stillListed = useMemo(() => matchingIds.join("\n"), [matchingIds]);
   useEffect(() => {
-    if (listKnown) pruneSelection(new Set(stillListed.split("\n")));
+    if (!listKnown) return;
+    const dropped = pruneSelection(new Set(stillListed.split("\n")));
+    if (dropped > 0) {
+      saySelection(
+        dropped === 1
+          ? "1 selected album is no longer listed, so it was unticked."
+          : `${dropped} selected albums are no longer listed, so they were unticked.`,
+      );
+    }
   }, [listKnown, stillListed]);
   // The dialog belongs to the page: a row leaves the DOM when scrolled away.
   const [research, setResearch] = useState<(ResearchRequest & { row?: string }) | null>(null);
@@ -475,6 +497,10 @@ export default function ReviewPage() {
     researched.current = request.row ?? null;
     setResearch(request);
   };
+
+  // ---- a batch ----
+  // The dialog belongs to the page, as the comparison of editions does.
+  const [batch, setBatch] = useState<BatchRequest | null>(null);
 
   // ---- one row open at a time, and only a window of rows drawn ----
   const [openRow, setOpenRow] = useState<string | null>(null);
@@ -895,18 +921,67 @@ export default function ReviewPage() {
     );
   };
 
+  // ---- what runs, and the batch's scopes ----
+  const running: Running = {
+    scanning: isScanActive(scan.phase),
+    sweep: sweepQ.data?.status ?? (sweepQ.isPending ? "waiting" : null),
+    checkRunning: checksQ.data ? checks.some((c) => c.last_run?.status === "running") : checksQ.isPending || null,
+  };
+  const withheld = allWithheld({ snapshot, incomplete: review.incomplete, running });
+  const albumRows = rows.filter((r) => r.kind === "album").map((r) => r.id);
+  const category = () => {
+    if (!researchFilter || album || view.kind !== "inbox") return null;
+    const skippedIds = matchingIds.filter((id) => skipped.has(id));
+    const albums = matchingIds.length - skippedIds.length;
+    switch (filter.kind) {
+      case "all":
+        return { filter: "all_open", name: "All open", albums, skippedIds };
+      case "check":
+        return { filter: `check:${filter.id}`, name: checkLabel(filter.id), albums, skippedIds };
+      case "proposed":
+        return { filter: "proposed", name: "Proposed changes", albums, skippedIds };
+      case "failed":
+        return { filter: "failed", name: "Failed research", albums, skippedIds };
+      case "approvals":
+        return null;
+    }
+  };
+  const scopesWith = (onScreenIds: readonly string[], ticked: readonly string[]): BatchOption[] => {
+    const of = category();
+    return batchOptions({
+      withheld,
+      filter: of,
+      onScreen: onScreenIds,
+      selected: ticked,
+      skipped: of?.skippedIds ?? [],
+    });
+  };
+  const batchScopes = () => {
+    const drawn = scroller.current
+      ? onScreen(scroller.current, scroller.current.querySelectorAll<HTMLElement>("[data-review-row]"))
+      : [];
+    const seen = new Set(drawn.map((el) => el.dataset.reviewRow));
+    return scopesWith(
+      albumRows.filter((id) => seen.has(id)),
+      matchingIds.filter((id) => selected.has(id)),
+    );
+  };
+  const batchAvailable = withheld === null || !!category()?.albums || albumRows.length > 0;
+  // Another filter behind an open preview: that batch goes, and this view's
+  // scope is prepared anew. What was on screen or ticked belonged to the other.
+  if (batch && manual) setBatch(null);
+  else if (batch && batch.view !== key && scope.kind !== "loading") {
+    const options = scopesWith([], []);
+    const initial = options.find((o) => o.key === batch.initial) ?? options[0];
+    setBatch(initial ? { options, initial: initial.key, view: key, reset: true } : null);
+  }
+
   // ---- the selected view ----
   const emptyState = () => {
     const state = reviewState({
       snapshot,
       incomplete: review.incomplete,
-      running: {
-        scanning: isScanActive(scan.phase),
-        sweep: sweepQ.data?.status ?? (sweepQ.isPending ? "waiting" : null),
-        checkRunning: checksQ.data
-          ? checks.some((c) => c.last_run?.status === "running")
-          : checksQ.isPending || null,
-      },
+      running,
       filtered,
       shown: filter.kind === "approvals" ? shownRequests.length : rows.length,
       skipped: skippedHere,
@@ -1047,6 +1122,13 @@ export default function ReviewPage() {
           description={check?.meta.description}
           actions={
             <>
+              {!manual && !stale && (
+                <BatchEntry
+                  available={batchAvailable}
+                  options={batchScopes}
+                  onOpen={(options, initial) => setBatch({ options, initial, view: key })}
+                />
+              )}
               {offered && (
                 <button
                   type="button"
@@ -1101,6 +1183,9 @@ export default function ReviewPage() {
               : null
           }
         />
+        {withheld && !manual && !stale && (
+          <p className="-mt-2 mb-3 text-xs text-fg-3">All matching albums aren't offered: {withheld}.</p>
+        )}
         {body}
         {showIgnored && !stale && (
           <div className="mt-4">
@@ -1275,6 +1360,7 @@ export default function ReviewPage() {
         </nav>
         <div ref={scroller} data-review-scroll tabIndex={-1} className="flex-1 min-h-0 min-w-0 overflow-y-auto outline-none px-5 py-4">
           <p ref={announcement} aria-live="polite" data-announcement className="sr-only" />
+          <p ref={selectionStatus} aria-live="polite" data-selection-status className="sr-only" />
           {detail()}
         </div>
       </div>
@@ -1287,6 +1373,11 @@ export default function ReviewPage() {
           if (compared !== null && rowIds.includes(compared)) setWanted({ row: compared, item: null, say: null });
           else heading.current?.focus();
         }}
+      />
+      <BatchDialog
+        request={batch}
+        onClose={() => setBatch(null)}
+        fallbackFocus={() => heading.current?.focus()}
       />
       <ResearchAllDialog
         request={research}

@@ -342,6 +342,7 @@ impl Editions<'_> {
                     Some(self.app.0.editions.staged(album_id, token).ok_or_else(|| {
                         OpError::Gone {
                             message: "That image is no longer held. Supply it again.".into(),
+                            code: None,
                         }
                     })?)
                 }
@@ -370,6 +371,7 @@ impl Editions<'_> {
                     stored: stored.as_ref(),
                     supplied_cover: request.supplied_cover,
                     file_names: request.file_names,
+                    confirm_match: false,
                 },
                 editions: &editions,
                 unticked: &unticked,

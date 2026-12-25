@@ -464,6 +464,7 @@ impl Research<'_> {
                 .find(|k| k.id == request.preview_id)
                 .ok_or_else(|| OpError::Gone {
                     message: "That preview is no longer held.".into(),
+                    code: None,
                 })?;
             (
                 kept.library.clone(),

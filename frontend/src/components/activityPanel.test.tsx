@@ -24,6 +24,7 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn() }) }));
 
 import ActivityPanel from "@/components/ActivityPanel";
+import { AlbumBatchAnnouncer } from "@/components/AlbumBatches";
 import Titlebar from "@/components/Titlebar";
 import { CHECK_SWEEP_STATUS_KEY } from "@/hooks/useCheckSweepStatus";
 import { useChecksStream } from "@/hooks/useChecksStream";
@@ -57,6 +58,7 @@ import { albumRow, requestItem, snapshot } from "@/test/reviewSnapshot";
 import { MockEventSource } from "@/test/setup";
 import type { BatchDetail, BatchSummary, DelegatedWorkItem } from "@/lib/api";
 import { save, step } from "@/test/editions";
+import { batchDetail, batchRun, result } from "@/test/batches";
 import type { AlbumSave, AppConfig, CheckSweepStatus, FingerprintPoolStatus, Job } from "@/lib/types";
 
 const sweep = (over: Partial<CheckSweepStatus> = {}): CheckSweepStatus => ({
@@ -852,5 +854,123 @@ describe("album saves", () => {
       expect(getAlbumChanges()).toEqual({ albumId: "a1", source: { kind: "show_save", saveId: "s_1" } }),
     );
     expect(screen.queryByRole("dialog", { name: "Activity" })).toBeNull();
+  });
+});
+
+describe("batches", () => {
+  const members = [
+    result("su", "Sunday", { outcome: "skipped", reason: "changed", save_id: null }),
+    result("ti", "Tides", { outcome: "partly_saved", reason: "offline", save_id: "s_1" }),
+    result("bu", "Burn Bright"),
+    result("ho", "Horizon", { outcome: "not_reached", save_id: null }),
+  ];
+  const counts = { saved: 1, partly_saved: 1, skipped: 1, not_reached: 1 };
+  const stopped = batchRun({ state: "stopped", counts });
+  const partly = save("partly_saved", [step("s1", { outcome: "failed", reason: "offline" })]);
+
+  const stub = (run: () => typeof stopped, extra: Handler = () => undefined) =>
+    stubFetch((url, init) => {
+      const other = extra(url, init);
+      if (other) return other;
+      if (url === "/api/album-batches") return json({ batches: [run()] });
+      if (url === "/api/album-batches/b1") return json({ batch: { ...batchDetail(members), ...run() } });
+      if (url === "/api/album-saves") return json({ saves: [], revision: 1 });
+      if (url === "/api/album-saves/s_1") return json({ save: partly });
+      return undefined;
+    });
+  const section = () => screen.findByRole("region", { name: "Batches" });
+  const changed = () =>
+    act(() =>
+      MockEventSource.instances
+        .find((e) => e.url === "/api/library-events/stream")!
+        .emit("AlbumBatchChanged", { batch_id: "b1" }),
+    );
+  const openPanel = async () => {
+    renderApp("/review");
+    fireEvent.click(toggle());
+    return section();
+  };
+
+  it("is one entry with counts by outcome and its albums beneath, problems first", async () => {
+    stub(() => stopped);
+    const region = await openPanel();
+    expect(region).toHaveTextContent("Stopped");
+    expect(region).toHaveTextContent("All matching albums");
+    expect(region).toHaveTextContent("1 saved, 1 partly saved, 1 skipped, 1 not reached");
+    const albums = await within(region).findByRole("list", { name: "Albums of this batch" });
+    const lines = within(albums).getAllByRole("listitem").filter((li) => li.parentElement === albums);
+    expect(lines.map((li) => li.querySelector("[data-batch-album]")!.textContent)).toEqual([
+      "Tides: Partly saved, Musaic is offline",
+      "Sunday: Skipped, changed since the preview",
+      "Horizon: Not reached",
+      "Burn Bright: Saved",
+    ]);
+    fireEvent.click(within(albums).getByRole("button", { name: "Show changes of Tides" }));
+    await waitFor(() => expect(albums).toHaveTextContent("Title in 01 - Dusk.flac"));
+  });
+
+  it("keeps problems until dismissed", async () => {
+    let now = stopped;
+    const calls = stub(
+      () => now,
+      (url, init) => {
+        if (url !== "/api/album-batches/b1/dismiss" || init?.method !== "POST") return undefined;
+        now = { ...stopped, dismissed: true, resolved: true };
+        return json({ batch: batchDetail(members, now) });
+      },
+    );
+    const region = await openPanel();
+    fireEvent.click(within(region).getByRole("button", { name: /^Dismiss the batch/ }));
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/b1/dismiss"))).toBe(true));
+    changed();
+    await waitFor(() => expect(within(region).queryByRole("button", { name: /^Dismiss/ })).toBeNull());
+    expect(within(region).queryByRole("list", { name: "Albums of this batch" })).toBeNull();
+    // Still there after it was seen.
+    expect(region).toHaveTextContent("1 partly saved");
+  });
+
+  it("offers Stop while it runs, and follows AlbumBatchChanged", async () => {
+    let now = batchRun({ counts: { saved: 1 } });
+    const calls = stub(
+      () => now,
+      (url) => (url === "/api/album-batches/b1/stop" ? json({ batch_id: "b1" }, 202) : undefined),
+    );
+    const region = await openPanel();
+    expect(region).toHaveTextContent("Saving");
+    expect(within(region).queryByRole("button", { name: /^Dismiss/ })).toBeNull();
+    fireEvent.click(within(region).getByRole("button", { name: /^Stop the batch/ }));
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/b1/stop") && c.method === "POST")).toBe(true));
+    now = batchRun({ state: "finished", resolved: true, counts: { saved: 4 } });
+    changed();
+    await waitFor(() => expect(region).toHaveTextContent("Finished"));
+    expect(within(region).queryByRole("button", { name: /^Stop/ })).toBeNull();
+  });
+
+  it("says a batch belongs to another library, and offers no way into its albums", async () => {
+    stub(() => ({ ...stopped, other_library: true }));
+    const region = await openPanel();
+    expect(region).toHaveTextContent("Belongs to another library.");
+    await within(region).findByRole("list", { name: "Albums of this batch" });
+    expect(within(region).queryByRole("button", { name: /^Open the save/ })).toBeNull();
+  });
+
+  it("is announced at its start and end while nothing else shows it", async () => {
+    const qc = client();
+    qc.setQueryData(["album-batches", "list"], { batches: [] });
+    render(
+      <QueryClientProvider client={qc}>
+        <AlbumBatchAnnouncer />
+      </QueryClientProvider>,
+    );
+    const said = () => screen.getByRole("status", { name: "Batch progress" }).textContent;
+    const set = (run: typeof stopped) =>
+      act(async () => {
+        qc.setQueryData(["album-batches", "list"], { batches: [run] });
+        await new Promise((r) => setTimeout(r, 10));
+      });
+    await set(batchRun());
+    expect(said()).toBe("Saving the batch: 4 albums.");
+    await set(batchRun({ state: "finished", counts: { saved: 4 } }));
+    expect(said()).toBe("Batch finished: 4 saved.");
   });
 });

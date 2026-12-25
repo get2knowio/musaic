@@ -7,6 +7,7 @@ pub mod agent;
 pub mod album_saves;
 pub mod analyze;
 pub mod apply;
+pub mod batches;
 pub mod checks;
 pub mod database;
 pub mod editions;
@@ -79,6 +80,9 @@ impl Ops {
     }
     pub fn album_saves(&self) -> album_saves::AlbumSaves<'_> {
         album_saves::AlbumSaves { app: &self.app }
+    }
+    pub fn batches(&self) -> batches::Batches<'_> {
+        batches::Batches { app: &self.app }
     }
     pub fn agent(&self) -> agent::Agent<'_> {
         agent::Agent { app: &self.app }

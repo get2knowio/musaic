@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { nothingLeft, reviewState, type ReviewStateInput, type Running } from "@/lib/reviewEmpty";
+import { allWithheld, nothingLeft, reviewState, type ReviewStateInput, type Running } from "@/lib/reviewEmpty";
 import { albumRow, findingItem, snapshot } from "@/test/reviewSnapshot";
 
 const IDLE: Running = { scanning: false, sweep: "idle", checkRunning: false };
@@ -66,5 +66,28 @@ describe("reviewState", () => {
     expect(nothingLeft(skipped, [], IDLE)).toBe(false);
     expect(nothingLeft(snapshot(), [], IDLE)).toBe(true);
     expect(nothingLeft(undefined, [], IDLE)).toBe(false);
+  });
+});
+
+describe("whether every matching album can be named (spec 016)", () => {
+  const withheld = (over: Partial<Parameters<typeof allWithheld>[0]> = {}) =>
+    allWithheld({ snapshot: snapshot(), incomplete: [], running: IDLE, ...over });
+
+  it("offers it when everything is read and nothing runs", () => {
+    expect(withheld()).toBeNull();
+    // Queued research does not withhold it, unlike the all-clear.
+    expect(withheld({ snapshot: snapshot({ working: true }) })).toBeNull();
+  });
+
+  it("says why it is withheld", () => {
+    expect(withheld({ running: { ...IDLE, scanning: true } })).toBe("a scan is running");
+    expect(withheld({ running: { ...IDLE, checkRunning: true } })).toBe("a check is running");
+    expect(withheld({ running: { ...IDLE, sweep: "running" } })).toBe("checks are still running");
+    expect(withheld({ running: { ...IDLE, sweep: "waiting" } })).toBe("checks are still running");
+    expect(withheld({ running: { ...IDLE, sweep: null } })).toBe("what the checks are doing is not known");
+    expect(withheld({ running: { ...IDLE, checkRunning: null } })).toBe("what the checks are doing is not known");
+    expect(withheld({ snapshot: snapshot({ checksFailed: ["track-gaps"] }) })).toBe("a check has not completed");
+    expect(withheld({ incomplete: ["findings"] })).toBe("part of Review could not be read");
+    expect(withheld({ snapshot: undefined })).toBe("Review has not been read");
   });
 });

@@ -81,6 +81,9 @@ impl Settings<'_> {
         let conn = self.conn()?;
         musaic_db::settings::set_raw(&conn, CLEANUP_MODE, mode.code())?;
         drop(conn);
+        if mode == CleanupMode::Manual {
+            self.app.0.batches.clear();
+        }
         self.app.bus().publish(&Event::SettingsChanged {
             keys: vec![CLEANUP_MODE.to_owned()],
         });

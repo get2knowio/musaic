@@ -91,6 +91,9 @@
  *                                       follow with ChecksRerunFinished.
  *   AlbumSaveChanged(save, album)     → ["album-saves"] only (a report:
  *                                       the save's writes publish their own)
+ *   AlbumBatchChanged(batch)          → ["album-batches"] only (a report,
+ *                                       likewise: each album's save publishes
+ *                                       what it writes)
  *   LibraryScanStopped(reason)        → ["albums-snapshot"] only: an
  *                                       aborted / cancelled / failed scan
  *                                       wrote no album, but a cancelled
@@ -101,6 +104,9 @@
  * ["album-editions-preview", …]) are invalidated by none of these: the events
  * are passed to lib/editionStale, which marks what is shown as out of date
  * without replacing it.
+ *
+ * The preview of a batch (hooks/useBatch) is not in the query cache at all:
+ * no event may move what is about to be approved.
  *
  * The preview of "Research all" (["research-preview", …]) is invalidated by
  * none of these either: what is shown is what a confirmation sends at most.
@@ -116,7 +122,7 @@
  * already in-flight or not yet mounted, both of which dedupe).
  */
 import { useEffect } from "react";
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryClient, type QueryKey } from "@tanstack/react-query";
 
 import { noteChecksFinished } from "@/lib/scanActivity";
 import { UI_PREFS_QUERY_KEY } from "./useUiPrefs";
@@ -128,7 +134,9 @@ import { noteSelectionRename } from "@/lib/reviewSelection";
 import { noteEditionEvent } from "@/lib/editionStale";
 import { DELEGATED_WORK_QUERY_KEY } from "./useDelegatedWork";
 import { ALBUM_SAVES_KEY } from "./useAlbumSaves";
+import { ALBUM_BATCHES_KEY } from "./useAlbumBatches";
 import { forgetReviewRevision, refreshReview } from "./useReviewSnapshot";
+import { refreshSteadily } from "@/lib/refreshSteadily";
 
 type EventPayload = {
   album_id?: string;
@@ -142,6 +150,9 @@ export function useLibraryEventsStream() {
 
   useEffect(() => {
     const es = new EventSource("/api/library-events/stream");
+    // Read again, without cancelling a read that runs: a batch or a Fix all
+    // sends events faster than these are answered (lib/refreshSteadily).
+    const again = (queryKey: QueryKey) => refreshSteadily(qc, queryKey);
 
     const onReviewChanged = () => {
       refreshReview(qc);
@@ -150,33 +161,33 @@ export function useLibraryEventsStream() {
     // Whether an assistant's change can be undone is derived from the
     // album's files, so anything that changes them refreshes that list.
     const onAlbumFilesChanged = () => {
-      qc.invalidateQueries({ queryKey: AGENT_CHANGES_QUERY_KEY });
+      again(AGENT_CHANGES_QUERY_KEY);
     };
 
     const onAlbumScopedTags = (album_id: string) => {
       onAlbumFilesChanged();
       onReviewChanged();
-      qc.invalidateQueries({ queryKey: ["albums-snapshot"] });
-      qc.invalidateQueries({ queryKey: ["tracks", album_id] });
-      qc.invalidateQueries({ queryKey: ["album-resolution", album_id] });
+      again(["albums-snapshot"]);
+      again(["tracks", album_id]);
+      again(["album-resolution", album_id]);
     };
 
     const onAlbumScopedCover = (_album_id: string) => {
       onAlbumFilesChanged();
-      qc.invalidateQueries({ queryKey: ["albums-snapshot"] });
+      again(["albums-snapshot"]);
       // Cover URLs are mtime-busted via coverUrl() in lib/api.ts —
       // the snapshot refresh picks up the new dir_mtime and forces
       // <img> elements to re-fetch. No separate cover cache to drop.
     };
 
     const onAlbumScopedAnchor = (album_id: string) => {
-      qc.invalidateQueries({ queryKey: ["albums-snapshot"] });
-      qc.invalidateQueries({ queryKey: ["album-resolution", album_id] });
+      again(["albums-snapshot"]);
+      again(["album-resolution", album_id]);
     };
 
     const onTrackFingerprinted = (album_id: string) => {
-      qc.invalidateQueries({ queryKey: ["tracks", album_id] });
-      qc.invalidateQueries({ queryKey: ["album-resolution", album_id] });
+      again(["tracks", album_id]);
+      again(["album-resolution", album_id]);
     };
 
     const onAlbumRenamed = (old_id: string, new_id: string) => {
@@ -185,7 +196,7 @@ export function useLibraryEventsStream() {
       // A row of Review follows its album (skipped, focused, selected).
       noteRename(old_id, new_id);
       noteSelectionRename(old_id, new_id);
-      qc.invalidateQueries({ queryKey: ["albums-snapshot"] });
+      again(["albums-snapshot"]);
       // Two distinct cases — see the AlbumRenamed docstring in
       // library_events.py:
       //   old != new → dir rename, the old album_id is gone forever
@@ -199,20 +210,20 @@ export function useLibraryEventsStream() {
       if (old_id && new_id && old_id !== new_id) {
         qc.removeQueries({ queryKey: ["tracks", old_id] });
         qc.removeQueries({ queryKey: ["album-resolution", old_id] });
-        qc.invalidateQueries({ queryKey: ["tracks", new_id] });
-        qc.invalidateQueries({ queryKey: ["album-resolution", new_id] });
+        again(["tracks", new_id]);
+        again(["album-resolution", new_id]);
       } else {
         const id = new_id || old_id;
         if (id) {
-          qc.invalidateQueries({ queryKey: ["tracks", id] });
-          qc.invalidateQueries({ queryKey: ["album-resolution", id] });
+          again(["tracks", id]);
+          again(["album-resolution", id]);
         }
       }
     };
 
     const onAlbumDeleted = (album_id: string) => {
       onReviewChanged();
-      qc.invalidateQueries({ queryKey: ["albums-snapshot"] });
+      again(["albums-snapshot"]);
       qc.removeQueries({ queryKey: ["tracks", album_id] });
       qc.removeQueries({ queryKey: ["album-resolution", album_id] });
     };
@@ -220,13 +231,13 @@ export function useLibraryEventsStream() {
     const onLibraryWide = () => {
       onAlbumFilesChanged();
       onReviewChanged();
-      qc.invalidateQueries({ queryKey: ["albums-snapshot"] });
+      again(["albums-snapshot"]);
       // Prefix-match every per-album entry — a scan or bulk-fix may
       // have touched any open album, and without this an open
       // DetailSheet would silently render pre-event track data
       // forever (useTracks is staleTime: Infinity).
-      qc.invalidateQueries({ queryKey: ["tracks"] });
-      qc.invalidateQueries({ queryKey: ["album-resolution"] });
+      again(["tracks"]);
+      again(["album-resolution"]);
     };
 
     const onAlbumMarkedMissing = (album_id: string) => {
@@ -244,7 +255,7 @@ export function useLibraryEventsStream() {
       // the user opens a Missing tile.
       onAlbumFilesChanged();
       onReviewChanged();
-      qc.invalidateQueries({ queryKey: ["albums-snapshot"] });
+      again(["albums-snapshot"]);
       // No-op album_id reference; consumers read it from the snapshot.
       void album_id;
     };
@@ -323,8 +334,8 @@ export function useLibraryEventsStream() {
     es.addEventListener("SettingsChanged", () => {
       // Another window saved a setting, a key or a UI preference.
       noteEditionEvent({ name: "SettingsChanged" });
-      qc.invalidateQueries({ queryKey: SETTINGS_QUERY_KEY });
-      qc.invalidateQueries({ queryKey: UI_PREFS_QUERY_KEY });
+      again(SETTINGS_QUERY_KEY);
+      again(UI_PREFS_QUERY_KEY);
       onReviewChanged();
     });
     es.addEventListener("AgentStateChanged", (ev) => {
@@ -334,31 +345,35 @@ export function useLibraryEventsStream() {
       const what = parse(ev as MessageEvent)?.what;
       if (what === "work") {
         onReviewChanged();
-        qc.invalidateQueries({ queryKey: ["research"] });
-        qc.invalidateQueries({ queryKey: ["jobs"] });
-        qc.invalidateQueries({ queryKey: AGENT_DIAGNOSTICS_QUERY_KEY });
+        again(["research"]);
+        again(["jobs"]);
+        again(AGENT_DIAGNOSTICS_QUERY_KEY);
         return;
       }
       if (what === "hosts") {
-        qc.invalidateQueries({ queryKey: AGENT_DIAGNOSTICS_QUERY_KEY });
+        again(AGENT_DIAGNOSTICS_QUERY_KEY);
         // "Waiting for an assistant" in Review follows the subscriptions too.
-        qc.invalidateQueries({ queryKey: DELEGATED_WORK_QUERY_KEY });
+        again(DELEGATED_WORK_QUERY_KEY);
         return;
       }
       const known =
         what === "pairings" || what === "approvals" || what === "activity" || what === "changes";
-      qc.invalidateQueries({ queryKey: known ? [...AGENT_QUERY_KEY, what] : AGENT_QUERY_KEY });
+      again(known ? [...AGENT_QUERY_KEY, what] : AGENT_QUERY_KEY);
       if (what === "approvals" || !known) onReviewChanged();
       // A new pairing has its facts ("Paired") before its host ever connects.
-      if (what === "pairings") qc.invalidateQueries({ queryKey: AGENT_DIAGNOSTICS_QUERY_KEY });
+      if (what === "pairings") again(AGENT_DIAGNOSTICS_QUERY_KEY);
     });
     // A save was recorded, advanced, ended or was dismissed. A report: the
     // writes publish their own events.
     es.addEventListener("AlbumSaveChanged", () => {
-      qc.invalidateQueries({ queryKey: ALBUM_SAVES_KEY });
+      again(ALBUM_SAVES_KEY);
+    });
+    es.addEventListener("AlbumBatchChanged", () => {
+      // Twice a second while a batch runs, beside each album's own events.
+      refreshSteadily(qc, ALBUM_BATCHES_KEY);
     });
     es.addEventListener("LibraryScanStopped", () => {
-      qc.invalidateQueries({ queryKey: ["albums-snapshot"] });
+      again(["albums-snapshot"]);
     });
 
     es.addEventListener("error", () => {
@@ -390,4 +405,5 @@ function resyncAllBusCaches(qc: QueryClient): void {
   qc.invalidateQueries({ queryKey: ["album-resolution"] });
   qc.invalidateQueries({ queryKey: AGENT_QUERY_KEY });
   qc.invalidateQueries({ queryKey: ALBUM_SAVES_KEY });
+  qc.invalidateQueries({ queryKey: ALBUM_BATCHES_KEY });
 }

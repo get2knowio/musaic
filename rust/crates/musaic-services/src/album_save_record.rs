@@ -230,6 +230,9 @@ pub struct SaveRecord {
     /// a hard link), one line each.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// The batch this save was part of (spec 016).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_id: Option<String>,
 }
 
 impl SaveRecord {
@@ -516,9 +519,11 @@ impl SaveStore {
     pub fn held(&self, root: Option<&str>) -> crate::scan::HeldAlbums {
         let mut held = crate::scan::HeldAlbums::default();
         for r in lock(&self.index).saves.values() {
-            let gone = std::fs::metadata(&r.album.path)
-                .is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
-            if r.state.open() && !gone && same_root(&r.library.root, root) {
+            // The disk is asked last: a batch leaves a record for every album.
+            let gone = || {
+                std::fs::metadata(&r.album.path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+            };
+            if r.state.open() && same_root(&r.library.root, root) && !gone() {
                 held.ids.insert(r.album.id.clone());
                 held.paths.insert(r.album.path.clone());
             }
@@ -601,6 +606,7 @@ mod tests {
             state,
             dismissed_at: None,
             warnings: Vec::new(),
+            batch_id: None,
             finished_at: (state != SaveState::Unfinished).then(|| finished.into()),
         }
     }

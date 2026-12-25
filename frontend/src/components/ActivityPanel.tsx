@@ -19,6 +19,7 @@ import { useActivity } from "@/hooks/useActivity";
 import { useDelegatedWork, useRetryDelegatedWork } from "@/hooks/useDelegatedWork";
 import { checkScanStatus } from "@/hooks/useScanFollower";
 import { useBulkDeleteJobs, useCancelResearchGroup, useQueueState } from "@/hooks/useJobs";
+import { AlbumBatchesSection } from "@/components/AlbumBatches";
 import { AlbumSavesSection } from "@/components/AlbumSaves";
 import { ResultsList, RunOutcome } from "@/components/BulkQuickFixDialog";
 import { ResearchBatchEntry } from "@/components/ResearchBatch";
@@ -142,7 +143,7 @@ export default function ActivityPanel() {
             </Dialog.Close>
           </div>
           <Dialog.Description className="sr-only">
-            Album saves, scans, background checks, fingerprinting, bulk fixes and research requests. Press Escape to close.
+            Batches, album saves, scans, background checks, fingerprinting, bulk fixes and research requests. Press Escape to close.
           </Dialog.Description>
           <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-3">
             <ActivityBody onNavigate={onNavigate} markedJob={panel.job} />
@@ -157,6 +158,7 @@ function ActivityBody({ onNavigate, markedJob }: { onNavigate: () => void; marke
   const a = useActivity();
   return (
     <>
+      <AlbumBatchesSection onNavigate={onNavigate} />
       <AlbumSavesSection onNavigate={onNavigate} />
       <ScanCard summary={a.scan.summary} active={isScanActive(a.scan.data.phase)} phase={a.scan.data.phase} missing={a.scan.data.markedMissing} onNavigate={onNavigate} />
       {a.bulk.length > 0 && <BulkSection runs={a.bulk} onNavigate={onNavigate} />}

@@ -60,8 +60,8 @@ pub use state::{
 pub use work::WorkSnapshot;
 
 use routes::{
-    agent, album_saves, analyze, checks, editions, fixes, jobs, library, preview, research, review,
-    settings, system, tags,
+    agent, album_saves, analyze, batches, checks, editions, fixes, jobs, library, preview,
+    research, review, settings, system, tags,
 };
 
 /// Python app routes registered as `501 Not Implemented` (method, path in the
@@ -222,6 +222,56 @@ pub const EXTRA_ROUTES: &[(&str, &str, &str)] = &[
         "POST",
         routes::album_saves::DISMISS_ROUTE,
         "mark an ended save as seen (spec 014); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::batches::PREPARE_ROUTE,
+        "prepare a reviewed batch (spec 016); not a route of the Python app",
+    ),
+    (
+        "GET",
+        routes::batches::BATCH_ROUTE,
+        "one page of a prepared batch (spec 016); not a route of the Python app",
+    ),
+    (
+        "PATCH",
+        routes::batches::BATCH_ROUTE,
+        "leave changes out of a prepared batch (spec 016); not a route of the Python app",
+    ),
+    (
+        "DELETE",
+        routes::batches::BATCH_ROUTE,
+        "discard a prepared batch (spec 016); not a route of the Python app",
+    ),
+    (
+        "GET",
+        routes::batches::COVER_ROUTE,
+        "same-origin image of a batch member's new cover (spec 016); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::batches::APPROVE_ROUTE,
+        "approve a prepared batch and start saving it (spec 016); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::batches::STOP_ROUTE,
+        "start no further album of a batch (spec 016); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::batches::DISMISS_ROUTE,
+        "mark a batch's results seen (spec 016); not a route of the Python app",
+    ),
+    (
+        "GET",
+        routes::batches::RUNS_ROUTE,
+        "the batches kept, with counts by outcome (spec 016); not a route of the Python app",
+    ),
+    (
+        "GET",
+        routes::batches::RUN_ROUTE,
+        "what became of each album of a batch (spec 016); not a route of the Python app",
     ),
     (
         "GET",
@@ -633,6 +683,19 @@ fn routes() -> (Router<AppState>, Vec<RouteRow>) {
             post(album_saves::dismiss),
         )
         // Not Python app routes: edition comparison ([`EXTRA_ROUTES`]).
+        .route(routes::batches::PREPARE_ROUTE, post(batches::prepare))
+        .route(routes::batches::APPROVE_ROUTE, post(batches::approve))
+        .route(routes::batches::STOP_ROUTE, post(batches::stop))
+        .route(routes::batches::DISMISS_ROUTE, post(batches::dismiss))
+        .route(routes::batches::RUNS_ROUTE, get(batches::runs))
+        .route(routes::batches::RUN_ROUTE, get(batches::run))
+        .route(
+            routes::batches::BATCH_ROUTE,
+            get(batches::page)
+                .patch(batches::select)
+                .delete(batches::discard),
+        )
+        .route(routes::batches::COVER_ROUTE, get(batches::cover))
         .route(routes::editions::HELD_ROUTE, get(editions::held))
         .route(routes::editions::LOOK_UP_ROUTE, post(editions::look_up))
         .route(routes::editions::PREVIEW_ROUTE, post(editions::preview))

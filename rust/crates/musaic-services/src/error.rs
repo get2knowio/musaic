@@ -18,6 +18,8 @@ pub enum Subject {
     Cover,
     /// A save record.
     Save,
+    /// The record of an approved batch.
+    Batch,
 }
 
 /// Which "no library" it is.
@@ -87,6 +89,17 @@ pub enum Details {
     /// The stored match's corrections are not held: the album has to be
     /// looked up first. A preview never does that itself.
     LookupNeeded,
+    /// "All matching" was asked while the results are not complete (spec 016);
+    /// why, as codes.
+    Incomplete { why: Vec<String> },
+    /// The totals approved are not the batch's now.
+    TotalsChanged,
+    /// A batch run is going.
+    BatchBusy,
+    /// A scan is running.
+    ScanRunning,
+    /// Members' folders are one folder or lie one inside another.
+    SharedFolder,
 }
 
 /// An operation's failure. Every variant carries `message`, a plain sentence
@@ -127,6 +140,8 @@ pub enum OpError {
     },
     Gone {
         message: String,
+        /// Stable, where a face tells one kind of gone from another.
+        code: Option<&'static str>,
     },
     /// The collector's own settings forbid it (an operation on several albums
     /// in Manual). `code` is stable.
@@ -168,7 +183,7 @@ impl OpError {
             | OpError::Busy { message, .. }
             | OpError::NoLibrary { message, .. }
             | OpError::Conflict { message, .. }
-            | OpError::Gone { message }
+            | OpError::Gone { message, .. }
             | OpError::Refused { message, .. }
             | OpError::TooLarge { message, .. }
             | OpError::Upstream { message, .. }
@@ -195,6 +210,13 @@ impl OpError {
             Details::AssistantsChanged => {
                 "The assistants that may take work changed since this preview."
             }
+            Details::Incomplete { .. } => {
+                "The results are not complete yet, so not every matching album can be named."
+            }
+            Details::TotalsChanged => "What is included changed. Look at the totals again.",
+            Details::BatchBusy => "Another batch is being saved.",
+            Details::ScanRunning => "A library scan is running. Approve when it has finished.",
+            Details::SharedFolder => "Two of the albums share a folder. Prepare the batch again.",
             _ => "The current state does not allow this.",
         };
         OpError::Conflict {

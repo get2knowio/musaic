@@ -21,7 +21,9 @@ use musaic_services::album_save::{ApproveRequest, Begun, FullCovers, SaveEnv, be
 use musaic_services::album_save_record::{
     Held, Outcome, Reason, SaveRecord, SaveState, SaveStore, StepGroup,
 };
-use musaic_services::change_plan::{Change, ChangeKind, Kind, PlanRequest, derive};
+use musaic_services::change_plan::{
+    Change, ChangeKind, Kind, Others, PlanRequest, derive, release_of,
+};
 use musaic_services::editions::{LookupRequest, look_up};
 use musaic_services::error::Details;
 use rusqlite::Connection;
@@ -159,6 +161,7 @@ impl World {
             stored: None,
             supplied_cover: false,
             file_names: false,
+            confirm_match: false,
             editions: self.editions.clone(),
             held_revision: 1,
             unticked: none,
@@ -169,6 +172,7 @@ impl World {
             approval: plan.approval.expect("an approval"),
             mode: "assisted".into(),
             save: None,
+            batch_id: None,
         }
     }
 
@@ -886,4 +890,78 @@ fn a_save_records_the_listed_name_and_its_rows_follow() {
         .query_row("SELECT filename FROM track_tags", [], |r| r.get(0))
         .unwrap();
     assert!(listed(&w.dir).contains(&row), "{row:?}");
+}
+
+#[test]
+fn confirming_the_stored_match_records_it_and_writes_no_file() {
+    let mut w = world();
+    let group = w.editions[0].group_id.clone();
+    musaic_db::mb_anchor::set_album_mb_anchor(
+        &w.conn,
+        &w.album,
+        &group,
+        Some(NIGHT_ORIGINAL),
+        90,
+        "2030-01-01T00:00:00Z",
+    )
+    .unwrap();
+    let mut request = w.approve(None);
+    request.confirm_match = true;
+    request.release_id = String::new();
+    request.editions = Vec::new();
+    request.only = None;
+    let none = BTreeSet::new();
+    let lib = w.lib.to_string_lossy().into_owned();
+    let plan = derive(
+        &w.conn,
+        &lib,
+        &[PlanRequest {
+            album_id: &w.album,
+            release_id: "",
+            others: Others {
+                confirm_match: true,
+                ..Others::default()
+            },
+            editions: &[],
+            unticked: &none,
+            only: None,
+            kinds: &Kind::ALL,
+            staged: None,
+            held_revision: 1,
+        }],
+    )
+    .unwrap()
+    .remove(0);
+    request.approval = plan.approval.expect("an approval");
+
+    let stamp = |w: &World| -> Vec<(Vec<u8>, std::time::SystemTime)> {
+        (0..8)
+            .map(|i| {
+                let m = std::fs::metadata(w.dir.join(file(i))).unwrap();
+                (w.bytes(&file(i)), m.modified().unwrap())
+            })
+            .collect()
+    };
+    let before = stamp(&w);
+    let record = w.save(&request);
+    assert_eq!(record.state, SaveState::Confirmed, "{record:?}");
+    assert_eq!(stamp(&w), before);
+    let anchor = musaic_db::mb_anchor::get_album_mb_anchor(&w.conn, &w.album)
+        .unwrap()
+        .unwrap();
+    assert_eq!(anchor.release_group_mbid, group);
+    assert_eq!(anchor.release_mbid.as_deref(), Some(NIGHT_ORIGINAL));
+    assert!(anchor.chosen);
+    assert_eq!(release_of(&record), Some(NIGHT_ORIGINAL));
+    let events = w.events.lock().unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::AlbumMbAnchorSet { .. }))
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::AlbumTagsChanged { .. }))
+    );
 }

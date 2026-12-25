@@ -105,6 +105,8 @@ pub struct ApproveRequest {
     pub stored: Option<Arc<AlbumResolution>>,
     pub supplied_cover: bool,
     pub file_names: bool,
+    /// [`Others::confirm_match`].
+    pub confirm_match: bool,
     pub held_revision: u64,
     pub unticked: BTreeSet<String>,
     /// Manual mode's ticks ([`PlanRequest::only`]).
@@ -120,6 +122,8 @@ pub struct ApproveRequest {
     /// The earlier save whose outstanding changes these are, in place of an
     /// edition (N4).
     pub save: Option<String>,
+    /// The batch whose member this is (spec 016).
+    pub batch_id: Option<String>,
 }
 
 impl ApproveRequest {
@@ -150,10 +154,11 @@ impl ApproveRequest {
             stored: self.stored.as_deref(),
             supplied_cover: self.supplied_cover,
             file_names: self.file_names,
+            confirm_match: self.confirm_match,
         }
     }
 
-    fn plan_request(&self) -> PlanRequest<'_> {
+    pub(crate) fn plan_request(&self) -> PlanRequest<'_> {
         PlanRequest {
             album_id: &self.album_id,
             release_id: &self.release_id,
@@ -256,12 +261,22 @@ pub fn begin(env: &mut SaveEnv<'_>, request: &ApproveRequest) -> Result<Begun, O
     let (plan, group_id, staged, sources) = match &request.save {
         None if request.release_id.is_empty() && !request.others().is_empty() => {
             let plan = derive(env.conn, lib, &[request.plan_request()])?.remove(0);
-            (
-                plan,
-                String::new(),
-                request.staged.clone(),
-                other_sources(request),
-            )
+            // Confirming the stored match keeps its release and work.
+            let mut sources = Vec::new();
+            let mut group = String::new();
+            if request.confirm_match
+                && let Some(anchor) = musaic_db::mb_anchor::get_album_mb_anchor(env.conn, album_id)?
+            {
+                sources.extend(
+                    anchor
+                        .release_mbid
+                        .map(|release_id| SourceRef::Edition { release_id }),
+                );
+                sources.push(SourceRef::StoredMatch);
+                group = anchor.release_group_mbid;
+            }
+            sources.extend(other_sources(request));
+            (plan, group, request.staged.clone(), sources)
         }
         None => {
             let chosen = request
@@ -422,6 +437,7 @@ pub fn begin(env: &mut SaveEnv<'_>, request: &ApproveRequest) -> Result<Begun, O
         dismissed_at: None,
         warnings: Vec::new(),
         finished_at: None,
+        batch_id: request.batch_id.clone(),
     };
     let album_fields = plan
         .changes

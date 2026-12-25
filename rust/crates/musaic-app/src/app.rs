@@ -42,6 +42,7 @@ use musaic_resolve::Resolver;
 use musaic_scan::TrackOrder;
 use musaic_services::album_save_record::{self, SaveStore};
 use musaic_services::analyze::{Analyzer, DspAnalyzer};
+use musaic_services::batch_record::{self, BatchRecords};
 use musaic_services::check_fixes::FixSources;
 use musaic_services::check_sweep::{CheckSweeper, SweepDeps};
 use musaic_services::fingerprint_pool::{FingerprintPool, PoolDeps, PoolSleeper, RealSleeper};
@@ -557,6 +558,11 @@ impl AppBuilder {
 
         let clock_for_agent = clock.clone();
         let saves = SaveStore::open(&album_save_record::save_dir(config.dir()));
+        // A batch still marked running was interrupted.
+        let batch_records = BatchRecords::open(
+            &batch_record::batch_dir(config.dir()),
+            &musaic_db::backup::iso_seconds(clock()),
+        );
         let state = App(Arc::new(AppInner {
             review_revision: std::sync::Mutex::new(0),
             research_previews: std::sync::Mutex::default(),
@@ -568,6 +574,8 @@ impl AppBuilder {
             resolver,
             editions: musaic_services::editions::HeldEditions::new(),
             saves,
+            batches: crate::ops::batches::BatchStore::default(),
+            batch_records,
             fingerprinting: self.fingerprinting,
             pool,
             pool_changes,
@@ -627,6 +635,7 @@ impl AppBuilder {
         }));
         subscribe_save_renames(&state);
         state.0.saves.retain(&state.now_iso());
+        state.0.batch_records.retain(&state.now_iso());
         crate::ops::album_saves::reconcile_at_start(&state);
         // Pool passes in the log (fingerprint_pool.py's INFO lines).
         let weak = Arc::downgrade(&state.0);
@@ -774,6 +783,10 @@ pub struct AppInner {
     pub resolver: Arc<Resolver>,
     /// What explicit edition lookups saw, held in memory only.
     pub(crate) editions: musaic_services::editions::HeldEditions,
+    /// Reviewed batches prepared and not yet approved (spec 016).
+    pub(crate) batches: crate::ops::batches::BatchStore,
+    /// What became of the approved ones.
+    pub(crate) batch_records: Arc<BatchRecords>,
     /// The records of approved saves (spec 014).
     pub(crate) saves: Arc<SaveStore>,
     /// The research previews that can still be confirmed (`ops::research`).
@@ -973,6 +986,8 @@ impl App {
     /// the work itself ([`Self::shutdown`] does what the lifespan does).
     pub fn begin_shutdown(&self) {
         self.0.shutting_down.send_replace(true);
+        // A batch starts no further album.
+        self.0.batches.stop(None);
         // A parked event poll holds its HTTP request open for up to 25 s;
         // woken now it sees the flag and answers, so the server's graceful
         // drain is not held up by it.
@@ -1030,7 +1045,9 @@ impl App {
     /// pool that had just been stopped.)
     pub fn shutdown(&self) -> ShutdownReport {
         // A running save first, while its requests still work: what it has
-        // not done by then is accounted for at the next start (N25).
+        // not done by then is accounted for at the next start (N25). A batch
+        // ends with the album in hand.
+        self.0.batches.stop(None);
         let deadline = std::time::Instant::now() + SHUTDOWN_SAVE_WAIT;
         while self
             .0

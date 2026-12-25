@@ -67,3 +67,14 @@ export function sameGeometry(a: Geometry, b: Geometry): boolean {
     typeof a[k] === "number" ? Math.abs((a[k] as number) - (b[k] as number)) < 0.5 : a[k] === b[k],
   );
 }
+
+/** Those of `elements` seen in `scroller` now; all of them where nothing can
+ *  be measured. */
+export function onScreen(scroller: HTMLElement, elements: Iterable<HTMLElement>): HTMLElement[] {
+  const view = scroller.getBoundingClientRect();
+  return [...elements].filter((el) => {
+    if (view.height <= 0) return true;
+    const at = el.getBoundingClientRect();
+    return at.bottom > view.top && at.top < view.bottom;
+  });
+}
