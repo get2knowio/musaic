@@ -16,6 +16,8 @@ pub use musaic_services::scan::{CancelPhase, ScanCancelled, ScanDone};
 use musaic_services::scan::{ScanEventKind, ScanSubscription as ServiceSubscription};
 pub use musaic_services::{CancelScan as CancelOutcome, ScanState, ScanStatus};
 
+pub use super::scan_records::*;
+
 use super::error::OpError;
 use super::record::AlbumRecord;
 use crate::App;

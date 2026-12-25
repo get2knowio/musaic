@@ -100,6 +100,26 @@ pub const EXTRA_ROUTES: &[(&str, &str, &str)] = &[
     ),
     (
         "GET",
+        SCAN_SUMMARY_ROUTE,
+        "the latest committed scan and whether the checks on its new albums have finished (spec 018); not a route of the Python app",
+    ),
+    (
+        "GET",
+        SCAN_RECORDS_ROUTE,
+        "the kept scan records (spec 018); not a route of the Python app",
+    ),
+    (
+        "GET",
+        SCAN_RECORD_ALBUMS_ROUTE,
+        "one list of a scan record's albums (spec 018); not a route of the Python app",
+    ),
+    (
+        "POST",
+        SCAN_RETRY_CHECKS_ROUTE,
+        "run again the checks that did not finish on a scan's new albums (spec 018); not a route of the Python app",
+    ),
+    (
+        "GET",
         STORED_RESOLUTION_ROUTE,
         "the resolution already held for an album, without resolving, so opening an album looks nothing up; not a route of the Python app",
     ),
@@ -495,6 +515,14 @@ pub const CHECK_SWEEP_ROUTE: &str = "/api/checks/sweep";
 /// `POST /api/scan/cancel` ([`EXTRA_ROUTES`]).
 pub const SCAN_CANCEL_ROUTE: &str = "/api/scan/cancel";
 
+/// `GET /api/scan/summary` ([`EXTRA_ROUTES`]).
+pub const SCAN_SUMMARY_ROUTE: &str = "/api/scan/summary";
+/// `GET /api/scan/records` ([`EXTRA_ROUTES`]).
+pub const SCAN_RECORDS_ROUTE: &str = "/api/scan/records";
+/// `GET /api/scan/records/{id}/albums` ([`EXTRA_ROUTES`]).
+pub const SCAN_RECORD_ALBUMS_ROUTE: &str = "/api/scan/records/{id}/albums";
+/// `POST /api/scan/records/{id}/retry-checks` ([`EXTRA_ROUTES`]).
+pub const SCAN_RETRY_CHECKS_ROUTE: &str = "/api/scan/records/{id}/retry-checks";
 /// `GET /api/scan/follow` ([`EXTRA_ROUTES`]).
 pub const SCAN_FOLLOW_ROUTE: &str = "/api/scan/follow";
 /// `POST /api/scan/start` ([`EXTRA_ROUTES`]).
@@ -589,6 +617,14 @@ fn routes() -> (Router<AppState>, Vec<RouteRow>) {
         .route(SCAN_FOLLOW_ROUTE, get(library::scan_follow))
         // Not a Python app route: start a scan without watching it ([`EXTRA_ROUTES`]).
         .route(SCAN_START_ROUTE, post(library::scan_start))
+        // Not Python app routes: what each scan found ([`EXTRA_ROUTES`]).
+        .route(SCAN_SUMMARY_ROUTE, get(library::scan_summary))
+        .route(SCAN_RECORDS_ROUTE, get(library::scan_records))
+        .route(
+            SCAN_RECORD_ALBUMS_ROUTE,
+            get(library::scan_record_albums).query(&["kind"]),
+        )
+        .route(SCAN_RETRY_CHECKS_ROUTE, post(library::scan_retry_checks))
         .route(
             "/api/albums/{album_id}",
             get(library::get_album).delete(library::delete_album),

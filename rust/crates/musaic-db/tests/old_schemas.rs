@@ -331,6 +331,9 @@ impl Used {
 ///   `sqlite_master` with `work_batches`, the batch index and the rebuilt
 ///   `work_replays`, which leaves its place), and the retired provider
 ///   settings rows are deleted;
+/// * D11 (v28): the scan record tables (empty) appended to `sqlite_master`,
+///   and `check_runs` gains `unevaluated_json`, NULL on every existing row,
+///   after the Python app's columns;
 /// * D4: `journal_mode` is `wal` on both sides (no delta; listed
 ///   so a change shows up here);
 /// * D5: the v14 step leaves an ignored
@@ -376,7 +379,8 @@ fn compare_with_python(v: i64, ours: &Value, used: &mut Used) {
             + delegation_schema::objects_v24().count()
             + delegation_schema::V23_OBJECTS.len()
             + delegation_schema::V24_OBJECTS.len()
-            + delegation_schema::V26_OBJECTS.len(),
+            + delegation_schema::V26_OBJECTS.len()
+            + delegation_schema::V28_OBJECTS.len(),
         "v{v} sqlite_master length"
     );
     for (o, t) in om.iter().zip(tm) {
@@ -388,6 +392,12 @@ fn compare_with_python(v: i64, ours: &Value, used: &mut Used) {
         if t[1] == "albums" && t[0] == "table" {
             assert_eq!(o.as_array().unwrap()[..3], t.as_array().unwrap()[..3]);
             used.hit("D7-sql");
+            continue;
+        }
+        if t[1] == "check_runs" && t[0] == "table" {
+            assert_eq!(o.as_array().unwrap()[..3], t.as_array().unwrap()[..3]);
+            assert!(o[3].as_str().unwrap().contains("unevaluated_json"));
+            used.hit("D11-sql");
             continue;
         }
         assert_eq!(o, t, "v{v} sqlite_master row");
@@ -452,7 +462,8 @@ fn compare_with_python(v: i64, ours: &Value, used: &mut Used) {
         delegation_schema::objects_v24()
             .chain(delegation_schema::V23_OBJECTS)
             .chain(delegation_schema::V24_OBJECTS)
-            .chain(delegation_schema::V26_OBJECTS),
+            .chain(delegation_schema::V26_OBJECTS)
+            .chain(delegation_schema::V28_OBJECTS),
     ) {
         assert_eq!(
             row.as_array().unwrap()[..3],
@@ -473,6 +484,7 @@ fn compare_with_python(v: i64, ours: &Value, used: &mut Used) {
                 .iter()
                 .chain(delegation_schema::V24_OBJECTS)
                 .chain(delegation_schema::V26_OBJECTS)
+                .chain(delegation_schema::V28_OBJECTS)
                 .any(|(ty, name, _)| *ty == "table" && *name == n.as_str())
             && !delegation_schema::OBJECTS
                 .iter()
@@ -600,6 +612,27 @@ fn compare_with_python(v: i64, ours: &Value, used: &mut Used) {
             }
             continue;
         }
+        if name == "check_runs" {
+            // D11: the new column, NULL on every existing row, last.
+            let tcols = t["columns"].as_array().unwrap();
+            let ocols = o["columns"].as_array().unwrap();
+            assert_eq!(ocols[..tcols.len()], tcols[..], "v{v} check_runs");
+            assert_eq!(ocols.len(), tcols.len() + 1, "v{v} check_runs");
+            assert_eq!(ocols[tcols.len()][1], "unevaluated_json");
+            let want: Vec<Value> = t["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| {
+                    let mut r = r.as_array().unwrap().clone();
+                    r.push(json!("NULL"));
+                    Value::Array(r)
+                })
+                .collect();
+            assert_eq!(o["rows"], Value::Array(want), "v{v} check_runs rows");
+            used.hit("D11-rows");
+            continue;
+        }
         if name != "track_fingerprints" {
             assert_eq!(o, t, "v{v} table {name}");
             continue;
@@ -681,6 +714,8 @@ fn every_old_version_ends_where_the_python_ends_plus_this_builds_deltas() {
         "D9",
         "D10-rows",
         "D10-settings",
+        "D11-sql",
+        "D11-rows",
     ] {
         assert!(used.0.contains_key(k), "delta {k} never exercised");
     }

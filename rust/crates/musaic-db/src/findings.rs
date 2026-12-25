@@ -112,6 +112,55 @@ pub fn complete_run(
     Ok(())
 }
 
+/// Record the albums a completed run could not evaluate.
+pub fn set_unevaluated(conn: &Connection, run_id: i64, album_ids: &[&str]) -> Result<()> {
+    conn.execute(
+        "UPDATE check_runs SET unevaluated_json = ?1 WHERE id = ?2",
+        params![serde_json::Value::from(album_ids).to_string(), run_id],
+    )?;
+    Ok(())
+}
+
+/// A run that has ended, as far as judging what it covered needs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndedRun {
+    pub check_id: String,
+    pub started_at: String,
+    pub completed: bool,
+    /// `all`, `incremental` or a JSON list of album ids.
+    pub scope: String,
+    /// The albums a completed run could not evaluate.
+    pub unevaluated: Vec<String>,
+}
+
+/// The ended runs over `library_path` after run `after_id`, newest first,
+/// leaving out the ones that failed with `skipped_error`.
+pub fn ended_runs_after(
+    conn: &Connection,
+    library_path: &str,
+    after_id: i64,
+    skipped_error: &str,
+) -> Result<Vec<EndedRun>> {
+    let mut stmt = conn.prepare(
+        "SELECT check_id, started_at, status, scope, unevaluated_json FROM check_runs \
+         WHERE id > ?1 AND library_path = ?2 AND status <> 'running' \
+         AND ifnull(error, '') <> ?3 ORDER BY id DESC",
+    )?;
+    let rows = stmt.query_map(params![after_id, library_path, skipped_error], |r| {
+        Ok(EndedRun {
+            check_id: r.get(0)?,
+            started_at: r.get(1)?,
+            completed: r.get::<_, String>(2)? == "completed",
+            scope: r.get(3)?,
+            unevaluated: r
+                .get::<_, Option<String>>(4)?
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or_default(),
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// Mark a run failed, with the number of findings it upserted before
 /// failing (they stay recorded). The Python app left `issue_count` at 0.
 pub fn fail_run(

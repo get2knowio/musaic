@@ -352,6 +352,9 @@ pub struct MergeReport {
     pub agent_proposals: usize,
     /// An assistant's change records repointed to the survivor.
     pub agent_changes: usize,
+    /// Rows of scan records repointed to the survivor or folded into its own
+    /// ([`crate::scan_commits`]).
+    pub scan_albums: usize,
     /// The survivor's release group after the fold.
     pub release_group: Option<String>,
     /// The survivor's release after the fold.
@@ -429,6 +432,9 @@ pub fn merge_album_rows(conn: &Connection, req: &MergeRequest<'_>) -> Result<Mer
 ///   deleted, so the background sweep checks the survivor again (its files
 ///   changed). Whole-library rows (`album_id = ''`) are left: their digest
 ///   covers the album list and changes by itself.
+/// * `scan_commit_albums`: repointed to the survivor, one row per scan, `new`
+///   over `returned` over `changed` over `missing`; the records' stored counts
+///   do not move;
 /// * `local_attempts`: the rows of every from-album and of the survivor are
 ///   deleted: an attempt for one disc says nothing about the set.
 /// * `check_runs.scope`: left alone, a record of what a past run covered.
@@ -673,6 +679,10 @@ pub fn merge_album_rows_tx(tx: &Transaction<'_>, req: &MergeRequest<'_>) -> Resu
         agent_proposals += agent.agent_proposals;
         agent_changes += agent.agent_changes;
     }
+    let mut scan_albums = 0;
+    for id in &ids {
+        scan_albums += crate::scan_commits::move_to_survivor(tx, id, into_id)?;
+    }
     let check_inputs = tx.execute(
         &format!("DELETE FROM check_inputs WHERE album_id IN (?,{in_from})"),
         params_from_iter(with_into(into_id)),
@@ -708,6 +718,7 @@ pub fn merge_album_rows_tx(tx: &Transaction<'_>, req: &MergeRequest<'_>) -> Resu
         local_attempts,
         agent_proposals,
         agent_changes,
+        scan_albums,
         release_group,
         release,
         release_cleared,

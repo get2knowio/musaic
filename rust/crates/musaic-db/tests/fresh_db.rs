@@ -85,7 +85,8 @@ fn fresh_schema_equals_the_migrated_python_database() {
 /// lookup outcome columns and `fingerprint_rejects`; v19: `check_inputs`
 /// and the fingerprint inputs index; v20: two albums columns; v21: the agent tables; v22: durable delegation;
 /// v23: event history; v24: the old job table dropped, `research_history`,
-/// `work_batches`, `work_replays` rebuilt), enumerated
+/// `work_batches`, `work_replays` rebuilt; v28: the scan records and
+/// `check_runs.unevaluated_json`), enumerated
 /// here; an unlisted difference or an
 /// unused delta fails.
 #[test]
@@ -114,6 +115,12 @@ fn fresh_database_equals_the_python_bootstrap_plus_the_migration_deltas() {
     let (_d, migrated) = migrated_python_empty();
     // (type, name, words the new SQL must contain, decision)
     let changed: &[(&str, &str, &[&str], &str)] = &[
+        (
+            "table",
+            "check_runs",
+            &["unevaluated_json"],
+            "what a check run could not evaluate (v28)",
+        ),
         (
             "table",
             "albums",
@@ -208,6 +215,7 @@ fn fresh_database_equals_the_python_bootstrap_plus_the_migration_deltas() {
             + v23.len()
             + delegation_schema::V24_OBJECTS.len()
             + delegation_schema::V26_OBJECTS.len()
+            + delegation_schema::V28_OBJECTS.len()
     );
     for (o, t) in ours.iter().zip(&theirs) {
         assert_eq!(
@@ -239,7 +247,8 @@ fn fresh_database_equals_the_python_bootstrap_plus_the_migration_deltas() {
             .chain(delegation_schema::objects_v24())
             .chain(v23)
             .chain(delegation_schema::V24_OBJECTS)
-            .chain(delegation_schema::V26_OBJECTS),
+            .chain(delegation_schema::V26_OBJECTS)
+            .chain(delegation_schema::V28_OBJECTS),
     ) {
         assert_eq!((o.0.as_str(), o.1.as_str()), (*ty, *name));
         assert_eq!(o.2, *table);

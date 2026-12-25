@@ -326,6 +326,9 @@ fn steps(conn: &mut Connection, found: i64, target: i64) -> Result<()> {
     if found <= 26 && target >= 27 {
         v26_to_v27(conn)?;
     }
+    if found <= 27 && target >= 28 {
+        v27_to_v28(conn)?;
+    }
     Ok(())
 }
 
@@ -586,6 +589,21 @@ fn v26_to_v27(conn: &Connection) -> Result<()> {
         tx.execute_batch("ALTER TABLE agent_pairings ADD COLUMN last_listened_at TEXT")?;
         // The literal, for the same reason as in v22 -> v23.
         tx.execute("UPDATE schema_version SET version = 27", [])?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// v27 -> v28: see `scan_commits.sql`.
+fn v27_to_v28(conn: &Connection) -> Result<()> {
+    let tx = crate::immediate(conn)?;
+    let current: i64 = tx.query_row("SELECT version FROM schema_version LIMIT 1", [], |r| {
+        r.get(0)
+    })?;
+    if current == 27 {
+        tx.execute_batch(include_str!("scan_commits.sql"))?;
+        // The literal, for the same reason as in v22 -> v23.
+        tx.execute("UPDATE schema_version SET version = 28", [])?;
     }
     tx.commit()?;
     Ok(())

@@ -127,7 +127,7 @@ pub fn epoch(conn: &Connection) -> Result<String> {
     )?)
 }
 
-fn uuid(conn: &Connection) -> Result<String> {
+pub(crate) fn uuid(conn: &Connection) -> Result<String> {
     Ok(conn.query_row(
         "SELECT lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) ||          '-4' || substr(hex(randomblob(2)),2) || '-' ||          substr('89ab', (random() & 3) + 1, 1) || substr(hex(randomblob(2)),2) || '-' ||          hex(randomblob(6)))",
         [],

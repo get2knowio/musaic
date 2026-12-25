@@ -34,14 +34,22 @@ option and is open to being overruled.
 
 - Q: What is a "new" album? → A: An album folder the library has never had a row for, in
   the scan that first recorded it. A folder that was Missing and is back is "returned",
-  not new. A folder that was only respelled or moved, and that the scan can show is the
-  same folder, is neither: it keeps its row.
-- Q: What is a "changed" album? → A: An album that already had a row and whose recorded
-  files or tags differ after this scan from what was recorded before it. A forced Rescan
-  re-reads everything; re-reading without a difference is not a change.
+  not new. A folder that was only respelled (case, Unicode form), and that the scan can
+  show is the same folder, is neither: it keeps its row. A folder renamed or moved
+  outside Musaic cannot be recognised: it is recorded as one missing and one new (a
+  known limit).
+- Q: What is a "changed" album? → A: An album that already had a row and for which what
+  the catalog records about the album (its album-level tags, track count and numbers,
+  per-track artists, cover, audio format, length) differs after this scan from what was
+  recorded before it. A forced Rescan re-reads everything; re-reading without a
+  difference is not a change. An edit the catalog does not record (a track's title only,
+  or a cover replaced by one of the same shape) is not noticed (a known limit).
 - Q: How long is a scan's record kept, and which one does the summary show? → A: The
-  summary shows the most recent committed scan of the current library. Records of the
-  last 20 scans are kept so an open link keeps working; older ones are removed and their
+  summary shows the most recent committed scan of the current library. That includes the
+  scan the app runs at every launch, which usually finds nothing and so replaces the
+  earlier summary. Activity still offers "Review new" for earlier scans. Kept are the
+  newest record and the 20 newest that list at least one album, so launches that find
+  nothing never push out a scan that found something; older ones are removed and their
   links ask for a reset.
 - Q: When may the summary say "1 needs review"? → A: When the checks that run after a
   scan have finished for the new albums. Until then it says checks are still running;
@@ -78,7 +86,8 @@ and bring back two Missing folders; scan. The summary reads 3 new, 1 changed, 2 
 3. **Given** a scan that was aborted, cancelled or failed, **Then** there is no summary
    for it, no folder is marked Missing by it, and nothing follows it.
 4. **Given** the app restarts, **Then** the summary of the last committed scan is the
-   same as before the restart.
+   same as before the restart, until the scan run at launch commits; then it is that
+   scan's.
 
 ---
 
@@ -169,13 +178,14 @@ snapshot, or change the library folder: A's link lists nothing and asks for a re
   that does not commit leaves no record.
 - **FR-003**: Newness MUST come from that commit and from nothing else: not from the
   arrival of events, timestamps, path text or what is on screen.
-- **FR-004**: An album whose folder was only respelled or moved, where the filesystem
-  shows it is the same folder, MUST NOT be recorded as new or as missing, on a normal
-  scan and on a forced Rescan.
+- **FR-004**: An album whose folder was only respelled, where the filesystem shows it is
+  the same folder, MUST NOT be recorded as new or as missing, on a normal scan and on a
+  forced Rescan.
 - **FR-005**: A change MUST be recorded only when what is recorded about the album
   differs after the scan.
-- **FR-006**: Records MUST be kept for the last 20 committed scans of a library and
-  removed beyond that. A record MUST follow a rename or merge of its albums.
+- **FR-006**: Records MUST be kept for a library's newest committed scan and its 20
+  newest committed scans that list at least one album, and removed beyond that. A record
+  MUST follow a rename or merge of its albums.
 - **FR-007**: A library's first scan MUST be recorded but MUST NOT be offered as "new
   albums to review".
 

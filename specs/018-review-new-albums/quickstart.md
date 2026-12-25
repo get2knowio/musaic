@@ -3,10 +3,12 @@
 Scratch config dir, memory secrets, a COPY of the generated library, `--network offline`.
 
 1. Scan; make an older backlog (remove a cover, break a tag) and scan again.
-2. Copy in three album folders (one without a cover), edit a tag in an existing album,
+2. Copy in three album folders (one without a cover), edit an album-level tag (such as
+   the genre) in an existing album,
    move two folders out, scan (they go Missing), move them back.
-3. Scan. Expect "3 new albums · 1 needs review · 1 changed · 2 folders returned" and
-   "Review 1 new album", which opens exactly one album; "Show everything" shows the
+3. Scan. Expect "3 new albums · 1 needs review · 1 changed · 2 folders returned" (offline
+   the count reads "at least 1", because "tags out of sync" needs the network; the final
+   state is tested with the replay transport) and "Review 1 new album", which opens exactly one album; "Show everything" shows the
    backlog; the navigation's number is the total.
 4. Add another album, scan: the first scan's link still lists one album.
 5. Restore a snapshot; change the library folder: the old link asks for a reset.

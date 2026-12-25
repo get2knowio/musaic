@@ -227,6 +227,10 @@ impl Check for DuplicateTracks {
     /// Present albums of the scope's library only (deliberate change:
     /// the Python app's query had no `library_path` condition and
     /// clustered other libraries' albums too). Missing albums are skipped.
+    fn reads_fingerprints(&self) -> bool {
+        true
+    }
+
     fn run(
         &self,
         ctx: &CheckCtx<'_>,

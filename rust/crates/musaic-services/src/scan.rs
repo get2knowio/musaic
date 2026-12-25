@@ -51,7 +51,7 @@
 //! 200, else every `total // 100`), then `aborted {...}` (the sanity check), or
 //! `marked_missing {id, path}`* + `adopted {old_id, id, old_path, path}`* +
 //! `done {count, marked_missing_count, newly_missing_count, returned_count,
-//! scanned_at[, skipped_non_utf8_count]}`, or `error {detail}`. `adopted` (pushed once the save has
+//! scanned_at, scan_id, new_count, changed_count[, skipped_non_utf8_count]}`, or `error {detail}`. `adopted` (pushed once the save has
 //! committed) says that the row of a vanished album moved to a folder found
 //! under another spelling ([`crate::scan_adopt`]): the album's `album`
 //! event carried the new id, the old id is gone, and it is not counted in
@@ -71,12 +71,16 @@
 //! `marked_missing_count` / `removed_count` cover only Present -> Missing
 //! transitions. The Python app counted and re-announced already-Missing albums.
 //!
+//! A saved scan leaves one record of what it found (new, changed, returned
+//! and newly Missing albums: [`musaic_db::scan_commits`]), written by the
+//! save in its own transaction. A scan that does not save leaves none.
+//!
 //! Deliberate change: a scan whose folder goes away ends `aborted` and saves
 //! nothing, so it marks nobody Missing. "Vanished" is every Present row the
 //! save would mark Missing, so a folder the walk found but could not read
 //! afterwards counts (and is announced with the others). A forced scan reads
-//! every album afresh but takes its Present rows for this judgment from the
-//! stored snapshot, not from its empty cache. And whatever the number of
+//! every album afresh but takes its Present rows for this judgment, and
+//! for adoption, from the stored snapshot, not from its empty cache. And whatever the number of
 //! albums, nothing is saved when the library folder itself can no longer be
 //! listed at the end of the walk.
 //!
@@ -253,6 +257,10 @@ pub struct ScanDone {
     pub newly_missing_count: usize,
     pub returned_count: usize,
     pub scanned_at: String,
+    /// The scan's record (spec 018) and what it counts.
+    pub scan_id: String,
+    pub new_count: usize,
+    pub changed_count: usize,
     /// Present only when something was skipped.
     pub skipped_non_utf8_count: Option<usize>,
 }
@@ -443,8 +451,8 @@ impl Shared {
 
 /// How the worker ended when it did not fail.
 enum Outcome {
-    /// The snapshot was saved (`done` is in the buffer).
-    Saved,
+    /// The snapshot was saved (`done` is in the buffer), with this record.
+    Saved { scan_id: String },
     /// The sanity check refused to write: the `aborted` event.
     Aborted(musaic_db::albums::ScanAbort),
     /// Cancelled before the save: the `cancelled` event.
@@ -848,8 +856,12 @@ impl ScanJob {
         // nothing new to look at (and after an abort the library was just
         // judged unreachable); subscribers learn the scan ended, and why,
         // from `LibraryScanStopped`.
+        let mut saved_scan_id = String::new();
         let (status, reason, terminal) = match result {
-            Ok(Outcome::Saved) => (ScanStatus::Done, "", None),
+            Ok(Outcome::Saved { scan_id }) => {
+                saved_scan_id = scan_id;
+                (ScanStatus::Done, "", None)
+            }
             Ok(Outcome::Aborted(a)) => (
                 ScanStatus::Aborted,
                 ABORT_REASON,
@@ -891,6 +903,7 @@ impl ScanJob {
         }
         deps.bus.publish(&BusEvent::LibraryScanCompleted {
             album_count: scanned,
+            scan_id: saved_scan_id,
         });
         if let Some(hook) = &deps.after_scan {
             // The Python app logs a failing pool kick-off and carries on
@@ -1401,7 +1414,8 @@ fn scan_body(
         }
     }
     // A forced scan reads nothing from its cache, but what was Present
-    // before it is still what a save would mark Missing.
+    // before it is still what a save would mark Missing, and what a folder
+    // found under another spelling is adopted from.
     let stored_rows: Vec<albums::AlbumRow> = if force {
         albums::load_snapshot(&conn, &resolved).map_err(|e| e.to_string())?
     } else {
@@ -1409,7 +1423,7 @@ fn scan_body(
     };
     let before_rows = if force { &stored_rows } else { &cached_rows };
     let present_count = before_rows.iter().filter(was_present).count();
-    let vanished: Vec<(String, String)> = cached_rows
+    let vanished: Vec<(String, String)> = before_rows
         .iter()
         .filter(was_present)
         .filter(|r| !held.ids.contains(&r.album.id) && !held.paths.contains(&r.album.path))
@@ -1422,12 +1436,14 @@ fn scan_body(
     // check either.
     let adoptions = {
         let read: HashMap<&str, &Album> = collected.iter().map(|(p, a)| (p.as_str(), a)).collect();
+        let before_paths: HashSet<&str> =
+            before_rows.iter().map(|r| r.album.path.as_str()).collect();
         let found: Vec<crate::scan_adopt::Found<'_>> = candidates
             .iter()
             .map(|p| crate::scan_adopt::Found {
                 path: p,
                 album: read.get(p.as_str()).copied(),
-                has_row: cached_by_path.contains_key(p),
+                has_row: before_paths.contains(p.as_str()),
             })
             .collect();
         crate::scan_adopt::plan(&conn, &vanished, &found)
@@ -1489,6 +1505,13 @@ fn scan_body(
     // Rows this scan kept from its start: what was writing them may have
     // refreshed them since.
     let kept: HashSet<String> = held_rows.iter().map(|r| r.album.id.clone()).collect();
+    // Rows whose folder name the parser now reads differently: the scan's
+    // record does not call that a change.
+    let reparsed: HashSet<String> = before_rows
+        .iter()
+        .filter(|r| folder_parse_is_stale(&r.album))
+        .map(|r| r.album.id.clone())
+        .collect();
     let transitions = musaic_db::albums::save_snapshot_keeping(
         &mut conn,
         &resolved,
@@ -1497,6 +1520,7 @@ fn scan_body(
         &albums_in,
         &adoptions,
         &kept,
+        &reparsed,
     )
     .map_err(|e| e.to_string())?;
     // The snapshot is committed: nothing after this point fails the scan,
@@ -1566,8 +1590,13 @@ fn scan_body(
         newly_missing_count: newly_missing.len(),
         returned_count: returned.len(),
         scanned_at,
+        scan_id: transitions.scan_id.clone(),
+        new_count: transitions.counts.new,
+        changed_count: transitions.counts.changed,
         // Only when something was skipped, so the usual payload is unchanged.
         skipped_non_utf8_count: (skipped_non_utf8 > 0).then_some(skipped_non_utf8),
     }));
-    Ok(Outcome::Saved)
+    Ok(Outcome::Saved {
+        scan_id: transitions.scan_id,
+    })
 }

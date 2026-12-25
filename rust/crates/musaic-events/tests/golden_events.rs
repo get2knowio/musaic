@@ -652,3 +652,30 @@ fn relay_registration_and_order() {
     bus.publish(&ev(&json!({"class": "BulkBatchCompleted", "args": {}})));
     assert_eq!(drain(&conn), g["order_preserved"]["received"]);
 }
+
+/// `LibraryScanCompleted` names the scan's record (spec 018); an event built
+/// from fields without one is still read, and then says nothing about it.
+#[test]
+fn scan_completed_carries_its_scan_id() {
+    let e = Event::LibraryScanCompleted {
+        album_count: 3,
+        scan_id: "abc".into(),
+    };
+    assert_eq!(
+        RelayMessage::from_event(&e).frame(),
+        "event: LibraryScanCompleted\ndata: {\"album_count\": 3, \"scan_id\": \"abc\"}\n\n"
+    );
+    let without =
+        Event::from_fields("LibraryScanCompleted", [("album_count", ArgValue::Int(3))]).unwrap();
+    assert_eq!(
+        without,
+        Event::LibraryScanCompleted {
+            album_count: 3,
+            scan_id: String::new(),
+        }
+    );
+    assert_eq!(
+        RelayMessage::from_event(&without).frame(),
+        "event: LibraryScanCompleted\ndata: {\"album_count\": 3}\n\n"
+    );
+}

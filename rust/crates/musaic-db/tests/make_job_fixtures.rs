@@ -576,3 +576,70 @@ fn make_v26_pairings_fixture() {
     .unwrap();
     save(&conn, "v26-pairings.db");
 }
+
+/// `v27-scans.db` (spec 018): invented albums (Present and one Missing), an
+/// open finding, a completed and a failed check run and a queued research
+/// request, stopped at v27. Written once, by a build whose schema was v27,
+/// and frozen.
+#[test]
+#[ignore = "generator: run by hand to rebuild the committed fixtures"]
+fn make_v27_scans_fixture() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = fresh_v16(&dir.path().join("v27.db"));
+    musaic_db::migrate::upgrade_to(&mut conn, 27).unwrap();
+    conn.execute(
+        "INSERT OR IGNORE INTO libraries(path, scanned_at) VALUES (?1, '2026-01-01T00:00:00Z')",
+        [LIBRARY],
+    )
+    .unwrap();
+    for n in 1..=4 {
+        let dir_name = format!("Synthetic Artist - Scan {n} [FLAC]");
+        conn.execute(
+            "INSERT INTO albums(id, library_path, path, dir_name, title, artist, track_count,
+                 dir_mtime, missing_since)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'Synthetic Artist', 2, 1.5, ?6)",
+            params![
+                format!("e00000000000000{n}"),
+                LIBRARY,
+                format!("{LIBRARY}/{dir_name}"),
+                dir_name,
+                format!("Scan {n}"),
+                (n == 4).then_some("2026-02-01T00:00:00Z"),
+            ],
+        )
+        .unwrap();
+    }
+    conn.execute(
+        "INSERT INTO check_findings(check_id, album_id, severity, summary, detail_json,
+                                    first_seen_at, last_seen_at)
+         VALUES ('no-cover-art', 'e000000000000002', 'warn', 'synthetic', '{}',
+                 '2026-01-04T00:00:00Z', '2026-01-04T00:00:00Z')",
+        [],
+    )
+    .unwrap();
+    for (check, status, error) in [
+        ("no-cover-art", "completed", None),
+        ("track-gaps", "failed", Some("synthetic failure")),
+    ] {
+        conn.execute(
+            "INSERT INTO check_runs(check_id, started_at, completed_at, status, library_path,
+                                    scope, issue_count, error, duration_ms)
+             VALUES (?1, '2026-01-04T00:00:00Z', '2026-01-04T00:00:01Z', ?2, ?3, 'all', 1, ?4, 5)",
+            params![check, status, LIBRARY, error],
+        )
+        .unwrap();
+    }
+    let epoch: String = conn
+        .query_row("SELECT epoch FROM library_epoch", [], |r| r.get(0))
+        .unwrap();
+    conn.execute(
+        "INSERT INTO delegated_work(id, group_id, kind, album_id, library_epoch,
+             base_revision, state, input_json, input_digest, created_at, updated_at,
+             available_at, attempts, max_attempts)
+         VALUES ('work-scan', 'work-scan', 'cover.research', 'e000000000000002', ?1, 'rev',
+             'queued', '{}', 'digest', 1000, 1000, 1000, 0, 3)",
+        [&epoch],
+    )
+    .unwrap();
+    save(&conn, "v27-scans.db");
+}

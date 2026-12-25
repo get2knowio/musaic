@@ -20,6 +20,7 @@ pub mod record;
 pub mod research;
 pub mod review;
 pub mod scan;
+mod scan_records;
 pub mod settings;
 pub mod system;
 pub mod tags;

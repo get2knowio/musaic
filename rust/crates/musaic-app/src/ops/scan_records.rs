@@ -1,0 +1,196 @@
+//! The `scan` group's records (spec 018): what each committed scan found, the
+//! summary of the latest one, and the retry of the checks that did not finish
+//! on its new albums.
+//!
+//! A record is **current** while its library is the configured one and no
+//! restore or folder change has happened since; one that is not is [`Gone`]
+//! (`scan_gone`), and the summary is `None` until a scan commits. The reads
+//! take no guard and write, publish and start nothing.
+//!
+//! [`Gone`]: OpError::Gone
+
+use musaic_db::scan_commits;
+pub use musaic_db::scan_commits::{Counts as ScanCounts, Kind as ScanKind, ScanRecord};
+use musaic_services::scan_checks::{self, Conditions};
+pub use musaic_services::scan_checks::{CheckReason, CheckState, IncompleteCheck, ScanChecks};
+use rusqlite::Connection;
+
+use super::error::OpError;
+use super::scan::Scan;
+
+/// The latest current record and how far the checks on its new albums are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScanSummary {
+    pub record: ScanRecord,
+    pub checks: ScanChecks,
+}
+
+/// One record of the list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedScan {
+    pub record: ScanRecord,
+    pub current: bool,
+}
+
+/// A current record with the albums it lists, each list in library order. An
+/// album removed or merged since is no longer in them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScanDetail {
+    pub record: ScanRecord,
+    pub new: Vec<String>,
+    pub changed: Vec<String>,
+    pub returned: Vec<String>,
+    pub missing: Vec<String>,
+}
+
+impl ScanDetail {
+    pub fn albums(&self, kind: ScanKind) -> &[String] {
+        match kind {
+            ScanKind::New => &self.new,
+            ScanKind::Changed => &self.changed,
+            ScanKind::Returned => &self.returned,
+            ScanKind::Missing => &self.missing,
+        }
+    }
+}
+
+/// What a retry ran, and the state afterwards.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckRetry {
+    pub ran: Vec<String>,
+    pub checks: ScanChecks,
+}
+
+fn gone() -> OpError {
+    OpError::Gone {
+        message: "That scan's results are no longer available. Scan the library again.".into(),
+        code: Some("scan_gone"),
+    }
+}
+
+impl Scan<'_> {
+    fn conn(&self) -> Result<Connection, OpError> {
+        Ok(musaic_db::open_connection(self.app.db_path())?)
+    }
+
+    /// The configured folder as the records hold it; `None` when there is
+    /// none (it need not be there now).
+    fn resolved_library(&self) -> Option<String> {
+        let lib = self.app.library_dir().filter(|l| !l.is_empty())?;
+        Some(
+            musaic_scan::py_resolve(std::path::Path::new(&lib))
+                .to_string_lossy()
+                .into_owned(),
+        )
+    }
+
+    /// The record `id`, if it is current.
+    fn current(&self, conn: &Connection, id: &str) -> Result<ScanRecord, OpError> {
+        let library = self.resolved_library().ok_or_else(gone)?;
+        match scan_commits::get(conn, id)? {
+            Some(r) if scan_commits::is_current(conn, &r, &library)? => Ok(r),
+            _ => Err(gone()),
+        }
+    }
+
+    /// How far the checks on the record's Present new albums are, and those
+    /// albums.
+    fn checks_of(
+        &self,
+        conn: &Connection,
+        record: &ScanRecord,
+    ) -> Result<(ScanChecks, Vec<String>), OpError> {
+        let new = scan_commits::present_new_albums(conn, &record.id)?;
+        let state = scan_checks::state(
+            conn,
+            &self.app.0.checks_env.registry,
+            &new,
+            &Conditions {
+                library_path: &record.library_path,
+                after_run_id: record.last_check_run_id,
+                online: self.app.0.checks_online,
+                fingerprints_coming: self.app.0.scan.is_running() || self.app.pool().is_running(),
+            },
+        )?;
+        Ok((state, new))
+    }
+
+    /// The latest current record with its check state; `None` before the
+    /// first scan of this library, and after a restore or a change of folder.
+    pub fn summary(&self) -> Result<Option<ScanSummary>, OpError> {
+        let Some(library) = self.resolved_library() else {
+            return Ok(None);
+        };
+        let conn = self.conn()?;
+        let Some(record) = scan_commits::latest_current(&conn, &library)? else {
+            return Ok(None);
+        };
+        let (checks, _) = self.checks_of(&conn, &record)?;
+        Ok(Some(ScanSummary { record, checks }))
+    }
+
+    /// Every kept record, newest first, of every library.
+    pub fn records(&self) -> Result<Vec<ListedScan>, OpError> {
+        let conn = self.conn()?;
+        let library = self.resolved_library();
+        scan_commits::list(&conn)?
+            .into_iter()
+            .map(|record| {
+                let current = match &library {
+                    Some(l) => scan_commits::is_current(&conn, &record, l)?,
+                    None => false,
+                };
+                Ok(ListedScan { record, current })
+            })
+            .collect()
+    }
+
+    /// One current record with its four lists.
+    pub fn record(&self, id: &str) -> Result<ScanDetail, OpError> {
+        let conn = self.conn()?;
+        let record = self.current(&conn, id)?;
+        let list = |kind| scan_commits::albums(&conn, id, kind);
+        Ok(ScanDetail {
+            new: list(ScanKind::New)?,
+            changed: list(ScanKind::Changed)?,
+            returned: list(ScanKind::Returned)?,
+            missing: list(ScanKind::Missing)?,
+            record,
+        })
+    }
+
+    /// Run the incomplete checks of the record `id`, limited to its Present
+    /// new albums, one at a time as `checks.run` does. Two checks always look
+    /// at the whole library whatever albums they are given (multi-disc layout
+    /// and artist sort). Nothing is run when none is incomplete.
+    ///
+    /// Order: the work guard (`Busy` during a restore), a scan running
+    /// (`Conflict`), the record (`Gone`).
+    pub fn retry_checks(&self, id: &str) -> Result<CheckRetry, OpError> {
+        let _guard = self
+            .app
+            .gate()
+            .begin(musaic_services::gate::WorkKind::CheckRun)?;
+        if self.app.0.scan.is_running() {
+            return Err(OpError::Conflict {
+                message: "A scan is running. Retry when it has finished.".into(),
+                details: None,
+            });
+        }
+        let conn = self.conn()?;
+        let record = self.current(&conn, id)?;
+        let (before, new) = self.checks_of(&conn, &record)?;
+        let mut ran = Vec::new();
+        if !new.is_empty() {
+            for check in before.incomplete {
+                self.app
+                    .ops()
+                    .checks()
+                    .run(&check.check, "albums", Some(&new))?;
+                ran.push(check.check);
+            }
+        }
+        let (checks, _) = self.checks_of(&conn, &record)?;
+        Ok(CheckRetry { ran, checks })
+    }
+}

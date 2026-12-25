@@ -32,6 +32,10 @@
 //! Missing / returned bus events), are put in the order this build produces
 //! on every filesystem; their contents are compared unchanged.
 //!
+//! Deliberate change, applied where payloads are read ([`payload`], spec 018):
+//! a saved scan writes a record of what it found, and `done` names it
+//! (`scan_id`, `new_count`, `changed_count`).
+//!
 //! Injected failure (not a delta): the Python app's error story patched
 //! `cache.save_snapshot` to raise "injected save failure"; here the worker's
 //! database is opened read-only so the save fails. Only the failure's text
@@ -49,7 +53,7 @@ use std::time::Duration;
 use common::*;
 use musaic_events::{Bus, Event};
 use musaic_scan::TrackOrder;
-use musaic_services::scan::{Poll, ScanDeps, ScanService, StartScan};
+use musaic_services::scan::{Poll, ScanDeps, ScanEvent, ScanService, StartScan};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 
@@ -111,7 +115,18 @@ impl Story {
 
     fn take_bus(&self) -> Vec<Value> {
         let mut l = self.log.lock().unwrap();
-        let out = l.iter().map(|e| self.norm.value(&event_json(e))).collect();
+        let out = l
+            .iter()
+            .map(|e| {
+                let mut v = event_json(e);
+                // The completed scan names its record (spec 018, [`payload`]).
+                if v["type"] == "LibraryScanCompleted" {
+                    let id = v.as_object_mut().unwrap().remove("scan_id");
+                    assert!(id.is_some(), "a saved scan names its record: {v}");
+                }
+                self.norm.value(&v)
+            })
+            .collect();
         l.clear();
         out
     }
@@ -127,17 +142,27 @@ impl Story {
     }
 }
 
+/// An event's payload as the Python app would have sent it: the fields `done`
+/// gained (spec 018, the scan's record) are checked, then left out. The record
+/// itself is what `scan_record.rs` and `scan_records_http.rs` compare.
+fn payload(e: &ScanEvent) -> Value {
+    let mut v = scan_wire::data(e).to_value();
+    if scan_wire::name(e) == "done" {
+        let added = v.as_object_mut().unwrap();
+        let id = added.remove("scan_id").expect("done names its scan");
+        assert!(id.as_str().is_some_and(|id| !id.is_empty()), "{id}");
+        for count in ["new_count", "changed_count"] {
+            assert!(added.remove(count).is_some_and(|n| n.is_u64()), "{count}");
+        }
+    }
+    v
+}
+
 fn buffer_json(svc: &ScanService, norm: &Norm) -> Value {
     Value::Array(
         svc.buffer()
             .iter()
-            .map(|e| {
-                norm.value(&json!([
-                    e.seq,
-                    scan_wire::name(e),
-                    scan_wire::data(e).to_value()
-                ]))
-            })
+            .map(|e| norm.value(&json!([e.seq, scan_wire::name(e), payload(e)])))
             .collect(),
     )
 }
@@ -164,13 +189,7 @@ fn mask_injected(mut v: Value, injected: bool) -> Value {
 fn drain(svc: &ScanService, from: u64, norm: &Norm) -> Value {
     Value::Array(
         svc.subscribe(from)
-            .map(|e| {
-                norm.value(&json!([
-                    e.seq,
-                    scan_wire::name(&e),
-                    scan_wire::data(&e).to_value()
-                ]))
-            })
+            .map(|e| norm.value(&json!([e.seq, scan_wire::name(&e), payload(&e)])))
             .collect(),
     )
 }
@@ -758,11 +777,11 @@ fn run_story(svc: &ScanService, st: &Value, first_story: bool) {
             let mut got3 = Vec::new();
             for (sub, got) in [(&mut sub0, &mut got0), (&mut sub3, &mut got3)] {
                 while let Poll::Event(e) = sub.next_timeout(Duration::from_millis(50)) {
-                    got.push(story.norm.value(&json!([
-                        e.seq,
-                        scan_wire::name(&e),
-                        scan_wire::data(&e).to_value()
-                    ])));
+                    got.push(
+                        story
+                            .norm
+                            .value(&json!([e.seq, scan_wire::name(&e), payload(&e)])),
+                    );
                 }
             }
             assert_eq!(
@@ -782,7 +801,7 @@ fn run_story(svc: &ScanService, st: &Value, first_story: bool) {
                         Poll::Event(e) => got.push(story.norm.value(&json!([
                             e.seq,
                             scan_wire::name(&e),
-                            scan_wire::data(&e).to_value()
+                            payload(&e)
                         ]))),
                         Poll::Finished => break,
                         Poll::Pending => panic!("{label}: subscriber stalled"),

@@ -62,11 +62,11 @@ requirement FR-019.
 ## The inventory
 
 The table below has one row per row of `musaic_api::route_table()`, in registration order.
-**138 rows**: 64 routes of the Python app (its one-album apply stream and cover upload, which
+**142 rows**: 64 routes of the Python app (its one-album apply stream and cover upload, which
 wrote without a preview, are withdrawn; its provider list, queue resume, job retry and
 acted-on routes are removed: Musaic has no built-in model, research goes to an assistant
-the user added; its `GET /api/scan/stream`, which started a scan on connect, is retired), the 72 `EXTRA_ROUTES` (the agent bridge's routes among them), and 2 routing aliases
-(`DELETE /api/ai/jobs/stream`, `POST /api/ai/jobs/active/{album_id}`). **134 rows are
+the user added; its `GET /api/scan/stream`, which started a scan on connect, is retired), the 76 `EXTRA_ROUTES` (the agent bridge's routes among them), and 2 routing aliases
+(`DELETE /api/ai/jobs/stream`, `POST /api/ai/jobs/active/{album_id}`). **138 rows are
 operation-bearing** (each names exactly one operation, which `operations_inventory.rs`
 checks); 4 are HTTP face only (the two aliases and the two static-file routes).
 **9 rows are streamed**: the scan (`scan.follow`), 4 runs (analyze, quick-fix-all, the
@@ -107,6 +107,10 @@ is `{*full_path}` and a path parameter keeps its name). Further cells are free t
 | `POST` | `/api/scan/rescan` | scan | carries behaviour | guard; library check; snapshot drop; start scan; body construction | `scan.rescan` | RescanStarted (library folder and ScanState) | Busy, NoLibrary, Internal | no | guard, then library check (no body to validate) |
 | `POST` | `/api/scan/cancel` | scan | thin adapter | body construction (`outcome`, `scan`); no guard, works during a restore | `scan.cancel` | CancelOutcome with ScanState | none | no | default |
 | `GET` | `/api/scan/follow` | scan | thin adapter | join the running scan or replay the last one, never start one (`Idle` with no scan since startup, rendered as one `idle` event); no guard, no library check, works during a restore | `scan.follow` | ScanFollow (Following ScanSubscription, or Idle ScanState) | none | scan | default |
+| `GET` | `/api/scan/summary` | scan | thin adapter | the latest current record of the configured library and the state of the checks on its Present new albums, derived from the recorded runs; `null` before the first scan of the library and after a restore or a change of folder; no guard, writes, publishes and starts nothing; not Missing-filtered beyond the checked albums | `scan.summary` | ScanSummary or nothing | Internal | no | default |
+| `GET` | `/api/scan/records` | scan | thin adapter | every kept record, newest first, each marked current or not; no guard; reads only | `scan.records` | list of ListedScan | Internal | no | default |
+| `GET` | `/api/scan/records/{id}/albums` | scan | thin adapter | the face refuses a missing or unknown `kind` (400); the record and its lists are read, and one list sent; reads only | `scan.record` | ScanDetail | Gone (`scan_gone`), Internal | no | kind, then record |
+| `POST` | `/api/scan/records/{id}/retry-checks` | scan | thin adapter | guard (`CheckRun`); a scan running; the record; then each incomplete check run as `checks.run` does, limited to the record's Present new albums (multi-disc layout and artist sort always look at the whole library); one `ChecksRerunFinished` per run; nothing runs when none is incomplete | `scan.retry_checks` | CheckRetry | Busy, Conflict (scan running), Gone (`scan_gone`), Internal | no | guard, scan running, record |
 | `GET` | `/api/albums/{album_id}` | library | carries behaviour | library check in the handler; body construction | `library.album` | AlbumRecord | NoLibrary, NotFound, Internal | no | library configured, album |
 | `DELETE` | `/api/albums/{album_id}` | library | carries behaviour | guard; the refusals (a scan running, unresolved research) and publish (inside `library_ops`); an unfinished save of the album is accounted for first, and ended with the album; body construction (`ok`, `deleted_album_id`) | `library.remove_album` | DeletedAlbum | Busy, NotFound (also without a library), Conflict (scan running or folders being changed, album present, research unresolved), Internal | no | guard, album, scan running, album Missing, research unresolved. Scans are held off until the row is gone |
 | `GET` | `/api/albums/{album_id}/cover` | library | carries behaviour | album resolve; full-or-thumb choice; embedded-cover bytes. Stays HTTP: ETag, If-None-Match, 304, Cache-Control, file response | `library.cover` | CoverImage (path or bytes, mime) | NoLibrary, NotFound, Failed | no | album, then cover (404 when none) |

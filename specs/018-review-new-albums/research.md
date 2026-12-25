@@ -1,16 +1,17 @@
 # Research: Review only new albums after a rescan
 
-Anchors are on `main` at `019a5cd`. Spec 017 (not merged at the time of writing) takes
-schema v27, so this plan says v28; if 017 has not merged when this is built, use the next
-free number.
+Anchors are on `main` at `019a5cd`. The branch is built on spec 017, which takes schema
+v27, so this feature is v28.
 
 ## D1. A scan record written inside the snapshot save
 
 **Decision**: two tables, written by `save_snapshot_keeping`
-(`musaic-db/src/albums.rs:229-337`) in its one transaction: `scan_commits(id TEXT PK
-(UUID), library_path, library_epoch, committed_at, first_scan INTEGER, counts…)` and
-`scan_commit_albums(scan_id, album_id, kind)` with kind in `new | changed | returned |
-missing`. The save already computes `inserted`, `returned`, `newly_missing` and `adopted`
+(`musaic-db/src/albums.rs:229-337`) in its one transaction (columns in
+[data-model.md](data-model.md)): `scan_commits` and `scan_commit_albums(scan_id, album_id,
+kind)` with kind in `new | changed | returned | missing`, one kind per album in that
+order of preference (`new`, `returned`, `changed`, `missing`). "New" is a row no library
+had (so going back to an earlier folder does not make its albums new). Rows of albums
+another operation holds are neither written nor moved between states, so get no kind. The save already computes `inserted`, `returned`, `newly_missing` and `adopted`
 (`SnapshotResult`, `:54-67`); today `inserted` is dropped after the sidecar import
 (`scan.rs:1553`).
 **Why**: FR-001–FR-003. Same transaction means a scan that does not commit leaves nothing.
@@ -18,50 +19,63 @@ missing`. The save already computes `inserted`, `returned`, `newly_missing` and 
 scan records with the data they describe, so they belong in the database); deriving the
 delta afterwards from `created_at` columns (FR-003 forbids timestamps).
 
-## D2. "Changed" is a digest comparison inside the save
+## D2. "Changed" compares the old row with the new one
 
-**Decision**: before the upsert the save reads, for each row it will replace, a digest
-of what a scan records about the album (track file names, sizes, mtimes and the tag
-fields the scanner writes); after building the new row it compares. Different → kind
-`changed`. The digest function lives beside the row builder so both sides hash the same
-fields; rows held by an unfinished save or conversion are not compared (they are saved
-as they are).
-**Why**: FR-005; nothing computes "changed" today, and `fresh` (`scan.rs:1354-1365`)
-includes every album on a forced Rescan.
-**Check in T002**: whether an existing digest (the check inputs' album digest,
-`musaic-checks/src/inputs.rs`) already covers these fields and can be reused instead.
+**Decision**: before the upserts the save reads, once, the scanner-owned columns of the
+rows it will replace, and compares them with the row it is about to write. No digest is
+stored: the old row is still there when the save runs, and the check inputs' album digest
+(`musaic-checks/src/inputs.rs`) covers fingerprints and research too and lives in a higher
+crate, so it cannot be reused. NULL equals empty text; JSON columns compare as values;
+`total_seconds` compares with a tolerance. Left out of the comparison:
+
+- `dir_mtime` (zeroed by `drop_snapshot` before a forced Rescan, and touched by copies);
+- `path`, `library_path`, `dir_name`; `sample_track` compares by file name only (it
+  holds the folder's path);
+- the folder-name fields (`dir_artist`, `dir_album`, `is_compilation`, `disc_number`,
+  `disc_total`) of a row whose stored values only differ because the parser changed; the
+  scan names those rows to the save;
+- columns a row written by an older version never held (`track_numbers_json`,
+  `sample_rate`, `bits_per_sample`, `channels`) going from NULL to a value, and
+  `track_discs_json` / `tag_disc_total` where the row had no per-file disc numbers;
+- for an adopted (respelled) row, `dir_artist`, `dir_album`, and the `title` when it
+  comes from the folder name: they are the folder's spelling.
+
+**Why**: FR-005; nothing computes "changed" today, and `fresh` includes every album on a
+forced Rescan.
 
 ## D3. A forced Rescan adopts too
 
-**Decision**: `vanished` for adoption is taken from the stored Present rows, not from
-`cached_rows` (empty when `force`, `scan.rs:1268,1412`), so a respelled folder is
-adopted on a Rescan as on a normal scan.
-**Why**: FR-004. Otherwise a Rescan reports a respelled folder as one Missing and one
-new album, and the limited view would offer an old album as new.
-**Risk**: adoption's ambiguity rules (`scan_adopt.rs:62`) are unchanged; the sanity
-check counts adopted rows as neither vanished nor new, as today. Goldens for a forced
-scan change only where a respelled folder is involved; say why in the same change.
+**Decision**: both `vanished` and `has_row` come from the stored rows (`before_rows`), not
+from the cache a forced Rescan leaves empty. Fixing only `vanished` would leave a folder
+that already has a row to the later in-use check alone. Adopted rows then leave the count
+of vanished ones, so the sanity check sees fewer on a forced Rescan: intended.
+**Why**: FR-004. Otherwise a Rescan reports a respelled folder as one Missing and one new
+album, and the limited view would offer an old album as new.
+**Limit**: adoption needs the old path to still open and be the same file, which is true
+of a respelling and not of a folder renamed or moved elsewhere. That is recorded as one
+missing and one new.
 
-## D4. Records follow renames and merges; retention 20
+## D4. Records follow renames and merges; retention
 
-**Decision**: `renames::move_album_rows` and `merge::merge_album_rows` move
-`scan_commit_albums` rows with the album (a merge keeps one row per scan and kind);
-`delete_album` removes them. After inserting a record the save deletes all but the 20
-newest for that library. `drop_snapshot` (library folder change) keeps them: they are
-tied to the epoch, see D6.
-**Why**: FR-006; an id that no longer exists would silently shrink a scope, a stale id
-would widen nothing but mislead counts.
+**Decision**: the foreign key to `albums(id)` cascades on update and delete, so rename,
+adoption and removal need no code. A merge moves each member's rows to the survivor before
+it deletes the members, one row per scan, the preferred kind winning; stored counts do not
+move (a new disc merged into an old album makes the survivor "new" in that scan). After
+inserting a record the save deletes all of that library's records but the newest and the
+20 newest whose stored counts list at least one album, ordered by insertion, not by the
+clock. `drop_snapshot` (library folder change) keeps them: they are tied to the epoch.
+**Why**: FR-006. Every launch starts a scan that usually finds nothing.
 
 ## D5. One operation reads a record; the summary is derived
 
-**Decision**: `scan.record(id | latest)` returns identity, library, commit time, counts
-and whether the record is current (D6). `scan.summary()` returns the latest current
-record's counts plus, from the same read Review uses (`ops/review.rs` snapshot), how many
-of its new albums have rows, and the check state for those albums: `final`, `running`
-or `incomplete` (D7). The UI's sentence (`frontend/src/components/ScanStatus.tsx`,
-`lib/scanStatus.ts:71-166`) reads this instead of counting all of `["review"]` and
-instead of counting `fresh` events (`scanActivity.ts:111`).
-**Why**: FR-008–FR-010, FR-021; one number, one source (spec 011's rule).
+**Decision**: `scan.record(id)` returns identity, library, commit time, first-scan mark,
+whether the record is current (epoch and library path match), and all four lists.
+`scan.records()` lists the current and kept records, newest first. `scan.summary()` returns
+the latest current record's counts and the check state for its new albums (D7). It does
+**not** return how many of them need review: that number would come from another read of
+Review than the one the UI holds, and the two could disagree on screen. The UI counts the
+held `["review"]` answer against the record's ids with the matching rule both sides share.
+**Why**: FR-008–FR-010, FR-021.
 
 ## D6. A scope is `scan=<id>`; the server resolves it
 
@@ -85,16 +99,26 @@ unknown record refuses the preview. Return navigation (`Library.tsx:627`,
 
 ## D7. "Have the checks finished for these albums?"
 
-**Decision**: per album, for each check that concerns single albums, compare the
-recorded inputs (`check_inputs`, `inputs.rs:393` `still_stale`) for the record's new
-albums; for whole-library checks (one row with `album_id=''`) require a completed run
-later than the scan's commit. State is `running` while a rerun or the sweep is active or
-anything is stale, `incomplete` when a run after the commit failed or reported
-`could_not_evaluate` for one of these albums (today that list is not kept,
-`runner.rs:297`: keep it in memory per run for the summary) or a network check was
-skipped offline, else `final`. Retry calls the existing `checks.run(check, albums, ids)`
-(`ops/checks.rs:147`) for the incomplete checks, one call per check, from one new
-operation `scan.retry_checks(scan_id)`.
+**Decision**: judged from `check_runs`, not from input digests (those turn `final` back
+into `running` with every later edit or lookup, an unreadable old folder records none, and
+runs limited to some albums record none for library-wide checks). For each registered check
+and each Present new album take the newest finished run of this library after the record's
+`last_check_run_id` whose scope covers the album: the whole library, any scope for a check
+that always looks at the whole library, or a list that contains the id. Completed, and the
+id not in the run's `unevaluated_json` (a new column) → done; failed, or listed there →
+incomplete; no such run → running. Any running gives `running`; otherwise any incomplete
+gives `incomplete`; otherwise `final`. No new albums is `final`.
+
+- A check that reads fingerprints (duplicate tracks) is also not done while a new album has
+  fewer fingerprinted or rejected files than tracks and the fingerprint pool or a scan is
+  running, or while a fingerprint of a new album is later than the covering run's start.
+- A check that needs the network, with the network off, is `incomplete` with that reason
+  when it has no covering run or the run could not evaluate the album: offline is never
+  `final`, and never `running` for ever.
+
+`scan.retry_checks(scan_id)` runs each incomplete check once, scoped to the record's
+Present new albums (two checks always look at the whole library). It refuses with 409
+while a scan runs, which the work gate alone does not.
 **Why**: FR-011. `ChecksRerunFinished` carries no scan reference and must not be given
 one as a trigger; the state is derived at read time and refreshed by that event.
 
@@ -107,14 +131,21 @@ dismissed scan id in localStorage. A new record has a new id, so its summary sho
 ## D9. Events
 
 **Decision**: `LibraryScanCompleted` gains `scan_id` (reference only). The UI refreshes
-`["scan-summary"]` on it and on `ChecksRerunFinished`, `AlbumRenamed`, `AlbumDeleted`.
-The scan stream's `done` event gains `scan_id`, `new_count`, `changed_count` (goldens
-updated deliberately). A replayed or re-followed `done` names the same id.
+`["scan-summary"]`, `["scan-records"]` and `["scan-record-albums", id]` on it, on
+`AlbumRenamed`, `AlbumDeleted`, `SettingsChanged`, `AgentStateChanged(work)` (published when
+the library changes) and after a reconnect, and the summary also on `ChecksRerunFinished`.
+The event's `scan_id` is optional when read, and left out of its fields when empty, so
+recorded goldens stay readable. The scan stream's `done` event gains `scan_id`, `new_count`,
+`changed_count` (goldens updated deliberately). A replayed or re-followed `done` names the
+same id.
 **Why**: FR-020; rule 5.
 
 ## D10. First scan
 
-**Decision**: `first_scan` is true when the library had no rows before the commit. The
+**Decision**: `first_scan` is true when the library has no earlier record and no album row
+under its path, both read before the upserts (the `libraries` row says nothing: an upsert
+can create it, and `drop_snapshot` blanks its `scanned_at`; "no rows" alone would call the
+second scan of an empty folder a first scan). The
 summary then says "N albums added" and offers the ordinary Review link.
 
 ## D11. Activity

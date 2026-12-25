@@ -6,7 +6,10 @@ use musaic_app::ops::library::{
     TrackList,
 };
 use musaic_app::ops::record::{AlbumRecord, TrackRecord};
-use musaic_app::ops::scan::{AlbumSource, CancelOutcome, RescanStarted, ScanEvent, ScanState};
+use musaic_app::ops::scan::{
+    AlbumSource, CancelOutcome, CheckReason, CheckRetry, CheckState, ListedScan, RescanStarted,
+    ScanChecks, ScanDetail, ScanEvent, ScanKind, ScanRecord, ScanState, ScanSummary,
+};
 use musaic_services::Json;
 use musaic_services::scan::{ABORT_REASON, CANCEL_REASON};
 
@@ -218,6 +221,9 @@ pub fn scan_event_data(e: &ScanEvent) -> Json {
                 ("newly_missing_count", Json::from(d.newly_missing_count)),
                 ("returned_count", Json::from(d.returned_count)),
                 ("scanned_at", Json::from(d.scanned_at.as_str())),
+                ("scan_id", Json::from(d.scan_id.as_str())),
+                ("new_count", Json::from(d.new_count)),
+                ("changed_count", Json::from(d.changed_count)),
             ];
             if let Some(n) = d.skipped_non_utf8_count {
                 done.push(("skipped_non_utf8_count", Json::from(n)));
@@ -250,4 +256,100 @@ pub fn scan_frame(e: &ScanEvent) -> String {
         scan_event_name(e),
         scan_event_data(e).dumps()
     )
+}
+
+// ------------------------------------------------------------- scan records
+
+/// A record as the scan routes send it: no library path.
+fn record_fields(r: &ScanRecord) -> Vec<(&'static str, Json)> {
+    vec![
+        ("id", Json::from(r.id.as_str())),
+        ("committedAt", Json::from(r.committed_at.as_str())),
+        ("firstScan", Json::Bool(r.first_scan)),
+        ("albumCount", Json::from(r.album_count)),
+        (
+            "counts",
+            Json::obj([
+                ("new", Json::from(r.counts.new)),
+                ("changed", Json::from(r.counts.changed)),
+                ("returned", Json::from(r.counts.returned)),
+                ("missing", Json::from(r.counts.missing)),
+            ]),
+        ),
+    ]
+}
+
+fn scan_checks(c: &ScanChecks) -> Json {
+    let state = match c.state {
+        CheckState::Final => "final",
+        CheckState::Running => "running",
+        CheckState::Incomplete => "incomplete",
+    };
+    let incomplete = c
+        .incomplete
+        .iter()
+        .map(|i| {
+            let reason = match i.reason {
+                CheckReason::Failed => "failed",
+                CheckReason::NotEvaluated => "not_evaluated",
+                CheckReason::NeedsNetwork => "needs_network",
+            };
+            Json::obj([
+                ("check", Json::from(i.check.as_str())),
+                ("reason", Json::from(reason)),
+            ])
+        })
+        .collect::<Vec<_>>();
+    Json::obj([
+        ("state", Json::from(state)),
+        ("incomplete", Json::Arr(incomplete)),
+    ])
+}
+
+/// `GET /api/scan/summary`.
+pub fn scan_summary(s: Option<&ScanSummary>) -> Json {
+    Json::obj([
+        (
+            "scan",
+            s.map_or(Json::Null, |s| Json::obj(record_fields(&s.record))),
+        ),
+        ("checks", s.map_or(Json::Null, |s| scan_checks(&s.checks))),
+    ])
+}
+
+/// `GET /api/scan/records`.
+pub fn scan_records(records: &[ListedScan]) -> Json {
+    let records = records
+        .iter()
+        .map(|l| {
+            let mut fields = record_fields(&l.record);
+            fields.push(("current", Json::Bool(l.current)));
+            Json::obj(fields)
+        })
+        .collect::<Vec<_>>();
+    Json::obj([("records", Json::Arr(records))])
+}
+
+/// `GET /api/scan/records/{id}/albums`.
+pub fn scan_record_albums(d: &ScanDetail, kind: ScanKind) -> Json {
+    let ids = d
+        .albums(kind)
+        .iter()
+        .map(|id| Json::from(id.as_str()))
+        .collect::<Vec<_>>();
+    Json::obj([
+        ("scanId", Json::from(d.record.id.as_str())),
+        ("kind", Json::from(kind.as_str())),
+        ("albumIds", Json::Arr(ids)),
+    ])
+}
+
+/// `POST /api/scan/records/{id}/retry-checks`.
+pub fn scan_retry(r: &CheckRetry) -> Json {
+    let ran = r
+        .ran
+        .iter()
+        .map(|c| Json::from(c.as_str()))
+        .collect::<Vec<_>>();
+    Json::obj([("ran", Json::Arr(ran)), ("checks", scan_checks(&r.checks))])
 }

@@ -1,7 +1,8 @@
 //! Which vanished album rows a scan adopts into a folder it found under
 //! another spelling (CLAUDE.md rules 3 and 6).
 //!
-//! The scan matches its cached rows to the folders it found by path string.
+//! The scan matches the rows stored before it (also a Rescan, which reads
+//! no cache) to the folders it found by path string.
 //! A folder the volume now lists under another spelling than its row holds
 //! (a decomposed name on HFS+, a case change made outside the app on a
 //! case-insensitive volume, a share whose normalisation changed) would look
@@ -51,7 +52,7 @@ pub struct Found<'a> {
     /// The album this scan read from it; `None` when it gave none (no
     /// readable FLAC), so it gets no row and cannot take one over.
     pub album: Option<&'a Album>,
-    /// The library's cache already has a row at this path.
+    /// The library already has a stored row at this path.
     pub has_row: bool,
 }
 

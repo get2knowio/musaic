@@ -83,7 +83,10 @@ fn an_agent_state_change_starts_nothing_and_reaches_the_relay() {
     }
     assert!(conn.try_recv().is_none());
 
-    bus.publish(&Event::LibraryScanCompleted { album_count: 1 });
+    bus.publish(&Event::LibraryScanCompleted {
+        album_count: 1,
+        scan_id: String::new(),
+    });
     assert!(bus.wait_background_idle(Duration::from_secs(60)));
     assert_eq!(
         fx.wakes.load(Ordering::SeqCst),

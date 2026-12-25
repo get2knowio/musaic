@@ -22,24 +22,24 @@ summary is O(new albums).
 
 ## Constitution Check
 
-| Principle | How it holds |
+| Principle (constitution) | How it holds |
 |---|---|
-| I. Events, not fan-out | The record is written by the save; `LibraryScanCompleted` only gains a reference. No subscriber is triggered by the summary. |
-| II. References, re-derive | The record holds ids; counts needing review and check state are derived at read time. |
-| III. Same-file identity | Adoption (unchanged rule) decides "same folder"; no path comparison is added. |
-| IV. One accessor | Not touched. |
-| V. Presence is data | The record observes; Missing handling is unchanged; an interrupted scan records nothing. |
-| VI. Operations surface | Four new operations in group `scan`, inventory rows, thin routes. |
+| I. The library is the user's | The record observes; nothing writes a music file; a scan still deletes no row; Missing handling is unchanged; an interrupted scan records nothing; the schema step takes its usual snapshot. Same-folder identity stays the filesystem's answer (adoption). |
+| II. Local-first, secure by default | No new network use; routes sit behind the same guards and return no filesystem path. |
+| III. One operations surface, events for fan-out | Four operations in group `scan`, four thin routes with inventory rows; `LibraryScanCompleted` only gains a reference; no subscriber is added. |
+| IV. Derive from current state | The record holds ids; check state is derived from the run records at read time; counts needing review come from Review's one answer. |
+| V. Test-backed, deterministic changes | Failing tests first; goldens change only with a stated reason; waits poll for state. |
+| VI. Plain, accessible interface | Unchanged by the backend slices; the summary and limited view are specified in the spec. |
 
 No violation to justify. Re-checked after design: unchanged.
 
 ## Slices (each leaves the workspace green)
 
-1. **The record**: migration and fixture; digest for "changed"; the save writes the
-   record; rename, adoption, merge and delete keep it right; retention; forced Rescan
+1. **The record**: migration and fixture; old against new columns for "changed"; the
+   save writes the record; rename, adoption, merge and delete keep it right; retention; forced Rescan
    adopts. Tests first (commit, abort, cancel, replay, respelled folder, held albums).
-2. **Reading it**: `scan.record`, `scan.records`, `scan.record_albums`, `scan.summary`
-   with check state, `scan.retry_checks`; `scan_id` on `done` and `LibraryScanCompleted`;
+2. **Reading it**: `scan.record`, `scan.records`, `scan.summary` with check state,
+   `scan.retry_checks` (four operations, four routes); `scan_id` on `done` and `LibraryScanCompleted`;
    routes, inventory, goldens.
 3. **The scope**: `scan` in Review's filter (Rust and TypeScript, shared cases), batch
    and research scopes, Gone handling, return navigation.
@@ -51,9 +51,9 @@ No violation to justify. Re-checked after design: unchanged.
 
 ## Risks
 
-- The digest must not make the save slow on 10,000 albums: one read of the rows it
-  replaces, hashed in memory.
+- The comparison must not make the save slow on 10,000 albums: one read of the rows it
+  replaces, compared in memory.
 - Changing adoption on a forced Rescan touches the sanity check's inputs; its tests and
   the scan goldens are the guard.
-- Spec 017 (in review) changes `useLibraryEventsStream.ts`, `ActivityPanel.tsx` and the
-  schema version: build this after it merges.
+- Spec 017 changes `useLibraryEventsStream.ts`, `ActivityPanel.tsx` and the schema
+  version: this branch is built on it (its schema is v27, this one's v28).

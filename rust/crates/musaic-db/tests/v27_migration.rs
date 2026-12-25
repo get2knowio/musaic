@@ -42,13 +42,13 @@ fn dump(c: &Connection) -> Vec<String> {
     for t in rows(
         c,
         "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' \
-         AND name <> 'schema_version' ORDER BY name",
+         AND name NOT IN ('schema_version', 'scan_commits', 'scan_commit_albums') ORDER BY name",
     ) {
         let t = t.trim_matches('\'');
         let columns = rows(c, &format!("SELECT name FROM pragma_table_info('{t}')"))
             .into_iter()
             .map(|n| n.trim_matches('\'').to_string())
-            .filter(|n| n != "last_listened_at")
+            .filter(|n| n != "last_listened_at" && n != "unevaluated_json")
             .collect::<Vec<_>>()
             .join(", ");
         let mut r = rows(c, &format!("SELECT {columns} FROM \"{t}\""));
@@ -72,7 +72,7 @@ fn column(c: &Connection) -> Vec<String> {
 }
 
 fn assert_v27(c: &Connection) {
-    assert_eq!(version(c), 27);
+    assert_eq!(version(c), SCHEMA_VERSION);
     assert_eq!(column(c), ["'TEXT'|0|NULL"]);
     assert_eq!(
         rows(
@@ -98,7 +98,6 @@ fn the_v27_step_adds_the_time_and_changes_no_other_value() {
         matches!(opened, Opened::Migrated { from: 26, .. }),
         "{opened:?}"
     );
-    assert_eq!(SCHEMA_VERSION, 27);
     assert_v27(db.connection());
     assert_eq!(dump(db.connection()), before);
     drop(db);
@@ -138,7 +137,10 @@ fn a_file_newer_than_v27_is_refused() {
     drop(Db::open(&path).unwrap());
     Connection::open(&path)
         .unwrap()
-        .execute("UPDATE schema_version SET version = 28", [])
+        .execute(
+            "UPDATE schema_version SET version = ?1",
+            [SCHEMA_VERSION + 1],
+        )
         .unwrap();
     assert!(matches!(Db::open(&path), Err(Error::NewerSchema { .. })));
 }
