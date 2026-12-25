@@ -373,6 +373,7 @@ fn setup(g: &Value) -> (World, Connection, CheckEnv, Arc<Stubs>, String) {
     // The scan (with sidecar import), as the Python app's /api/scan/stream did.
     let dbp = db.clone();
     let deps = ScanDeps {
+        origin: Default::default(),
         open_db: Arc::new(move || {
             let c = Connection::open(&dbp).map_err(|e| e.to_string())?;
             c.pragma_update(None, "foreign_keys", "ON")
@@ -1172,6 +1173,7 @@ fn replay_section(name: &str, expected: &dyn Fn(&Value) -> Value) {
     let scan = || {
         let dbp = db.clone();
         let deps = ScanDeps {
+            origin: Default::default(),
             open_db: Arc::new(move || {
                 let c = Connection::open(&dbp).map_err(|e| e.to_string())?;
                 c.pragma_update(None, "foreign_keys", "ON")

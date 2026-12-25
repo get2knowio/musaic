@@ -3,11 +3,36 @@
 //! keys, no path.
 
 use musaic_app::ops::research::{
-    AlbumReason, Changes, ConfirmEvent, ConfirmResult, Listed, NotConfirmable, Preview, PreviewRow,
+    AfterScanStatus, AlbumReason, Changes, ConfirmEvent, ConfirmResult, Listed, NotConfirmable,
+    Preview, PreviewRow,
 };
 use serde_json::{Value, json};
 
 use crate::sse;
+
+/// The research-after-scan status (spec 019), `camelCase` as its contract.
+pub fn after_scan(s: &AfterScanStatus) -> Value {
+    let assistants: Vec<Value> = s
+        .assistants
+        .iter()
+        .map(|(id, name)| json!({"id": id, "name": name}))
+        .collect();
+    let mut out = json!({
+        "state": s.state.as_str(),
+        "assistants": assistants,
+        "assistantsFingerprint": s.assistants_fingerprint,
+        "canEnable": s.can_enable,
+        "neverScanned": s.never_scanned,
+        "unreadable": s.unreadable,
+    });
+    if let Some(reason) = s.paused_reason {
+        out["pausedReason"] = json!(reason.as_str());
+    }
+    if let Some(at) = &s.consented_at {
+        out["consentedAt"] = json!(at);
+    }
+    out
+}
 
 fn row(row: &PreviewRow) -> Value {
     let questions: Vec<Value> = row

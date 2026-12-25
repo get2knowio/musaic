@@ -48,9 +48,33 @@ cargo run -p musaic-cli -- catalog --check
 
 ## Phase 1: Starting point
 
-- [ ] T001 Build the UI (`npm ci` first), generate the synthetic library if absent (restore `rust/testdata/synthetic-library/library.manifest.json` afterwards), run the Gate, and start `specs/019-auto-research-after-scans/evidence/checks.md`: date, commit, test counts, and every failure that exists before this feature.
-- [ ] T002 Settle the notes at the end of this file (N1 to N31), taking each recommended resolution unless the code shows otherwise, and amend `spec.md` (N1 to N5, N12), `plan.md`, `research.md`, `data-model.md`, `contracts/research-after-scan.md` and `quickstart.md` in `specs/019-auto-research-after-scans/` where a note changes them, before any code. N1 is a product choice: if the lookup is refused, drop T040, T041 and T062 and apply N1's fallback. If any other note is settled otherwise, amend the tasks that cite it. Write a "Settled (T002)" paragraph under this phase.
-- [ ] T003 **Before any schema bump**, add an ignored generator `make_v28_dispatch_fixture` to `musaic-db/tests/make_job_fixtures.rs`, run it with the current (v28) build, and commit `rust/testdata/db/v28-research.db`: invented albums (Present and Missing), scan records with lists, a Fix all and a Research all batch, and one research request in each of the eight states, some with a NULL `attempt_digest`. Add its paragraph to `rust/testdata/db/README.md`.
+- [X] T001 Build the UI (`npm ci` first), generate the synthetic library if absent (restore `rust/testdata/synthetic-library/library.manifest.json` afterwards), run the Gate, and start `specs/019-auto-research-after-scans/evidence/checks.md`: date, commit, test counts, and every failure that exists before this feature.
+- [X] T002 Settle the notes at the end of this file (N1 to N31), taking each recommended resolution unless the code shows otherwise, and amend `spec.md` (N1 to N5, N12), `plan.md`, `research.md`, `data-model.md`, `contracts/research-after-scan.md` and `quickstart.md` in `specs/019-auto-research-after-scans/` where a note changes them, before any code. N1 is a product choice: if the lookup is refused, drop T040, T041 and T062 and apply N1's fallback. If any other note is settled otherwise, amend the tasks that cite it. Write a "Settled (T002)" paragraph under this phase.
+- [X] T003 **Before any schema bump**, add an ignored generator `make_v28_dispatch_fixture` to `musaic-db/tests/make_job_fixtures.rs`, run it with the current (v28) build, and commit `rust/testdata/db/v28-research.db`: invented albums (Present and Missing), scan records with lists, a Fix all and a Research all batch, and one research request in each of the eight states, some with a NULL `attempt_digest`. Add its paragraph to `rust/testdata/db/README.md`.
+
+### Settled (T002)
+
+- **N1: OPEN.** Whether the dispatcher itself looks up new albums in the public catalogs
+  before asking is the owner's decision and has not been made. The spec is unchanged for
+  it, and Phases 1 to 4 assume neither answer: the `waiting_reason` values both need exist
+  in the schema. T040, T041, T062 and the lookup sentence of T067 wait for it.
+- **N2 to N5**: taken. `spec.md` now says what the research inputs are, that a changed
+  input asks nothing by itself (FR-010, US2.7), that a cleared request is not remembered
+  (FR-009, SC-002), and what SC-006 counts from.
+- **N6 to N10**: taken. No table is rebuilt; `scan_dispatches` has a row for every scan
+  that lists new albums; `(album_id, kind)` is indexed; literal versions; a missing row
+  is not an error.
+- **N11 to N15**: taken. The epoch decides and the folder explains (FR-012 names a restore
+  through the app); the set is the ids of the assistants that may take research; the save
+  asks through a hook; a joined scan keeps its origin; the status read computes a pause and
+  never writes it. Added while settling: consent needs a configured library folder (the
+  enable operation refuses as for any library action, and `canEnable` is false), and the
+  status says when the consent file is unreadable.
+- **N16 to N23**: taken as recommended, for Phase 5.
+- **N24 to N27**: taken, for Phases 5 and 6; `research.md` D11 now puts the offer in the
+  preview.
+- **N28 to N30**: taken; `quickstart.md`'s last paragraph is rewritten.
+- **N31**: taken. `enqueue_once` blocks on an unresolved request of either metadata kind.
 
 ## Phase 2: Slice 1 - Storage (FR-006, FR-009, FR-011, FR-016)
 
@@ -60,22 +84,22 @@ cargo run -p musaic-cli -- catalog --check
 
 ### Failing tests first
 
-- [ ] T004 `musaic-db/tests/v29_migration.rs` (new, shaped like `scan_commits_migration.rs`): a copy of T003's fixture gains `scan_commits.origin` (every old record `desktop`), an empty `scan_dispatches`, `work_batches.scan_id` and `delegated_work.question_digest` (both NULL) and the new index; every other column and table is unchanged row for row; both old batches keep their origin and every request keeps its `batch_id`; `PRAGMA foreign_key_check` is empty; running twice changes nothing; a new database has the same schema (N6, N8, N9).
-- [ ] T005 Extend for v29: `musaic-db/tests/{old_schemas,fresh_db,python_written_db,delegated_work,research_all_migration,v27_migration,scan_commits_migration}.rs`, `musaic-db/tests/support/delegation_schema.rs` and `musaic-api/tests/schema_upgrade_copy.rs`, wherever they name the newest version or list tables.
-- [ ] T006 [US2] `musaic-db/tests/scan_dispatches.rs` (new): a row goes `owed` to `done` or `skipped`; nothing leaves `done` or `skipped`; `waiting_reason` is only on `owed` and `reason` only on `skipped`; the owed rows of the current library come back in commit order; a pruned record takes its row with it and an update of the gone row is a no-op, not an error (FR-011; N7, N10).
-- [ ] T007 [US2] `musaic-db/tests/scan_dispatches.rs`, the insert (`enqueue_once`): a request of the same album and kind with the same `question_digest` blocks the insert in each of the eight states and in any epoch; another digest does not; a row with a NULL `question_digest` is compared by `attempt_digest`; the album and kind already asked by the same batch blocks whatever the digest; the request row and the dispatch row's `queued` count change in one transaction, or neither (FR-009; N2, N8, N18).
-- [ ] T008 [US4] `musaic-db/tests/scan_dispatches.rs`, origins: a batch with a `scan_id` reads as `after_scan` in both reads; an unknown stored origin is an error or its own value, never `fix_all`; the batch outlives its scan's record (FR-016; N6).
-- [ ] T009 [US4] `musaic-db/tests/scan_dispatches.rs`, cancel waiting: only `queued` requests of `after_scan` batches of the current epoch are cancelled, all of them or one scan's; claimed, running, awaiting-review and finished ones, and other origins' requests, are untouched (FR-013; N23).
-- [ ] T010 [P] [US1] `musaic-services/tests/research_consent.rs` (new): no file is off; written and read back; an unreadable file, or one of another version, is off and reported as unreadable, and is not overwritten by a read; a stopped write leaves the earlier file; pausing keeps what was agreed and adds the reason and time; pausing twice keeps the first reason; nothing but a new consent (with a new id) leaves `paused` (FR-001, FR-006, FR-012).
-- [ ] T011 [P] [US3] `musaic-services/tests/research_consent.rs`, the comparison as a pure function: the same set in another order matches; one assistant more, one fewer, or one that lost a right gives `assistants_changed`; another epoch in the same folder gives `restored`; another folder gives `library_changed`; a respelled path of the same folder matches (rule 3; N11, N12).
+- [X] T004 `musaic-db/tests/v29_migration.rs` (new, shaped like `scan_commits_migration.rs`): a copy of T003's fixture gains `scan_commits.origin` (every old record `desktop`), an empty `scan_dispatches`, `work_batches.scan_id` and `delegated_work.question_digest` (both NULL) and the new index; every other column and table is unchanged row for row; both old batches keep their origin and every request keeps its `batch_id`; `PRAGMA foreign_key_check` is empty; running twice changes nothing; a new database has the same schema (N6, N8, N9).
+- [X] T005 Extend for v29: `musaic-db/tests/{old_schemas,fresh_db,python_written_db,delegated_work,research_all_migration,v27_migration,scan_commits_migration}.rs`, `musaic-db/tests/support/delegation_schema.rs` and `musaic-api/tests/schema_upgrade_copy.rs`, wherever they name the newest version or list tables.
+- [X] T006 [US2] `musaic-db/tests/scan_dispatches.rs` (new): a row goes `owed` to `done` or `skipped`; nothing leaves `done` or `skipped`; `waiting_reason` is only on `owed` and `reason` only on `skipped`; the owed rows of the current library come back in commit order; a pruned record takes its row with it and an update of the gone row is a no-op, not an error (FR-011; N7, N10).
+- [X] T007 [US2] `musaic-db/tests/scan_dispatches.rs`, the insert (`enqueue_once`): a request of the same album and kind with the same `question_digest` blocks the insert in each of the eight states and in any epoch; another digest does not; a row with a NULL `question_digest` is compared by `attempt_digest`; the album and kind already asked by the same batch blocks whatever the digest; the request row and the dispatch row's `queued` count change in one transaction, or neither (FR-009; N2, N8, N18).
+- [X] T008 [US4] `musaic-db/tests/scan_dispatches.rs`, origins: a batch with a `scan_id` reads as `after_scan` in both reads; an unknown stored origin is an error or its own value, never `fix_all`; the batch outlives its scan's record (FR-016; N6).
+- [X] T009 [US4] `musaic-db/tests/scan_dispatches.rs`, cancel waiting: only `queued` requests of `after_scan` batches of the current epoch are cancelled, all of them or one scan's; claimed, running, awaiting-review and finished ones, and other origins' requests, are untouched (FR-013; N23).
+- [X] T010 [P] [US1] `musaic-services/tests/research_consent.rs` (new): no file is off; written and read back; an unreadable file, or one of another version, is off and reported as unreadable, and is not overwritten by a read; a stopped write leaves the earlier file; pausing keeps what was agreed and adds the reason and time; pausing twice keeps the first reason; nothing but a new consent (with a new id) leaves `paused` (FR-001, FR-006, FR-012).
+- [X] T011 [P] [US3] `musaic-services/tests/research_consent.rs`, the comparison as a pure function: the same set in another order matches; one assistant more, one fewer, or one that lost a right gives `assistants_changed`; another epoch in the same folder gives `restored`; another folder gives `library_changed`; a respelled path of the same folder matches (rule 3; N11, N12).
 
 ### Implementation
 
-- [ ] T012 `musaic-db/src/research_v29.sql` (new), `migrate.rs` (`v28_to_v29`, literal numbers), `lib.rs` (`SCHEMA_VERSION`): the four additions and the index, with no table rebuilt (N6, N8, N9).
-- [ ] T013 `musaic-db/src/scan_dispatches.rs` (new): insert, owed rows, set waiting reason, start (store the batch id), finish, skip, read for a list of scans (T006).
-- [ ] T014 `musaic-db/src/delegated_work.rs`: `BatchOrigin::AfterScan`, `scan_id` on `NewBatch` and in both reads (`DESKTOP_SELECT`, `batch_rows`), a strict `parse`, `enqueue_once` beside `enqueue_new`, `cancel_waiting_after_scan` (T007 to T009).
-- [ ] T015 `musaic-services/src/research_consent.rs` (new): the file, its states and the comparison, writing with `album_save_record::write_atomic` (T010, T011).
-- [ ] T016 Checkpoint: run the Gate; record counts and the T003 to T011 failing runs in `evidence/checks.md`.
+- [X] T012 `musaic-db/src/research_v29.sql` (new), `migrate.rs` (`v28_to_v29`, literal numbers), `lib.rs` (`SCHEMA_VERSION`): the four additions and the index, with no table rebuilt (N6, N8, N9).
+- [X] T013 `musaic-db/src/scan_dispatches.rs` (new): insert, owed rows, set waiting reason, start (store the batch id), finish, skip, read for a list of scans (T006).
+- [X] T014 `musaic-db/src/delegated_work.rs`: `BatchOrigin::AfterScan`, `scan_id` on `NewBatch` and in both reads (`DESKTOP_SELECT`, `batch_rows`), a strict `parse`, `enqueue_once` beside `enqueue_new`, `cancel_waiting_after_scan` (T007 to T009).
+- [X] T015 `musaic-services/src/research_consent.rs` (new): the file, its states and the comparison, writing with `album_save_record::write_atomic` (T010, T011).
+- [X] T016 Checkpoint: run the Gate; record counts and the T003 to T011 failing runs in `evidence/checks.md`.
 
 ## Phase 3: Slice 2 - Owed at commit (US2, US3; FR-004, FR-007, FR-011, FR-014)
 
@@ -85,19 +109,19 @@ cargo run -p musaic-cli -- catalog --check
 
 ### Failing tests first
 
-- [ ] T017 [US2] `musaic-services/tests/scan_owed.rs` (new): with consent in force, a desktop scan that lists new albums commits one `owed` row carrying the consent id, in the record's transaction (a save that fails inside it leaves neither); a scan with no new album commits none; following the scan again and publishing its `LibraryScanCompleted` twice add nothing (FR-007, FR-011).
-- [ ] T018 [US1] `musaic-services/tests/scan_owed.rs`, **off by default**: with no hook, and with consent off or paused, the row of a scan with new albums is `skipped` with `off` or `paused`, and never `owed` (FR-001, FR-004; N7).
-- [ ] T019 [US2] `musaic-services/tests/scan_owed.rs`, **assistant scans**: an assistant's scan records origin `assistant` and `skipped` (`assistant_scan`); a desktop caller that joins it does not change that, nor does an assistant that joins a desktop scan (FR-014; N14).
-- [ ] T020 [US2] `musaic-services/tests/scan_owed.rs`, cancelled in each phase, aborted by the sanity check, aborted because the folder went away, failed in the save: no record and no dispatch row (FR-014).
-- [ ] T021 [US3] `musaic-services/tests/scan_owed.rs`, the question is asked once, just before the save's transaction: consent given or withdrawn while the folders are being read counts as it is then (N13).
-- [ ] T022 [US2] `musaic-app/tests/ops_scan.rs` and `musaic-app/tests/delegation.rs`: `scan.start` and `scan.rescan` record `desktop`; the assistant's scan tool records `assistant`.
+- [X] T017 [US2] `musaic-services/tests/scan_owed.rs` (new): with consent in force, a desktop scan that lists new albums commits one `owed` row carrying the consent id, in the record's transaction (a save that fails inside it leaves neither); a scan with no new album commits none; following the scan again and publishing its `LibraryScanCompleted` twice add nothing (FR-007, FR-011).
+- [X] T018 [US1] `musaic-services/tests/scan_owed.rs`, **off by default**: with no hook, and with consent off or paused, the row of a scan with new albums is `skipped` with `off` or `paused`, and never `owed` (FR-001, FR-004; N7).
+- [X] T019 [US2] `musaic-services/tests/scan_owed.rs`, **assistant scans**: an assistant's scan records origin `assistant` and `skipped` (`assistant_scan`); a desktop caller that joins it does not change that, nor does an assistant that joins a desktop scan (FR-014; N14).
+- [X] T020 [US2] `musaic-services/tests/scan_owed.rs`, cancelled in each phase, aborted by the sanity check, aborted because the folder went away, failed in the save: no record and no dispatch row (FR-014).
+- [X] T021 [US3] `musaic-services/tests/scan_owed.rs`, the question is asked once, just before the save's transaction: consent given or withdrawn while the folders are being read counts as it is then (N13).
+- [X] T022 [US2] `musaic-app/tests/ops_scan.rs` and `musaic-app/tests/delegation.rs`: `scan.start` and `scan.rescan` record `desktop`; the assistant's scan tool records `assistant`.
 
 ### Implementation
 
-- [ ] T023 `musaic-db/src/albums.rs`, `scan_commits.rs`: the keeping save takes one struct (origin, and what is owed or why not) and writes the record's origin and the dispatch row in its transaction; the two other entry points pass `desktop` and nothing, and write no row (N13).
-- [ ] T024 `musaic-services/src/scan.rs`, `scan_run.rs`: the origin in `ScanDeps`, fixed by the caller that creates the scan; a hook `set_research_owed` beside `set_held`, asked just before the save (N13, N14).
-- [ ] T025 `musaic-app/src/{scan.rs, ops/scan.rs, agent/run.rs}`: pass the origin. The hook is wired in T036; until then nothing is owed and the reason is `off`.
-- [ ] T026 Checkpoint: run the Gate; record it.
+- [X] T023 `musaic-db/src/albums.rs`, `scan_commits.rs`: the keeping save takes one struct (origin, and what is owed or why not) and writes the record's origin and the dispatch row in its transaction; the two other entry points pass `desktop` and nothing, and write no row (N13).
+- [X] T024 `musaic-services/src/scan.rs`, `scan_run.rs`: the origin in `ScanDeps`, fixed by the caller that creates the scan; a hook `set_research_owed` beside `set_held`, asked just before the save (N13, N14).
+- [X] T025 `musaic-app/src/{scan.rs, ops/scan.rs, agent/run.rs}`: pass the origin. The hook is wired in T036; until then nothing is owed and the reason is `off`.
+- [X] T026 Checkpoint: run the Gate; record it.
 
 ## Phase 4: Slice 3 - Consent operations (US1, US3; FR-001 to FR-006, FR-012, FR-013, FR-019)
 
@@ -107,21 +131,21 @@ cargo run -p musaic-cli -- catalog --check
 
 ### Failing tests first
 
-- [ ] T027 [US1] `musaic-app/tests/ops_research_after_scan.rs` (new), the ops test of `after_scan_status`, `after_scan_enable` and `after_scan_disable`: a new and an upgraded library are off; with no eligible assistant `canEnable` is false and enabling is refused (`no_assistant`); pairing or granting the research rights turns nothing on; enabling records time, assistants, library and epoch, publishes `SettingsChanged(["research_after_scan"])` and queues nothing for committed scans; a stale fingerprint is refused (`assistants_changed`) and writes nothing; disabling stops at once and leaves every queued request; the guard is taken by the two writes (FR-001 to FR-004, FR-006, FR-013).
-- [ ] T028 [US1] Same file, **independent of the cleanup mode**: changing either leaves the other as it was, in both directions (FR-005).
-- [ ] T029 [US3] Same file, **sticky pause**, one case each: the pairing revoked, a new eligible assistant, a research right set to Refuse, a right granted to a second assistant, a restore, a library folder change. Each gives `paused` with its reason, also after a restart; undoing the change (the same set again, the old folder again) does not resume it; agreeing again does, with a new consent id. A new pairing without research rights does not pause (FR-012; N12).
-- [ ] T030 [US3] Same file, a **restored database** changes nothing about consent but the pause: restoring a backup taken while on, off or paused never yields `on`; choosing the same folder again, or a respelling of it, does not pause (FR-012; N11).
-- [ ] T031 [US1] Same file, changes made while the app was not running (the file edited by the test between two starts, the pairing revoked in the database) are found at start, before any scan can commit. The status read itself writes nothing: file and tables are equal before and after (N15).
-- [ ] T032 [P] `musaic-api/tests/research_after_scan_http.rs` (new): the shapes of the contract; 409 codes `assistants_changed` and `no_assistant`; 422 for a missing fingerprint; the launch gate and Host/Origin check cover the three routes. Extend `musaic-api/tests/browse_reads_only.rs` with the GET, and `inventory.rs`.
-- [ ] T033 [P] `musaic-commands` and `musaic-app/tests/delegation.rs`: no tool's schema or answer names the preference, and no tool reads or changes it (contract; the catalog is unchanged).
+- [X] T027 [US1] `musaic-app/tests/ops_research_after_scan.rs` (new), the ops test of `after_scan_status`, `after_scan_enable` and `after_scan_disable`: a new and an upgraded library are off; with no eligible assistant `canEnable` is false and enabling is refused (`no_assistant`); pairing or granting the research rights turns nothing on; enabling records time, assistants, library and epoch, publishes `SettingsChanged(["research_after_scan"])` and queues nothing for committed scans; a stale fingerprint is refused (`assistants_changed`) and writes nothing; disabling stops at once and leaves every queued request; the guard is taken by the two writes (FR-001 to FR-004, FR-006, FR-013).
+- [X] T028 [US1] Same file, **independent of the cleanup mode**: changing either leaves the other as it was, in both directions (FR-005).
+- [X] T029 [US3] Same file, **sticky pause**, one case each: the pairing revoked, a new eligible assistant, a research right set to Refuse, a right granted to a second assistant, a restore, a library folder change. Each gives `paused` with its reason, also after a restart; undoing the change (the same set again, the old folder again) does not resume it; agreeing again does, with a new consent id. A new pairing without research rights does not pause (FR-012; N12).
+- [X] T030 [US3] Same file, a **restored database** changes nothing about consent but the pause: restoring a backup taken while on, off or paused never yields `on`; choosing the same folder again, or a respelling of it, does not pause (FR-012; N11).
+- [X] T031 [US1] Same file, changes made while the app was not running (the file edited by the test between two starts, the pairing revoked in the database) are found at start, before any scan can commit. The status read itself writes nothing: file and tables are equal before and after (N15).
+- [X] T032 [P] `musaic-api/tests/research_after_scan_http.rs` (new): the shapes of the contract; 409 codes `assistants_changed` and `no_assistant`; 422 for a missing fingerprint; the launch gate and Host/Origin check cover the three routes. Extend `musaic-api/tests/browse_reads_only.rs` with the GET, and `inventory.rs`.
+- [X] T033 [P] `musaic-commands` and `musaic-app/tests/delegation.rs`: no tool's schema or answer names the preference, and no tool reads or changes it (contract; the catalog is unchanged).
 
 ### Implementation
 
-- [ ] T034 `musaic-app/src/research_after_scan.rs` (new): one store behind a mutex that owns the file; the eligible set from `agent::assistants()` with `may_take_work`, sorted, and its fingerprint; the effective state; `pause_if_changed` (N12, N15).
-- [ ] T035 `musaic-app/src/ops/research.rs`: the three operations, typed results and refusals (T027 to T031).
-- [ ] T036 `musaic-app/src/app.rs`, `ops/library.rs`, `ops/database.rs`: the pause check on `AgentStateChanged(pairings)` (an inline subscriber), after a folder change, after a restore and at start before scans are allowed; wire T024's hook to the store (N13, N15).
-- [ ] T037 `musaic-api/src/{routes,render}/research.rs`: three routes and their rendering, with their rows and the new totals in `docs/operations.md` in the same change (`operations_inventory`, `thin_handlers`, `ops_boundary`, `ops_all_groups` stay green).
-- [ ] T038 Checkpoint: run the Gate; record it.
+- [X] T034 `musaic-app/src/research_after_scan.rs` (new): one store behind a mutex that owns the file; the eligible set from `agent::assistants()` with `may_take_work`, sorted, and its fingerprint; the effective state; `pause_if_changed` (N12, N15).
+- [X] T035 `musaic-app/src/ops/research.rs`: the three operations, typed results and refusals (T027 to T031).
+- [X] T036 `musaic-app/src/app.rs`, `ops/library.rs`, `ops/database.rs`: the pause check on `AgentStateChanged(pairings)` (an inline subscriber), after a folder change, after a restore and at start before scans are allowed; wire T024's hook to the store (N13, N15).
+- [X] T037 `musaic-api/src/{routes,render}/research.rs`: three routes and their rendering, with their rows and the new totals in `docs/operations.md` in the same change (`operations_inventory`, `thin_handlers`, `ops_boundary`, `ops_all_groups` stay green).
+- [X] T038 Checkpoint: run the Gate; record it.
 
 ## Phase 5: Slice 4 - The dispatcher (US2, US3, US4; FR-007 to FR-011, FR-013 to FR-018, FR-020)
 

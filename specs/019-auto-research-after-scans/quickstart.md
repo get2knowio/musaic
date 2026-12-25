@@ -17,6 +17,8 @@ data; pair the bundled CLI as the assistant.
 9. Files, catalog decisions and approvals identical before and after every step.
 10. Keyboard only at 720 × 480 and 1280 × 860, at 100% and 200% text.
 
-Offline, a check that needs the network is never final: mark the new albums identified in
-the scratch database, as spec 018's verification did, or the dispatch waits (which is
-itself step 5 of User Story 2).
+Offline, a lookup fails, so no new album becomes askable, and the tag check is never final
+for an album with a stored match. Marking albums identified leaves nothing to send. Seed
+the new albums' recorded lookups in the scratch database while the server is stopped,
+with the digest the app computes, or run `--network replay` with synthetic answers written
+for this.

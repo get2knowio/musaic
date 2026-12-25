@@ -147,6 +147,7 @@ impl World {
         let db = self.db.clone();
         let tick = Arc::clone(&self.tick);
         ScanDeps {
+            origin: Default::default(),
             open_db: Arc::new(move || Ok(connect(&db))),
             bus: Arc::clone(&self.bus),
             clock: Arc::new(move || {
@@ -925,6 +926,7 @@ fn an_unchanged_synthetic_library_keeps_every_id() {
     let db = fresh_db(&musaic_testdata::canonical(td.path()));
     let (bus, events) = recording_bus();
     let deps = ScanDeps {
+        origin: Default::default(),
         open_db: {
             let db = db.clone();
             Arc::new(move || Ok(connect(&db)))
@@ -1125,6 +1127,7 @@ fn an_hfs_plus_volume_adopts_the_composed_row() {
 
     let (bus, events) = recording_bus();
     let deps = ScanDeps {
+        origin: Default::default(),
         open_db: {
             let db = db.clone();
             Arc::new(move || Ok(connect(&db)))

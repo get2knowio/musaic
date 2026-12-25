@@ -45,13 +45,14 @@ fn dump(c: &Connection) -> Vec<String> {
     for t in rows(
         c,
         "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' \
-         AND name NOT IN ('schema_version', 'scan_commits', 'scan_commit_albums') ORDER BY name",
+         AND name NOT IN ('schema_version', 'scan_commits', 'scan_commit_albums', \
+         'scan_dispatches') ORDER BY name",
     ) {
         let t = t.trim_matches('\'');
         let columns = rows(c, &format!("SELECT name FROM pragma_table_info('{t}')"))
             .into_iter()
             .map(|n| n.trim_matches('\'').to_string())
-            .filter(|n| n != "unevaluated_json")
+            .filter(|n| !["unevaluated_json", "scan_id", "question_digest"].contains(&n.as_str()))
             .collect::<Vec<_>>()
             .join(", ");
         let mut r = rows(c, &format!("SELECT {columns} FROM \"{t}\""));
@@ -110,7 +111,6 @@ fn the_v28_step_adds_the_record_tables_and_changes_no_other_value() {
         matches!(opened, Opened::Migrated { from: 27, .. }),
         "{opened:?}"
     );
-    assert_eq!(SCHEMA_VERSION, 28);
     assert_migrated(db.connection());
     assert_eq!(dump(db.connection()), before);
     drop(db);

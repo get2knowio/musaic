@@ -287,6 +287,7 @@ fn requests(
                     id: if i % 20 == 0 { "batch-a" } else { "batch-b" },
                     origin: queue::BatchOrigin::FixAll,
                     check_id: Some(CHECKS[0]),
+                    scan_id: None,
                     started_at: NOW_MS - 11 * DAY_MS,
                 };
                 queue::enqueue_batched(conn, &[item], &batch, now).map_err(text)?;

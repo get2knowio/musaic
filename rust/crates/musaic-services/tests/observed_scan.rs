@@ -11,6 +11,7 @@ fn a_completed_scan_handle_keeps_its_result_and_cannot_cancel_the_next_scan() {
     let db = dir.path().join("library.db");
     musaic_db::Db::open_or_create(&db).unwrap();
     let deps = ScanDeps {
+        origin: Default::default(),
         open_db: Arc::new(move || musaic_db::open_connection(&db).map_err(|e| e.to_string())),
         bus: Arc::new(musaic_events::Bus::new()),
         clock: Arc::new(|| "2026-11-22T19:08:44Z".into()),

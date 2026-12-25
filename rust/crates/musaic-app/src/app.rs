@@ -37,6 +37,7 @@ use std::time::{Duration, SystemTime};
 use musaic_checks::{CheckEnv, ChecksSideEffects, Registry, ResolutionSource};
 use musaic_core::config::ConfigDir;
 use musaic_db::Db;
+use musaic_db::scan_commits::Origin;
 use musaic_events::{Bus, Event, EventKind, Relay, Subscriber, Topic};
 use musaic_resolve::Resolver;
 use musaic_scan::TrackOrder;
@@ -569,6 +570,7 @@ impl AppBuilder {
         let state = App(Arc::new(AppInner {
             checks_online,
             review_revision: std::sync::Mutex::new(0),
+            research_choice: Default::default(),
             research_previews: std::sync::Mutex::default(),
             config,
             db_path,
@@ -660,6 +662,8 @@ impl AppBuilder {
         }
         crate::agent::startup_housekeeping(&state);
         crate::agent::claude_desktop::sweep_at_start(&state);
+        // After the housekeeping, before anything can scan.
+        crate::research_after_scan::wire(&state);
         crate::agent::start_expiry_ticker(&state);
         if self.check_sweep {
             state.start_check_sweep(
@@ -792,6 +796,8 @@ pub struct AppInner {
     pub(crate) batch_records: Arc<BatchRecords>,
     /// The records of approved saves (spec 014).
     pub(crate) saves: Arc<SaveStore>,
+    /// The consent to research after scans (spec 019).
+    pub(crate) research_choice: crate::research_after_scan::Choice,
     /// The research previews that can still be confirmed (`ops::research`).
     pub(crate) research_previews: std::sync::Mutex<crate::ops::research::Previews>,
     pub fingerprinting: Fingerprinting,
@@ -1227,7 +1233,13 @@ impl App {
     /// before `LibraryScanCompleted` and the terminal status, on every path
     /// (services/scan.py:402-404).
     pub fn scan_deps_with_thumbs(&self) -> (ScanDeps, ThumbPool) {
+        self.scan_deps_from(Origin::Desktop)
+    }
+
+    /// [`App::scan_deps_with_thumbs`] for a scan `origin` starts.
+    pub(crate) fn scan_deps_from(&self, origin: Origin) -> (ScanDeps, ThumbPool) {
         musaic_services::scan_run::scan_deps_with_thumbs(musaic_services::scan_run::ScanHost {
+            origin,
             db_path: self.0.db_path.clone(),
             clock: self.0.clock.clone(),
             bus: self.0.bus.clone(),

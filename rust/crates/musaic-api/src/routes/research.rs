@@ -1,6 +1,8 @@
 //! Researching unresolved albums over `ops().research()` (spec 015). Not
 //! routes of the Python app. A preview writes nothing; a confirmation queues
 //! research requests and streams how far it got. Neither applies anything.
+//! The `after-scan` routes (spec 019) read, give and withdraw the consent to
+//! have new albums researched after a scan.
 //!
 //! A key the contract does not name is refused (422), so a misspelt one never
 //! widens what is asked.
@@ -24,6 +26,9 @@ use crate::state::AppState;
 /// The routes, as registered.
 pub const PREVIEW_ROUTE: &str = "/api/research/preview";
 pub const CONFIRM_ROUTE: &str = "/api/research/confirm";
+pub const AFTER_SCAN_ROUTE: &str = "/api/research/after-scan";
+pub const AFTER_SCAN_ENABLE_ROUTE: &str = "/api/research/after-scan/enable";
+pub const AFTER_SCAN_DISABLE_ROUTE: &str = "/api/research/after-scan/disable";
 
 fn wrong(ty: &str, loc: &[&str], message: &str) -> ApiError {
     let loc = std::iter::once("body")
@@ -259,4 +264,34 @@ pub async fn confirm(State(st): State<AppState>, body: Bytes) -> ApiResult {
             "the confirmation ended without an answer",
         )),
     }
+}
+
+/// `GET /api/research/after-scan`.
+pub async fn after_scan_status(State(st): State<AppState>) -> ApiResult {
+    blocking(move || {
+        let status = st.ops().research().after_scan_status()?;
+        ok_value(render::after_scan(&status))
+    })
+    .await?
+}
+
+/// `POST /api/research/after-scan/enable`: `{assistantsFingerprint}`.
+pub async fn after_scan_enable(State(st): State<AppState>, body: Bytes) -> ApiResult {
+    let body = parse_json_body(&body)?;
+    let map = object(body.as_ref(), &[], &["assistantsFingerprint"])?;
+    let fingerprint = required_text(map, &[], "assistantsFingerprint")?;
+    blocking(move || {
+        let status = st.ops().research().after_scan_enable(&fingerprint)?;
+        ok_value(render::after_scan(&status))
+    })
+    .await?
+}
+
+/// `POST /api/research/after-scan/disable`.
+pub async fn after_scan_disable(State(st): State<AppState>) -> ApiResult {
+    blocking(move || {
+        let status = st.ops().research().after_scan_disable()?;
+        ok_value(render::after_scan(&status))
+    })
+    .await?
 }

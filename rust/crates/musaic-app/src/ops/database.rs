@@ -62,6 +62,7 @@ impl Database<'_> {
         self.app.0.resolver.invalidate(None);
         self.app.0.editions.clear();
         self.app.0.batches.clear();
+        crate::research_after_scan::check(self.app);
     }
 
     fn restore_with(

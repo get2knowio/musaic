@@ -41,7 +41,8 @@ The collector was not available; each question took the most defensible option.
   question about the same album made from the same research inputs, whatever became of
   it (waiting, taken, answered, approved, rejected, ignored, cancelled, inconclusive or
   failed). Only a change in those inputs, or the collector's own retry, asks again. A
-  timestamp alone is never an input.
+  timestamp alone is never an input. A request the collector has since cleared or removed
+  from the lists no longer exists and is not remembered.
 - Q: Is there a limit on how much one scan may send? → A: No separate limit; the
   collector is told the number sent in Activity and can cancel those requests there in
   one action.
@@ -114,8 +115,10 @@ dispatch: still exactly two.
 7. **Given** a question whose equivalent request was answered, rejected, ignored,
    cancelled, inconclusive or is still waiting, **Then** it is not asked again; **When**
    the album's research inputs later change (for example a different edition is held),
-   **Then** it is eligible again at the next dispatch that covers it; the collector's own
-   "Send to assistant again" always works.
+   **Then** it is eligible again for a dispatch that covers the album. A scan covers only
+   the albums it found new, so that happens only for an album removed and added again;
+   otherwise "Research all unresolved albums" and the collector's own "Send to assistant
+   again" are the ways to ask, and both always work.
 8. **Given** only a timestamp differs, **Then** nothing is asked again.
 9. **Given** an album of the scan goes Missing, is held by an unfinished save or
    conversion, or is settled by the time of dispatch, **Then** it gets no request.
@@ -188,6 +191,14 @@ this scan"; "Cancel waiting requests" cancels both and leaves answered ones alon
   not dispatched and Activity says checks have not finished.
 - An album is renamed or merged between commit and dispatch: the request names the album
   as it is at dispatch.
+- The collector presses Scan while a scan an assistant started is running: they join that
+  scan, it stays the assistant's, and nothing is sent for it.
+- A question about a scan's new album that only opens after that scan's dispatch (for
+  example once the album is identified) is not sent by itself.
+- No library folder is chosen: there is nothing to consent for, and the preference cannot
+  be turned on.
+- The database file is replaced by hand, outside the app: this is not noticed, and the
+  preference is not paused for it.
 
 ## Requirements *(mandatory)*
 
@@ -215,16 +226,23 @@ this scan"; "Cancel waiting requests" cancels both and leaves answered ones alon
   research request takes.
 - **FR-009**: A dispatch MUST NOT queue a request equivalent (same album, same question,
   same research inputs) to one that exists in any state; a difference in time alone is
-  not a difference in inputs.
-- **FR-010**: A changed research input MUST make the question eligible again; the
-  collector's explicit retry MUST always be available.
+  not a difference in inputs. The research inputs are the album facts a request carries,
+  the rejected release groups, and the match stored for the album (release group,
+  edition, and whether the collector chose it). Requests the collector has cleared or
+  removed no longer exist.
+- **FR-010**: A changed research input MUST make the question eligible again for any
+  dispatch that covers the album; no dispatch is made for the change itself. The
+  collector's explicit retry and "Research all unresolved albums" MUST always be
+  available.
 - **FR-011**: The trigger MUST be durable: it MUST survive a restart at any point, MUST
   NOT depend on the UI being open, on the order events are delivered, on a timestamp
   alone or on a check rerun happening, and replaying a scan's completion MUST NOT
   dispatch again.
 - **FR-012**: The preference MUST pause, and require renewed consent, when the set of
   assistants that may take research work or their research rights differ from those
-  consented to, when the database is restored, or when the library folder changes.
+  consented to, when the database is restored through the app, or when the library folder
+  changes. An assistant that loses a research right leaves that set; a change to its
+  other rights does not pause.
 - **FR-013**: Turning the preference off MUST stop new dispatches at once and MUST leave
   queued requests alone; cancelling the automatically sent requests still waiting MUST be
   a separate action.
@@ -259,7 +277,8 @@ this scan"; "Cancel waiting requests" cancels both and leaves answered ones alon
 
 - **SC-001**: With the preference off, 0 requests are queued by any number of scans.
 - **SC-002**: With it on, each eligible question of a scan's new albums has exactly 1
-  request after any sequence of repeated scans, restarts and replayed completions.
+  request after any sequence of repeated scans, restarts and replayed completions, as
+  long as the collector has not cleared or removed that request.
 - **SC-003**: After consent lapses, 0 requests are queued until the collector agrees
   again, and 0 are queued retroactively.
 - **SC-004**: Across every scenario, 0 approvals and 0 music-file writes are caused by
@@ -267,7 +286,9 @@ this scan"; "Cancel waiting requests" cancels both and leaves answered ones alon
 - **SC-005**: A collector can turn the preference on, and later off, using only the
   keyboard, in under one minute each, at 720 × 480 and 1280 × 860 and with enlarged text.
 - **SC-006**: On a 10,000-album library where a scan adds 100 new albums, the dispatch
-  completes within 10 seconds of the checks becoming final and does not block the UI.
+  completes within 10 seconds of the last thing it waits for ending (the checks, and any
+  work on those albums, including anything paced by an outside catalog) and does not
+  block the UI.
 
 ## Assumptions
 

@@ -43,9 +43,17 @@ research rights each), a random `consent_id`, and when paused, `paused_reason`
 *Why*: a restored database must not bring back or remove consent; the epoch binding makes
 a restore pause it. *Rejected*: a settings row (comes back with a restore).
 
-**D2. A pause is sticky.** The current binding is compared with the file at every read
-and at every wake; a mismatch is written to the file as `paused`. Returning to the old set
-of assistants does not resume it. Only the collector's renewed consent writes `on`.
+**D2. A pause is sticky.** A mismatch is written to the file as `paused` at start, on a
+pairing change, a folder change, a restore, before the save asks what is owed and by the
+dispatcher. The status read only *computes* it, because a `GET` writes nothing. Returning
+to the old set of assistants does not resume it. Only the collector's renewed consent
+writes `on`; turning it off deletes the file.
+The database epoch decides whether the library is the one consented to (a restore and a
+real change of folder rotate it, a respelled folder does not); the folder, compared as
+the same file, only chooses between `restored` and `library_changed`. A database file
+put back outside the app keeps its epoch and is not noticed. The assistants are the set of
+pairing ids that may take research work; its fingerprint is a hash of the sorted ids.
+Consent needs a configured library folder.
 
 **D3. The scan's origin is fixed when the scan is created** and carried to the save: a
 new column `scan_commits.origin` (`desktop` | `assistant`). A caller that joins a running
@@ -55,9 +63,11 @@ scan does not change it.
 when it builds the save, whether research is owed (consent `on` for this library and
 epoch, origin `desktop`), and the save writes a row in a new table `scan_dispatches`
 (`scan_id` primary key, `state` `owed`, `consent_id`) in the same transaction as the
-record. A scan committed while the preference is off or paused has no row, so nothing can
-be sent for it later (no retroactive dispatch), and a replayed completion finds the same
-row.
+record. Every scan that lists new albums gets a row: `owed`, or `skipped` with `off`,
+`paused` or `assistant_scan`, so Activity can say why nothing was sent. A scan with no new
+album gets none. Nothing leaves `skipped`, so nothing can be sent for such a scan later
+(no retroactive dispatch), and a replayed completion finds the same row. The scan service
+asks through a hook, once, just before the save's transaction.
 
 **D5. One dispatcher, woken by many things, deciding from stored state only.** A
 background subscriber in `musaic-app` (`research_after_scan.rs`) is woken by
@@ -70,31 +80,42 @@ wake carries no meaning: each time, it reads the `owed` rows oldest first and, f
 2. consent not `on`, or a different `consent_id` → `skipped` (`consent_lapsed`);
 3. a scan is running, or the check state is `running` → leave owed;
 4. check state `incomplete` → leave owed, with `waiting_reason` `checks_incomplete`;
-5. a save, batch or conversion holds one of the scan's new albums → leave owed;
+5. a save, batch or conversion of one of the scan's new albums is *running* → leave owed
+   (an unfinished one can last for ever: its album is left out as `held` instead);
 6. otherwise dispatch.
 
-It never calls a rerun (rule 1) and takes the work guard like Research all.
+A row that waits is passed over, not waited for: the order of commits holds among those
+that are ready. The dispatcher is one thread with a condition variable; it also listens to
+the fingerprint pool's and the sweep's change signals and rechecks every 2 s only while a
+row is owed and waits for something that can pass. It never calls a rerun (rule 1), takes
+the work guard for the asking only, and reads consent before each request.
 
-**D6. The dispatch reuses the Research all path.** The classification and enqueue of
-`ops/research.rs` are factored so that both callers share them: scope = the scan's new
+**D6. The dispatch reuses the Research all path.** The read and the asking loop of
+`ops/research.rs` are factored out (`confirm` itself needs a preview held in memory) so that both callers share them: scope = the scan's new
 albums, origin `after_scan`, one `work_batches` row whose id is stored on the dispatch row
 before the first request (so a restart continues the same batch), one transaction per
-request, publishing every 128 requests and at the end. Finishing writes `done` with
+request, which also raises the row's `queued` count, publishing every 128 requests and at
+the end. A restarted dispatch treats its own batch's requests as done. Finishing writes `done` with
 counts (queued, left out by reason) in one transaction. It runs under `in_bulk_run` only
 if Research all does.
 
 **D7. Equivalence is by digest, across every state.** Before queuing, the dispatcher
-looks for any `delegated_work` row of the same album and kind with the same
-`attempt_digest`, in any state; if one exists the question is left out
-(`already_asked`). This is stricter than `enqueue_new` and applies to the automatic path
+looks for any `delegated_work` row of the same album and kind, of any epoch and state,
+with the same `question_digest` (the attempt inputs, stored release group, release and
+whether it was chosen; a row without one is compared by `attempt_digest`, which leaves
+the match out); if one exists the question is left out (`already_asked`). An unresolved
+request of the album and kind also blocks, and for metadata one of either metadata kind.
+The classifier takes the equivalence as a parameter; Research all keeps its own. This is stricter than `enqueue_new` and applies to the automatic path
 only; Research all and "Send to assistant again" keep their behaviour. The digest holds
 no time. The states the planning text calls inconclusive, rejected and ignored do not
 exist as work states: an inconclusive or rejected answer ends `failed` or `discarded`,
 and an ignored finding already excludes the album in classification.
 
-**D8. New batch origin** `after_scan`, with `work_batches.scan_id`. The constraint means
-a table rebuild in the migration (schema v29), and `BatchOrigin::parse` must stop reading
-unknown values as `fix_all`.
+**D8. New batch origin** `after_scan`, with a nullable `work_batches.scan_id` (no foreign
+key: records are pruned, batches stay). No table is rebuilt: `delegated_work` references
+`work_batches`, and a rebuild fails with foreign keys on. The row is stored with an origin
+the constraint allows, and `scan_id IS NOT NULL` reads as `after_scan`. An unknown stored
+origin is an error, never `fix_all`.
 
 **D9. Operations** (group `research`): `after_scan_status`, `after_scan_enable`,
 `after_scan_disable`, `after_scan_cancel_waiting`. `enable` takes the fingerprint of the
@@ -107,7 +128,8 @@ the consent's changes publish `SettingsChanged(["research_after_scan"])`. The UI
 both to `["research-after-scan"]`, `["scan-summary"]` and `["scan-records"]`.
 
 **D11. UI.** Settings → Cleanup gets a "Research after scans" block under the mode, with
-its own confirmation dialog; the Research all dialog offers it after a confirmed run;
+its own confirmation dialog; the Research all dialog offers it at the end of the preview,
+set apart from Confirm (the result may repeat it);
 Activity's scan cards show the dispatch and "Cancel waiting requests"; the scan status
 line gains one sentence. Announcements go through the existing announcer.
 

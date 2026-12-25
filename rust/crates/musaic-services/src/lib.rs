@@ -94,6 +94,7 @@ pub mod multi_disc_gather;
 pub mod production;
 pub mod recording_canonical;
 pub mod research_classify;
+pub mod research_consent;
 pub mod research_request;
 pub mod scan;
 pub mod scan_adopt;

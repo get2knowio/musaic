@@ -66,6 +66,7 @@ fn world(dir: &str, files: &[F], extra: &[(&str, &str)]) -> World {
     let (bus, _events) = recording_bus();
     let opener_db = db.clone();
     let deps = ScanDeps {
+        origin: Default::default(),
         open_db: Arc::new(move || Ok(connect(&opener_db))),
         bus,
         clock: Arc::new(|| "2030-01-01T00:00:00Z".to_string()),

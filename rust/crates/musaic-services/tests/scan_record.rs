@@ -85,6 +85,7 @@ impl World {
         let db = self.db.clone();
         let starts = Arc::clone(&self.pool_starts);
         ScanDeps {
+            origin: Default::default(),
             open_db: Arc::new(move || Ok(connect(&db))),
             bus: Arc::clone(&self.bus),
             clock: Arc::new(|| "2030-01-01T00:00:00Z".to_string()),

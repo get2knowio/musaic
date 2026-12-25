@@ -33,8 +33,9 @@ No violation to justify.
 
 ## Slices (each leaves the workspace green)
 
-1. **Storage**: fixture, schema v29, `scan_commits.origin`, `scan_dispatches`, the
-   `work_batches` rebuild and origin; the consent file module.
+1. **Storage**: fixture, schema v29, `scan_commits.origin`, `scan_dispatches`,
+   `work_batches.scan_id`, `delegated_work.question_digest` and its index (no table is
+   rebuilt); the consent file module.
 2. **Owed at commit**: scan origin fixed at creation; the save writes the owed row.
 3. **Consent operations**: status, enable, disable, the sticky pause, events.
 4. **The dispatcher**: shared classification with Research all, digest equivalence,

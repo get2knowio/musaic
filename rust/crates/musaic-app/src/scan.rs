@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use std::time::Duration;
 
+use musaic_db::scan_commits::Origin;
 use musaic_services::ScanState;
 use musaic_services::gate::WorkGuard;
 use musaic_services::scan::{CancelScan, ScanRun};
@@ -14,9 +15,10 @@ use crate::App;
 impl App {
     /// Start a scan on its own thread, holding `guard` for as long as the scan
     /// job runs ([`musaic_services::scan_run::start_scan_with`]), with this
-    /// app's scan dependencies and log.
+    /// app's scan dependencies and log, for the collector.
     pub(crate) fn start_scan(&self, lib: &str, force: bool, guard: WorkGuard) -> ScanState {
-        self.start_observed_scan(lib, force, guard).0
+        self.start_observed_scan(lib, force, guard, Origin::Desktop)
+            .0
     }
 
     pub(crate) fn start_observed_scan(
@@ -24,11 +26,12 @@ impl App {
         lib: &str,
         force: bool,
         guard: WorkGuard,
+        origin: Origin,
     ) -> (ScanState, ScanRun) {
         // The thumbnail pool is drained by `on_worker_done`, before the
         // terminal status and `LibraryScanCompleted` on every path; the guard
         // is dropped when the job returns, right after the terminal status.
-        let (deps, _thumbs) = self.scan_deps_with_thumbs();
+        let (deps, _thumbs) = self.scan_deps_from(origin);
         musaic_services::scan_run::start_scan_observed(
             &self.0.scan,
             lib,

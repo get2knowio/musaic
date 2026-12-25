@@ -80,6 +80,7 @@ fn refusal_keys(details: &Details) -> Map<String, Value> {
         Details::OtherLibrary => json!({"reason": "other_library"}),
         Details::LibraryChanged => json!({"reason": "library_changed"}),
         Details::AssistantsChanged => json!({"reason": "assistants_changed"}),
+        Details::NoAssistant => json!({"reason": "no_assistant"}),
         Details::Incomplete { why } => json!({"reason": "incomplete", "why": why}),
         Details::TotalsChanged => json!({"reason": "totals_changed"}),
         Details::BatchBusy => json!({"reason": "batch_busy"}),

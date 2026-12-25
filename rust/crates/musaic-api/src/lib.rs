@@ -204,6 +204,21 @@ pub const EXTRA_ROUTES: &[(&str, &str, &str)] = &[
         "queue the research requests a preview listed, applying nothing (spec 015); not a route of the Python app",
     ),
     (
+        "GET",
+        routes::research::AFTER_SCAN_ROUTE,
+        "whether new albums are researched after a scan, and for which assistants; writes nothing (spec 019); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::research::AFTER_SCAN_ENABLE_ROUTE,
+        "agree to have new albums researched after scans, for the assistants shown (spec 019); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::research::AFTER_SCAN_DISABLE_ROUTE,
+        "stop researching new albums after scans; queued requests stay (spec 019); not a route of the Python app",
+    ),
+    (
         "POST",
         RESEARCH_GROUP_CANCEL_ROUTE,
         "cancel the research behind one job card: its waiting or held requests, leaving those awaiting review (spec 006); not a route of the Python app",
@@ -862,6 +877,18 @@ fn routes() -> (Router<AppState>, Vec<RouteRow>) {
         )
         .route(routes::research::PREVIEW_ROUTE, post(research::preview))
         .route(routes::research::CONFIRM_ROUTE, post(research::confirm))
+        .route(
+            routes::research::AFTER_SCAN_ROUTE,
+            get(research::after_scan_status),
+        )
+        .route(
+            routes::research::AFTER_SCAN_ENABLE_ROUTE,
+            post(research::after_scan_enable),
+        )
+        .route(
+            routes::research::AFTER_SCAN_DISABLE_ROUTE,
+            post(research::after_scan_disable),
+        )
         .route(
             RESEARCH_GROUP_CANCEL_ROUTE,
             post(jobs::cancel_research_group),

@@ -81,6 +81,7 @@ fn upgrades_every_legacy_state_grouped_once_and_retains_raw_history() {
         "DROP TABLE delegation_events; DROP TABLE delegation_event_state;
          DROP TABLE agent_host_observations; DROP TABLE research_history;
          DROP TABLE local_attempts;
+         DROP TABLE scan_dispatches;
          DROP TABLE scan_commit_albums; DROP TABLE scan_commits;
          ALTER TABLE check_runs DROP COLUMN unevaluated_json;
          ALTER TABLE albums DROP COLUMN mb_anchor_chosen;
@@ -701,6 +702,7 @@ fn batch(id: &str) -> queue::NewBatch<'_> {
         id,
         origin: queue::BatchOrigin::FixAll,
         check_id: Some("unidentified-album"),
+        scan_id: None,
         started_at: NOW - 5,
     }
 }
@@ -1127,6 +1129,7 @@ fn research(id: &str) -> queue::NewBatch<'_> {
         id,
         origin: queue::BatchOrigin::ResearchAll,
         check_id: None,
+        scan_id: None,
         started_at: NOW - 5,
     }
 }

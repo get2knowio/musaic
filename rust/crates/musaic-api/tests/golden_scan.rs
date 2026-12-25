@@ -90,6 +90,7 @@ impl Story {
         let db = self.db.clone();
         let calls = Arc::clone(&self.hook_calls);
         ScanDeps {
+            origin: Default::default(),
             open_db: Arc::new(move || {
                 let c = if read_only_db {
                     Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY)

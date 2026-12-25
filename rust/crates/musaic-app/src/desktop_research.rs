@@ -331,6 +331,7 @@ pub(crate) fn enqueue(
 impl BatchRef {
     fn as_new(&self) -> db::NewBatch<'_> {
         db::NewBatch {
+            scan_id: None,
             id: &self.id,
             origin: self.origin,
             check_id: self.check_id.as_deref(),
@@ -888,7 +889,7 @@ pub(crate) fn delegated_items(
             claimed_at: item.claimed_at.map(stamp),
             outcome: item.outcome,
             end_reason: end_reason(&row, item.last_ended.as_deref()),
-            batch_origin: item.batch_origin,
+            batch_origin: item.batch_origin.map(|o| o.as_str().to_string()),
             holder: item.holder,
             last_heartbeat_at: item.last_heartbeat_at.map(stamp),
             lease_expires_at: row.lease_expires_at.map(stamp),

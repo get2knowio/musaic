@@ -329,6 +329,9 @@ fn steps(conn: &mut Connection, found: i64, target: i64) -> Result<()> {
     if found <= 27 && target >= 28 {
         v27_to_v28(conn)?;
     }
+    if found <= 28 && target >= 29 {
+        v28_to_v29(conn)?;
+    }
     Ok(())
 }
 
@@ -604,6 +607,21 @@ fn v27_to_v28(conn: &Connection) -> Result<()> {
         tx.execute_batch(include_str!("scan_commits.sql"))?;
         // The literal, for the same reason as in v22 -> v23.
         tx.execute("UPDATE schema_version SET version = 28", [])?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// v28 -> v29: see `research_v29.sql`.
+fn v28_to_v29(conn: &Connection) -> Result<()> {
+    let tx = crate::immediate(conn)?;
+    let current: i64 = tx.query_row("SELECT version FROM schema_version LIMIT 1", [], |r| {
+        r.get(0)
+    })?;
+    if current == 28 {
+        tx.execute_batch(include_str!("research_v29.sql"))?;
+        // The literal, for the same reason as in v22 -> v23.
+        tx.execute("UPDATE schema_version SET version = 29", [])?;
     }
     tx.commit()?;
     Ok(())

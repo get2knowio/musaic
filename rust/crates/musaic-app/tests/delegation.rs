@@ -902,3 +902,31 @@ fn an_album_of_an_unfinished_conversion_keeps_its_request() {
     );
     assert_ended_as_stale(&w);
 }
+
+/// Spec 019: what an assistant is told says nothing about the collector's
+/// choice to have new albums researched after a scan.
+#[test]
+fn no_tool_answer_names_the_research_after_scan_preference() {
+    let w = agent_world_scanned();
+    let pairing = w.pair("helper", RESEARCH);
+    let ops = w.app.ops();
+    let research = ops.research();
+    let shown = research.after_scan_status().unwrap();
+    research
+        .after_scan_enable(&shown.assistants_fingerprint)
+        .unwrap();
+    let p = w.login(&pairing.pairing.id);
+    for (tool, body) in [
+        ("musaic_capabilities", json!({})),
+        ("musaic_work_list", json!({})),
+    ] {
+        let answer = match w.call(&p, tool, body) {
+            Ok(out) => out.to_json().to_string(),
+            Err(e) => format!("{e:?}"),
+        }
+        .to_lowercase();
+        for name in ["after_scan", "after-scan", "afterscan", "consent"] {
+            assert!(!answer.contains(name), "{tool}: {answer}");
+        }
+    }
+}

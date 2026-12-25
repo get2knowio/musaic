@@ -642,3 +642,28 @@ fn renew_many_output_names_each_refusal_by_its_code() {
         .output_schema)();
     assert!(jsonschema::validator_for(&schema).unwrap().is_valid(&v));
 }
+
+/// Spec 019: whether new albums are researched after a scan is the
+/// collector's to decide, so no tool reads, changes or names that choice.
+#[test]
+fn no_tool_names_the_research_after_scan_preference() {
+    for t in &REGISTRY {
+        let text = format!(
+            "{} {} {} {}",
+            t.id,
+            t.description,
+            (t.input_schema)(),
+            (t.output_schema)()
+        )
+        .to_lowercase();
+        for name in [
+            "after_scan",
+            "after-scan",
+            "afterscan",
+            "after a scan",
+            "consent",
+        ] {
+            assert!(!text.contains(name), "{} says {name}", t.id);
+        }
+    }
+}

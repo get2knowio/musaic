@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 use musaic_app::App;
 use musaic_app::ops::OpError;
 use musaic_app::ops::scan::{CancelOutcome, ScanEvent, ScanFollow, ScanStatus};
+use musaic_db::scan_commits::Origin;
+use musaic_db::scan_dispatches::{SkipReason, State};
 use musaic_events::{Event, Subscriber, Topic};
 use musaic_services::gate::Busy;
 
@@ -506,4 +508,38 @@ fn a_full_rescan_of_an_emptied_library_saves_nothing() {
     assert_saved_nothing(&app, &events, &before, &ends);
     move_albums(&away, &lib);
     assert_back(&app, &before);
+}
+
+/// Each record's origin and its `scan_dispatches` row, newest first.
+type Row = Option<(State, Option<SkipReason>)>;
+
+fn records(app: &App) -> Vec<(Origin, Row)> {
+    let conn = musaic_db::open_connection(app.db_path()).unwrap();
+    musaic_db::scan_commits::list(&conn)
+        .unwrap()
+        .into_iter()
+        .map(|r| {
+            let row = musaic_db::scan_dispatches::get(&conn, &r.id).unwrap();
+            (r.origin, row.map(|d| (d.state, d.reason)))
+        })
+        .collect()
+}
+
+/// Spec 019: a scan the desktop starts says so; nothing has been agreed, so
+/// the one that finds albums records why nothing is sent.
+#[test]
+fn start_and_rescan_record_a_desktop_scan() {
+    let (app, s) = common::app_quiet_pool(|b| b);
+    common::configure(&app, &s);
+    assert!(common::scan(&app, false).count() > 2);
+    guard_released(&app);
+    let off = Some((State::Skipped, Some(SkipReason::Off)));
+    assert_eq!(records(&app), [(Origin::Desktop, off)]);
+    app.ops().scan().rescan().unwrap();
+    assert!(following(app.ops().scan().follow()).len() > 2);
+    guard_released(&app);
+    assert_eq!(
+        records(&app),
+        [(Origin::Desktop, None), (Origin::Desktop, off)]
+    );
 }

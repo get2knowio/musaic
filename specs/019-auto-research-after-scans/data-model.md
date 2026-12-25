@@ -19,19 +19,25 @@ off, and reported in the status.
 
 - `scan_commits.origin TEXT NOT NULL DEFAULT 'desktop'` (`desktop` | `assistant`).
 - `scan_dispatches`: `scan_id` (primary key, references `scan_commits`, removed with it),
-  `state` (`owed` | `done` | `skipped`), `consent_id`, `batch_id` (null until started),
-  `queued`, `left_out_already_asked`, `left_out_settled`, `left_out_missing`,
-  `left_out_held`, `left_out_not_askable`, `reason` (for `skipped`), `waiting_reason`
-  (for `owed`), `updated_at`.
-- `work_batches`: rebuilt so `origin` allows `after_scan`; new nullable `scan_id`.
-- Fixture `rust/testdata/db/v28-*.db` written by a v28 build before the bump.
+  `state` (`owed` | `done` | `skipped`), `consent_id` (null for a row skipped at commit),
+  `batch_id` (null until started), `queued` (requests), `left_out_already_asked`,
+  `left_out_settled`, `left_out_missing`, `left_out_held`, `left_out_not_askable` (albums),
+  `reason` (only when `skipped`: `off`, `paused`, `assistant_scan`, `scan_gone`,
+  `consent_lapsed`), `waiting_reason` (only when `owed`: `checks_incomplete`,
+  `looking_up`, `lookups_incomplete`), `updated_at`.
+- `work_batches`: new nullable `scan_id`, no foreign key. The table is not rebuilt: a
+  batch of a scan is stored as `research_all` and read as `after_scan`.
+- `delegated_work`: new nullable `question_digest`; index on `(album_id, kind)`.
+- Fixture `rust/testdata/db/v28-research.db` written by a v28 build before the bump.
 
 ## State of a dispatch
 
 `owed` → `done` (requests queued, possibly zero) or `skipped` (`scan_gone`,
-`consent_lapsed`). Nothing leaves `done` or `skipped`.
+`consent_lapsed`); or `skipped` from the start (`off`, `paused`, `assistant_scan`).
+Nothing leaves `done` or `skipped`. A scan that lists no new album has no row. A pruned
+record takes its row with it.
 
 ## Status the UI reads
 
-`off` | `on` | `paused(reason)` | `unavailable` (no eligible assistant), with the
-assistants now eligible and a fingerprint of them.
+`off` | `on` | `paused(reason)`, with the assistants now eligible, a fingerprint of them,
+`canEnable` (an eligible assistant and a library folder) and `unreadable`.

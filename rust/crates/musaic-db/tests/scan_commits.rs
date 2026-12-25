@@ -302,8 +302,10 @@ fn folder_name_fields_that_only_the_parser_changed_are_no_change() {
             NOW,
             std::slice::from_ref(&after),
             &[],
-            &HashSet::new(),
-            &reparsed,
+            &albums::Keeping {
+                reparsed: Some(&reparsed),
+                ..Default::default()
+            },
         )
         .unwrap()
         .counts
@@ -383,8 +385,10 @@ fn an_adopted_folder_whose_name_is_read_differently_now_is_not_changed() {
         NOW,
         &[new],
         &[adoption],
-        &HashSet::new(),
-        &HashSet::from(["old".to_string()]),
+        &albums::Keeping {
+            reparsed: Some(&HashSet::from(["old".to_string()])),
+            ..Default::default()
+        },
     )
     .unwrap();
     assert_eq!(r.counts, Counts::default());
@@ -403,8 +407,10 @@ fn a_kept_row_gets_no_kind() {
         NOW,
         &[with(album("a"), |a| a.genre = None)],
         &[],
-        &keep,
-        &HashSet::new(),
+        &albums::Keeping {
+            keep: Some(&keep),
+            ..Default::default()
+        },
     )
     .unwrap();
     assert_eq!(r.counts, Counts::default());

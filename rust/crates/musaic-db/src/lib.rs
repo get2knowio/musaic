@@ -35,6 +35,7 @@ pub mod research_jobs;
 pub mod research_scope;
 pub mod review;
 pub mod scan_commits;
+pub mod scan_dispatches;
 mod schema_migrations;
 mod schema_v16;
 pub mod settings;
@@ -53,7 +54,7 @@ pub use musaic_core::album_id;
 pub use python_chain::OLDEST_SCHEMA_VERSION;
 
 /// Schema version this build reads and writes.
-pub const SCHEMA_VERSION: i64 = 28;
+pub const SCHEMA_VERSION: i64 = 29;
 /// Last schema version written by the Python app.
 pub const PYTHON_SCHEMA_VERSION: i64 = 16;
 

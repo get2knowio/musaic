@@ -87,6 +87,7 @@ fn the_done_event_and_status_carry_the_count() {
     let db = fresh_db(&root);
     let (bus, _events) = recording_bus();
     let deps = ScanDeps {
+        origin: Default::default(),
         open_db: Arc::new(move || Ok(connect(&db))),
         bus,
         clock: Arc::new(|| "2030-01-01T00:00:00Z".to_string()),
@@ -120,6 +121,7 @@ fn a_clean_library_keeps_the_usual_payload() {
     let db = fresh_db(&root);
     let (bus, _events) = recording_bus();
     let deps = ScanDeps {
+        origin: Default::default(),
         open_db: Arc::new(move || Ok(connect(&db))),
         bus,
         clock: Arc::new(|| "2030-01-01T00:00:00Z".to_string()),
