@@ -277,6 +277,10 @@ pub struct StaleWork {
     /// The albums to rerun ([`Granularity::Album`]); empty for a library
     /// check (which reruns library-wide).
     pub albums: Vec<String>,
+    /// The stale ones with a recorded row whose digest is another
+    /// ([`LIBRARY_ROW`] for a library check): not those never looked at, nor
+    /// those only past the refresh window.
+    pub outdated: Vec<String>,
 }
 
 impl StaleWork {
@@ -330,15 +334,26 @@ pub fn plan_stale(
                     digest == want && cutoff.as_deref().is_none_or(|c| at.as_str() >= c)
                 })
         };
+        let mut outdated = Vec::new();
+        let mut stale = |album: &str, want: &str| {
+            if fresh(album, want) {
+                return false;
+            }
+            let row = recorded.get(&(id.to_string(), album.to_string()));
+            if row.is_some_and(|(digest, _)| digest != want) {
+                outdated.push(album.to_string());
+            }
+            true
+        };
         let granularity = check.granularity();
         let albums: Vec<String> = match granularity {
             Granularity::Album => bases
                 .iter()
-                .filter(|(a, base)| !fresh(a, &album_check_digest(id, &extras, base)))
+                .filter(|(a, base)| stale(a, &album_check_digest(id, &extras, base)))
                 .map(|(a, _)| a.clone())
                 .collect(),
             Granularity::Library => {
-                if fresh(LIBRARY_ROW, &library_check_digest(id, &extras, &bases)) {
+                if !stale(LIBRARY_ROW, &library_check_digest(id, &extras, &bases)) {
                     continue;
                 }
                 Vec::new()
@@ -352,6 +367,7 @@ pub fn plan_stale(
             granularity,
             uses_network: check.uses_network(),
             albums,
+            outdated,
         });
     }
     Ok(out)

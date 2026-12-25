@@ -3,6 +3,7 @@
 //! Detection only; the fix needs the apply pipeline and, for what the
 //! resolver cannot settle, a research request.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use musaic_core::album_fields::display_artist;
@@ -580,6 +581,22 @@ impl Check for TagsOutOfSync {
 
     fn uses_network(&self) -> bool {
         true
+    }
+
+    /// The albums with no MusicBrainz match: [`compute_diffs`] asks the
+    /// resolver about the others only.
+    fn judged_without_network(
+        &self,
+        conn: &Connection,
+        library_path: &str,
+    ) -> Result<BTreeSet<String>, musaic_db::Error> {
+        let mut stmt = conn.prepare(
+            "SELECT id FROM albums WHERE library_path = ?1 \
+             AND (missing_since IS NULL OR missing_since = '') \
+             AND (mb_release_group_mbid IS NULL OR mb_release_group_mbid = '')",
+        )?;
+        let ids = stmt.query_map([library_path], |r| r.get(0))?;
+        Ok(ids.collect::<rusqlite::Result<_>>()?)
     }
 
     fn refresh_after(&self) -> Option<std::time::Duration> {

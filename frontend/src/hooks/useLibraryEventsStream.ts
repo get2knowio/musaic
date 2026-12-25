@@ -92,6 +92,13 @@
  *                                       TrackFingerprinted or
  *                                       AlbumCoverChanged, whose findings
  *                                       follow with ChecksRerunFinished.
+ *                                       Its needsNetwork (what the checks have
+ *                                       not looked at offline) needs no event
+ *                                       of its own: whether the app is offline
+ *                                       is fixed when it starts, a restart
+ *                                       reopens this stream (`open`), and an
+ *                                       album changes with one of the above or
+ *                                       a "state" on the checks stream.
  *   what the scans found              → ["scan-summary"], ["scan-records"] and
  *                                       ["scan-record-albums"] on
  *                                       LibraryScanCompleted, BulkBatchCompleted,

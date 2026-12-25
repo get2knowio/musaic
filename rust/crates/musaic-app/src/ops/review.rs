@@ -14,7 +14,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use musaic_checks::Registry;
+pub use musaic_checks::offline::NotChecked;
 use musaic_core::album_fields::{display_artist, sort_key};
+use musaic_db::findings::RunRow;
 use musaic_db::review::{AlbumRow, Parts, RequestRow};
 
 use super::error::OpError;
@@ -35,8 +37,14 @@ pub struct ReviewSnapshot {
     /// The parts that could not be read: `findings`, `requests`, `approvals`,
     /// `runs`. Empty when the snapshot is whole.
     pub incomplete: Vec<&'static str>,
-    /// Checks whose last run did not complete on this library, in display order.
+    /// Checks whose last run did not complete on this library, in display order;
+    /// one that never ran here because it needs the network is in
+    /// `needs_network` alone.
     pub checks_failed: Vec<String>,
+    /// Checks that ask MusicBrainz and, the app being offline, have not looked
+    /// at some Present albums as they are now; empty online. Not findings:
+    /// nothing in `counts` includes them.
+    pub needs_network: Vec<NotChecked>,
     /// Research is queued or running.
     pub working: bool,
 }
@@ -239,12 +247,13 @@ impl Review<'_> {
             (tx, *last)
         };
         let parts = musaic_db::review::read(&tx, &library, &self.app.now_iso());
-        Ok(fold(
-            parts,
-            &self.app.0.checks_env.registry,
-            &library,
-            revision,
-        ))
+        let registry = &self.app.0.checks_env.registry;
+        let needs_network = if self.app.0.checks_online {
+            Ok(Vec::new())
+        } else {
+            musaic_checks::offline::not_checked(&tx, registry, &library)
+        };
+        Ok(fold(parts, needs_network, registry, &library, revision))
     }
 }
 
@@ -315,7 +324,13 @@ struct Building {
 
 /// Parts to snapshot. A function of the data alone: the same parts in any
 /// order give the same answer.
-fn fold(parts: Parts, registry: &Registry, library: &str, revision: u64) -> ReviewSnapshot {
+fn fold(
+    parts: Parts,
+    needs_network: musaic_db::Result<Vec<NotChecked>>,
+    registry: &Registry,
+    library: &str,
+    revision: u64,
+) -> ReviewSnapshot {
     let order: HashMap<&str, usize> = registry
         .iter()
         .enumerate()
@@ -513,22 +528,25 @@ fn fold(parts: Parts, registry: &Registry, library: &str, revision: u64) -> Revi
         }
     };
 
-    let checks_failed = match parts.runs {
-        Ok(runs) => registry
-            .iter()
-            .map(|c| c.meta().id)
-            .filter(|id| {
-                !runs.iter().any(|r| {
-                    r.check_id == *id && r.status == "completed" && r.library_path == library
-                })
-            })
-            .map(str::to_string)
-            .collect(),
-        Err(_) => {
-            incomplete.push("runs");
-            Vec::new()
-        }
-    };
+    if parts.runs.is_err() || needs_network.is_err() {
+        incomplete.push("runs");
+    }
+    let needs_network = needs_network.unwrap_or_default();
+    let runs = parts.runs.ok();
+    let checks_failed = registry
+        .iter()
+        .map(|c| c.meta().id)
+        .filter(|id| {
+            let Some(runs) = &runs else { return false };
+            let here = |r: &&RunRow| r.check_id == *id && r.library_path == library;
+            match runs.iter().find(here) {
+                Some(run) => run.status != "completed",
+                // Never run here for want of a network: that is said instead.
+                None => !needs_network.iter().any(|n| n.check_id == *id),
+            }
+        })
+        .map(str::to_string)
+        .collect();
 
     counts.albums = (albums_out.len() + groups.len()) as u64;
     counts.requests = requests_out.len() as u64;
@@ -543,6 +561,7 @@ fn fold(parts: Parts, registry: &Registry, library: &str, revision: u64) -> Revi
         counts,
         incomplete,
         checks_failed,
+        needs_network,
         working,
     }
 }
@@ -631,7 +650,13 @@ mod tests {
 
     #[test]
     fn the_order_is_urgency_then_the_checks_order() {
-        let s = fold(parts(false), &Registry::default(), "/lib", 1);
+        let s = fold(
+            parts(false),
+            Ok(Vec::new()),
+            &Registry::default(),
+            "/lib",
+            1,
+        );
         let order: Vec<_> = s.albums.iter().map(|a| a.album_id.as_str()).collect();
         // A question, then an error, then a warning.
         assert_eq!(order, ["c", "a", "b"]);
@@ -646,8 +671,8 @@ mod tests {
     fn the_input_order_does_not_matter() {
         let registry = Registry::default();
         assert_eq!(
-            fold(parts(false), &registry, "/lib", 1),
-            fold(parts(true), &registry, "/lib", 1)
+            fold(parts(false), Ok(Vec::new()), &registry, "/lib", 1),
+            fold(parts(true), Ok(Vec::new()), &registry, "/lib", 1)
         );
     }
 }

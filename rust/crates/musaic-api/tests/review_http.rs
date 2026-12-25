@@ -152,6 +152,7 @@ async fn the_snapshot_is_rendered_with_camel_case_keys() {
             "counts",
             "groups",
             "incomplete",
+            "needsNetwork",
             "requests",
             "revision",
             "working"
@@ -215,6 +216,21 @@ async fn the_snapshot_is_rendered_with_camel_case_keys() {
         keys(&body["requests"][0]),
         ["albumId", "expiresAt", "id", "title"]
     );
+    // Offline, and no album has a match: nothing waits for the network.
+    assert_eq!(body["needsNetwork"], json!([]));
+    musaic_db::open_connection(w.st.app().db_path())
+        .unwrap()
+        .execute(
+            "UPDATE albums SET mb_release_group_mbid = 'rg' WHERE id IN ('a1', 'a8')",
+            [],
+        )
+        .unwrap();
+    let matched = call(&w.app, "GET", "/api/review", None).await.json();
+    assert_eq!(
+        matched["needsNetwork"],
+        json!([{"checkId": "tags-out-of-sync", "albums": 2}])
+    );
+    assert_eq!(matched["counts"], body["counts"]);
     let dir = w.tmp.path().to_str().unwrap();
     assert!(!got.text().contains(dir), "a path: {}", got.text());
 }

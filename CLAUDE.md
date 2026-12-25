@@ -252,8 +252,9 @@ the SSE relay). Callers never call those directly.
   subscriber (`_check_sweep_wake`): every event but `ChecksRerunFinished` wakes it, and it reruns each check where
   the inputs digest recorded by its last completed run (`check_inputs`,
   `musaic-checks/src/inputs.rs`) no longer matches. It yields to scans, restores and
-  any work holding the work gate, uses the background network path (and skips network
-  checks offline), plans nothing while the library folder is absent, and writes only
+  any work holding the work gate, uses the background network path (offline it runs a network
+  check only for the albums that check can judge without one, and leaves the others stale:
+  `musaic-checks/src/offline.rs`), plans nothing while the library folder is absent, and writes only
   what a check run writes. A settings write publishes `SettingsChanged` (names only); the
   operation `settings.patch` (`musaic-app/src/ops/settings.rs`) does it, not the route.
 - Recursion guard and bulk suppression: `musaic-events/src/context.rs`
@@ -381,6 +382,10 @@ cancelled: a fingerprinting run sends events faster than a large snapshot is rea
 `revision` is ignored. `frontend/src/lib/refreshSteadily.ts` does this, for every list that
 events can ask for faster than it is read: after a read that was not quick the next one
 rests 2 to 8 seconds, and one read is owed however many events arrive.
+The snapshot also says how many Present albums each check has not looked at because the app
+is offline (`needsNetwork`; read from the recorded inputs, no digest computed). It is in no
+count, and withholds the all-clear and "all matching". Whether the app is offline is fixed
+when it starts, so no event is needed for that: a restart reopens the event stream.
 
 The Library list itself draws only a window of its albums (rows and tiles,
 `frontend/src/components/VirtualAlbums.tsx`; the arithmetic is `lib/virtualRange.ts` and
@@ -540,7 +545,11 @@ See `SECURITY.md`.
 5. Tell the background sweep what the check depends on (`Check` in `base.rs`):
    `granularity()` (per album, or the whole library), `input_extras()` for settings or
    resolver configuration it reads (never a secret value), `refresh_after()` if its
-   result also changes with time or with MusicBrainz, `uses_network()` if it resolves.
+   result also changes with time or with MusicBrainz, `uses_network()` if it resolves. A
+   check that uses the network says in `judged_without_network()` which albums it can judge
+   without a request (default: none). Offline it runs for those only; the others keep their
+   findings, get no recorded inputs, and are counted in Review's `needsNetwork` until the
+   app is online. For an album it names, `run` must make no request.
    A setting it reads must be listed in `checks_for_setting` in `check_sweep.rs`.
 6. An album it cannot look at (folder unreadable, MusicBrainz request failed) is reported
    with `ctx.could_not_evaluate(album_id)`, never as "nothing wrong": the runner then keeps

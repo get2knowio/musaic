@@ -381,7 +381,10 @@ impl Batches<'_> {
                     || self.app.0.sweeper.is_busy(),
                 "sweep_working",
             ),
-            (!review.checks_failed.is_empty(), "checks_not_run"),
+            (
+                !review.checks_failed.is_empty() || !review.needs_network.is_empty(),
+                "checks_not_run",
+            ),
             (!review.incomplete.is_empty(), "unreadable"),
         ]
         .into_iter()

@@ -50,6 +50,7 @@ async fn the_routes_answer_the_record_and_no_path() {
         .build()
         .unwrap();
     let gate = st.gate().clone();
+    let db = st.app().db_path().to_path_buf();
     let app = router(st);
     let idle = || {
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -97,9 +98,21 @@ async fn the_routes_answer_the_record_and_no_path() {
     );
     assert_eq!(record["firstScan"], true);
     assert!(record["counts"]["new"].as_u64().unwrap() > 2);
-    // Offline, one check is already known not to run.
+    // Offline, the tag check still judges the albums without a match.
     assert_eq!(
         summary["checks"],
+        json!({"state": "running", "incomplete": []})
+    );
+    // For a matched one it is already known not to run.
+    let conn = musaic_db::open_connection(&db).unwrap();
+    conn.execute(
+        "UPDATE albums SET mb_release_group_mbid = 'rg' WHERE id = (SELECT MIN(id) FROM albums)",
+        [],
+    )
+    .unwrap();
+    let matched = call(&app, "GET", "/api/scan/summary", None).await.json();
+    assert_eq!(
+        matched["checks"],
         json!({"state": "running", "incomplete": [
             {"check": "tags-out-of-sync", "reason": "needs_network"}
         ]})

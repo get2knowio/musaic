@@ -82,6 +82,9 @@ export interface ReviewSnapshot {
   incomplete: string[];
   /** Checks whose last finished run did not complete on this library. */
   checksFailed: string[];
+  /** Offline: checks that ask MusicBrainz, and how many albums each has not
+   *  looked at. In none of the counts. */
+  needsNetwork: { checkId: string; albums: number }[];
   /** Research is queued or running. */
   working: boolean;
 }

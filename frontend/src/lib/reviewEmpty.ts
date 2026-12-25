@@ -59,6 +59,8 @@ export function reviewState(input: ReviewStateInput): ReviewState {
   if (!snapshot || incomplete.length > 0 || snapshot.checksFailed.length > 0 || unknown) {
     return "incomplete";
   }
+  // Offline, a check has albums it has not looked at.
+  if (snapshot.needsNetwork.length > 0) return "incomplete";
   return "clear";
 }
 
@@ -86,5 +88,6 @@ export function allWithheld({
   if (!snapshot) return "Review has not been read";
   if (incomplete.length > 0 || snapshot.incomplete.length > 0) return "part of Review could not be read";
   if (snapshot.checksFailed.length > 0) return "a check has not completed";
+  if (snapshot.needsNetwork.length > 0) return "Musaic is offline and a check has not looked at every album";
   return null;
 }

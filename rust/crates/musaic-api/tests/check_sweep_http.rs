@@ -176,8 +176,9 @@ async fn every_check_runs_on_its_own_and_the_library_is_never_written() {
     for c in per_album {
         assert_eq!(got.get(c), Some(&albums), "{c}");
     }
-    // Offline: the check that needs MusicBrainz is not swept.
-    assert_eq!(got.get("tags-out-of-sync"), None);
+    // Offline, the check that asks MusicBrainz about matched albums is swept
+    // for the others: none of these is matched.
+    assert_eq!(got.get("tags-out-of-sync"), Some(&albums));
     let all_runs = runs(&st);
     for c in library_wide.iter().chain(&per_album) {
         assert!(

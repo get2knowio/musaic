@@ -103,6 +103,9 @@ pub fn snapshot(s: &ReviewSnapshot) -> Value {
         },
         "incomplete": s.incomplete,
         "checksFailed": s.checks_failed,
+        "needsNetwork": s.needs_network.iter()
+            .map(|n| json!({"checkId": n.check_id, "albums": n.albums}))
+            .collect::<Vec<_>>(),
         "working": s.working,
     })
 }
