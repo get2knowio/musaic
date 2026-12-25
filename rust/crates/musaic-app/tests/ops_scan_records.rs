@@ -276,9 +276,13 @@ fn checks_are_running_until_each_has_covered_the_new_albums() {
 
 #[test]
 fn a_scan_with_no_new_albums_is_final() {
-    let (app, _s, _lib) = first_scanned(|b| b);
+    let (app, _s, lib) = first_scanned(|b| b);
+    // One folder gone: the scan lists an album, none of them new.
+    let folder = std::fs::read_dir(&lib).unwrap().next().unwrap().unwrap();
+    std::fs::remove_dir_all(folder.path()).unwrap();
     scan(&app);
-    assert_eq!(summary(&app).record.counts.new, 0);
+    let counts = summary(&app).record.counts;
+    assert_eq!((counts.new, counts.missing), (0, 1));
     assert_eq!(checks(&app).state, CheckState::Final);
 }
 
@@ -385,6 +389,29 @@ fn duplicate_tracks_waits_for_the_new_albums_fingerprints() {
     );
     stamp("2000-01-01T00:00:00Z");
     assert_eq!(checks(&app).state, CheckState::Final);
+
+    // Written in the very second the run started: taken as covered, and the
+    // sweep still sees the check's inputs differ, so it runs again.
+    let started: String = conn(&app)
+        .query_row(
+            "SELECT started_at FROM check_runs WHERE check_id = 'duplicate-tracks' \
+             ORDER BY id DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    stamp(&started);
+    assert_eq!(checks(&app).state, CheckState::Final);
+    let env = musaic_checks::CheckEnv::new(Arc::new(musaic_checks::NoResolver));
+    let library = summary(&app).record.library_path;
+    let stale = musaic_checks::inputs::plan_stale(
+        &conn(&app),
+        &env,
+        &library,
+        std::time::SystemTime::now(),
+    )
+    .unwrap();
+    assert!(stale.iter().any(|w| w.check_id == "duplicate-tracks"));
 }
 
 /// `(check_id, scope)` of the runs after run `after`.
@@ -495,4 +522,163 @@ fn retry_is_refused_during_a_restore_and_while_a_scan_runs() {
     park.store(false, Ordering::SeqCst);
     assert!(sub.count() > 0);
     assert_eq!(last_run_id(&app), 0, "nothing ran");
+}
+
+fn listed_new(app: &App, id: &str) -> Vec<String> {
+    let mut new = app.ops().scan().record(id).unwrap().new;
+    new.sort();
+    new
+}
+
+fn sorted<const N: usize>(ids: [&str; N]) -> Vec<String> {
+    let mut v: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn an_old_scope_never_grows() {
+    let (app, _s, lib) = with_new();
+    let a = summary(&app).record.id;
+    let was = listed_new(&app, &a);
+
+    add(&lib, "Aurora Fields - Folder Art [FLAC]");
+    scan(&app);
+    common::wait_for_fingerprints(&app);
+    assert_ne!(summary(&app).record.id, a);
+    assert_eq!(
+        listed_new(&app, &a),
+        was,
+        "a later scan's album is not in A"
+    );
+
+    // A rename is followed.
+    let first = id_of(&app, NEW[0]);
+    let second = id_of(&app, NEW[1]);
+    {
+        let c = conn(&app);
+        let tx = musaic_db::immediate(&c).unwrap();
+        musaic_db::renames::move_album_rows(
+            &tx,
+            &first,
+            "renamed",
+            "/elsewhere/renamed",
+            "renamed",
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+    assert_eq!(listed_new(&app, &a), sorted(["renamed", &second]));
+
+    // A merge is followed: the second disc's row becomes the first's.
+    {
+        let c = conn(&app);
+        for table in ["track_fingerprints", "fingerprint_rejects", "track_tags"] {
+            c.execute(
+                &format!("DELETE FROM {table} WHERE album_id = ?1"),
+                [&second],
+            )
+            .unwrap();
+        }
+        musaic_db::merge::merge_album_rows(
+            &c,
+            &musaic_db::merge::MergeRequest {
+                from_ids: std::slice::from_ref(&second),
+                into_id: "renamed",
+                emptied: &[],
+                now: "2026-03-01T10:00:00Z",
+            },
+        )
+        .unwrap();
+    }
+    assert_eq!(listed_new(&app, &a), ["renamed"]);
+
+    // A removal shrinks it.
+    app.ops().library().remove_album("renamed").unwrap();
+    assert!(listed_new(&app, &a).is_empty());
+
+    // A restored library: gone.
+    let snap = app.ops().database().create_snapshot().unwrap();
+    eventually("the restore", || {
+        match app.ops().database().restore_snapshot(&snap.filename) {
+            Ok(_) => true,
+            Err(OpError::Busy { .. }) => false,
+            Err(e) => panic!("{e:?}"),
+        }
+    });
+    assert_gone(app.ops().scan().record(&a));
+}
+
+#[test]
+fn a_change_of_folder_keeps_an_old_scope_gone_also_after_changing_back() {
+    let (app, s, lib) = with_new();
+    let a = summary(&app).record.id;
+    let other = make_lib(s.tmp.path(), "other");
+    let choose = |dir: &Path| {
+        eventually("the folder change", || {
+            match app.ops().library().set_library_dir(dir.to_str().unwrap()) {
+                Ok(_) => true,
+                Err(OpError::Busy { .. }) => false,
+                Err(e) => panic!("{e:?}"),
+            }
+        })
+    };
+    choose(&other);
+    assert_gone(app.ops().scan().record(&a));
+    choose(&lib);
+    assert_gone(app.ops().scan().record(&a));
+    scan(&app);
+    assert_gone(app.ops().scan().record(&a));
+}
+
+/// The same config dir, with the background check sweep running.
+fn with_sweep(s: &common::Scratch) -> App {
+    musaic_app::App::builder(&s.config)
+        .secrets(Arc::new(musaic_secrets::MemoryStore::new()))
+        .network(Network::Offline)
+        .auto_snapshot(false)
+        .check_sweep(true)
+        .sweep_settle(Duration::from_millis(10))
+        .build()
+        .unwrap()
+}
+
+/// The launch scan usually finds nothing: what the last one found stays shown,
+/// and the newer scan is named beside it.
+#[test]
+fn an_empty_scan_does_not_replace_the_summary() {
+    let (app, _s, _lib) = with_new();
+    let found = summary(&app);
+    assert_eq!(found.latest.id, found.record.id);
+
+    scan(&app);
+    let after = summary(&app);
+    assert_eq!(after.record, found.record);
+    assert_eq!(after.latest, app.ops().scan().records().unwrap()[0].record);
+    assert_ne!(after.latest.id, after.record.id);
+}
+
+/// An album removed and then found again is new, and what the sweep had
+/// recorded about it must not stop it being checked again.
+#[test]
+fn a_removed_album_that_returns_as_new_is_checked_again() {
+    let (app, s, lib) = with_new();
+    run_all(&app);
+    let gone = id_of(&app, NEW[0]);
+    app.ops().library().remove_album(&gone).unwrap();
+    scan(&app);
+    assert_eq!(summary(&app).record.counts.new, 1);
+    assert!(lib.join(NEW[0]).exists());
+    app.shutdown();
+    drop(app);
+
+    let app = with_sweep(&s);
+    // Not running: offline, the network check is incomplete, the rest done.
+    eventually("the checks on the returned album", || {
+        checks(&app).state != CheckState::Running
+    });
+    assert_eq!(
+        incomplete(&app),
+        [("tags-out-of-sync".to_string(), CheckReason::NeedsNetwork)]
+    );
 }

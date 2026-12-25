@@ -89,6 +89,7 @@ export function renderReview(s: ReviewSnapshot, opts: HarnessOptions = {}): Harn
       const method = init?.method ?? "GET";
       sent.push(`${method} ${String(url)}`);
       const body = opts.answers?.[String(url)];
+      if (body instanceof Response) return body.clone();
       return new Response(JSON.stringify(body ?? { detail: "no" }), {
         status: body === undefined ? 404 : 200,
         headers: { "content-type": "application/json" },

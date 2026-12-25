@@ -1041,3 +1041,50 @@ describe("batches", () => {
     expect(said()).toBe("Batch finished: 4 saved.");
   });
 });
+
+describe("recent scans (spec 018)", () => {
+  const scanned = (id: string, over: Record<string, unknown> = {}) => ({
+    id,
+    committedAt: "2026-05-03T10:00:00Z",
+    firstScan: false,
+    albumCount: 9,
+    counts: { new: 2, changed: 1, returned: 0, missing: 0 },
+    current: true,
+    ...over,
+  });
+
+  it("lists each with its counts and offers Review new only where there is something to review", async () => {
+    localStorage.setItem("mm.library.dismissedScans", JSON.stringify(["s1"]));
+    stubFetch((url) =>
+      url === "/api/scan/records"
+        ? json({
+            records: [
+              scanned("empty", { counts: { new: 0, changed: 0, returned: 0, missing: 0 } }),
+              scanned("s1"),
+              scanned("changed", { counts: { new: 0, changed: 3, returned: 0, missing: 0 } }),
+              scanned("stale", { current: false }),
+              scanned("first", { firstScan: true, counts: { new: 9, changed: 0, returned: 0, missing: 0 } }),
+            ],
+          })
+        : undefined,
+    );
+    renderApp("/review");
+    act(() => openActivityPanel());
+    const list = await screen.findByRole("list", { name: "Recent scans" });
+    const entries = within(list).getAllByRole("listitem");
+    expect(entries.map((e) => e.dataset.scan)).toEqual(["s1", "changed", "stale", "first"]);
+    expect(entries[0]).toHaveTextContent("2 new albums · 1 changed");
+    expect(entries[1]).toHaveTextContent("3 changed");
+    const links = within(list).getAllByRole("link", { name: /Review new/ });
+    expect(links).toHaveLength(1);
+    expect(entries[0]).toContainElement(links[0]!);
+    expect(links[0]).toHaveAttribute("href", "/review?scan=s1");
+    localStorage.clear();
+  });
+
+  it("the scan card counts from the record the scan wrote", () => {
+    let s = reduceScan(IDLE_SCAN, { type: "album", album: { _status: "fresh" } as never }, 1);
+    s = reduceScan(s, { type: "done", count: 9, marked_missing_count: 1, scanned_at: "x", scan_id: "s", new_count: 3, changed_count: 0 }, 2);
+    expect(scanSummary(s).detail).toBe("3 new, 1 missing");
+  });
+});

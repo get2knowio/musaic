@@ -314,6 +314,15 @@ pub fn scan_summary(s: Option<&ScanSummary>) -> Json {
             s.map_or(Json::Null, |s| Json::obj(record_fields(&s.record))),
         ),
         ("checks", s.map_or(Json::Null, |s| scan_checks(&s.checks))),
+        (
+            "latest",
+            s.map_or(Json::Null, |s| {
+                Json::obj([
+                    ("id", Json::Str(s.latest.id.clone())),
+                    ("committedAt", Json::Str(s.latest.committed_at.clone())),
+                ])
+            }),
+        ),
     ])
 }
 

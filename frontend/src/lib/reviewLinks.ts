@@ -7,6 +7,7 @@
  *    assistant's requests awaiting approval;
  *  - `album=<id>`: narrows any of those (or All open) to one album;
  *  - `show=ignored`: ignored findings (beside the inbox, not counted);
+ *  - `scan=<id>`: limits any of those to the new albums of one scan;
  *  - `finding=<id>`: a deep link, the finding highlighted and focused;
  *  - `job=<id>`: a deep link, the job highlighted where it is listed (a job
  *    in progress or finished is in the Activity panel, which opens at it).
@@ -29,6 +30,7 @@ export function reviewUrl(
     show?: ReviewShow | null;
     finding?: number | string | null;
     job?: string | null;
+    scan?: string | null;
   } = {},
 ): string {
   const p = new URLSearchParams();
@@ -38,6 +40,7 @@ export function reviewUrl(
   if (opts.album) p.set("album", opts.album);
   if (opts.finding != null) p.set("finding", String(opts.finding));
   if (opts.job) p.set("job", opts.job);
+  if (opts.scan) p.set("scan", opts.scan);
   const qs = p.toString();
   return `/review${qs ? `?${qs}` : ""}`;
 }
@@ -67,10 +70,20 @@ export function findingUrl(finding: Pick<Finding, "id" | "check_id" | "album_id"
  * "Ignored findings";
  * null for All open (with or without an album filter), which is just
  * "Review". Jobs in progress and history are in Activity, not Review.
+ * A view limited to a scan is named after it, whatever else it filters.
  * For return links ("Back to …").
  */
-export function reviewViewName(search: string, checkLabel: (id: string) => string): string | null {
+export function reviewViewName(
+  search: string,
+  checkLabel: (id: string) => string,
+  scanTime?: (id: string) => string | null,
+): string | null {
   const p = new URLSearchParams(search);
+  const scan = p.get("scan");
+  if (scan) {
+    const time = scanTime?.(scan);
+    return time ? `New in the scan of ${time}` : "New albums of a scan";
+  }
   const show = p.get("show");
   if (show === "ignored") return "Ignored findings";
   const check = p.get("check");

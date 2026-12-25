@@ -257,6 +257,22 @@ pub fn latest_current(conn: &Connection, library_path: &str) -> Result<Option<Sc
         .optional()?)
 }
 
+/// [`latest_current`] among the records that list an album.
+pub fn latest_listing_current(conn: &Connection, library_path: &str) -> Result<Option<ScanRecord>> {
+    Ok(conn
+        .query_row(
+            &format!(
+                "SELECT {COLUMNS} FROM scan_commits WHERE library_path = ?1 \
+                 AND library_epoch = ?2 \
+                 AND new_count + changed_count + returned_count + missing_count > 0 \
+                 ORDER BY seq DESC LIMIT 1"
+            ),
+            [library_path, &crate::delegated_work::epoch(conn)?],
+            record,
+        )
+        .optional()?)
+}
+
 /// The record belongs to `library_path` as it is now.
 pub fn is_current(conn: &Connection, record: &ScanRecord, library_path: &str) -> Result<bool> {
     Ok(record.library_path == library_path

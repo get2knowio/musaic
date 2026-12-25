@@ -68,6 +68,8 @@ pub struct PreviewRequest {
     /// Albums the caller holds rows of, wherever they now are in the list.
     /// Read only with `compare_with`.
     pub rows_of: Vec<String>,
+    /// Limit a matching or selected scope to the new albums of this scan.
+    pub scan: Option<String>,
 }
 
 /// Albums on one side of a comparison: how many, and the first of them.
@@ -201,6 +203,8 @@ struct Kept {
     /// Old album id to present one, for albums renamed since.
     renamed: HashMap<String, String>,
     made_at: i64,
+    /// The scan the preview was limited to.
+    scan: Option<String>,
 }
 
 /// The kept previews, oldest first.
@@ -367,7 +371,9 @@ impl Research<'_> {
     /// With `compare_with`, the answer also says what changed since that
     /// preview, and a chosen album that has gone since is not refused.
     ///
-    /// Refusals: `NoLibrary`; `InvalidInput` for an album the library has not.
+    /// Refusals: `NoLibrary`; `InvalidInput` for an album the library has not,
+    /// or one outside the scan asked for, or a scope that takes no scan;
+    /// `Gone` (`scan_gone`) for an unknown scan.
     pub fn preview(&self, request: &PreviewRequest) -> Result<Preview, OpError> {
         let app = self.app;
         let library =
@@ -383,11 +389,26 @@ impl Research<'_> {
             .compare_with
             .as_deref()
             .map(|id| previews(app).earlier(id));
+        let new = match &request.scan {
+            Some(scan) => {
+                if !matches!(request.scope, Scope::Matching(_) | Scope::Selected(_)) {
+                    return Err(OpError::InvalidInput {
+                        field: "scan".into(),
+                        message: "Only matching or selected albums can be limited to a scan."
+                            .into(),
+                    });
+                }
+                Some(app.ops().scan().new_album_set(&conn, scan)?)
+            }
+            None => None,
+        };
         let ids = match &request.scope {
             Scope::All => None,
-            Scope::Matching(filter) => {
-                Some(matching_albums(&app.ops().review().snapshot()?, filter))
-            }
+            Scope::Matching(filter) => Some(matching_albums(
+                &app.ops().review().snapshot()?,
+                filter,
+                new.as_ref(),
+            )),
             Scope::Selected(ids) => Some(ids.clone()),
             Scope::Album(id) => Some(vec![id.clone()]),
         };
@@ -399,6 +420,20 @@ impl Research<'_> {
                     .collect()
             }),
             _ => ids,
+        };
+        // An album outside the scan is refused; one that left it since an
+        // earlier preview is only no longer listed.
+        let ids = match (ids, &new, &request.scope) {
+            (Some(ids), Some(new), Scope::Selected(_)) => {
+                if comparing.is_none() && ids.iter().any(|id| !new.contains(id)) {
+                    return Err(OpError::InvalidInput {
+                        field: "scope".into(),
+                        message: "Those albums are not all new in that scan.".into(),
+                    });
+                }
+                Some(ids.into_iter().filter(|id| new.contains(id)).collect())
+            }
+            (ids, ..) => ids,
         };
         let mut read = self.read(&conn, &library, ids.as_deref())?;
         if comparing.is_none() && matches!(request.scope, Scope::Selected(_) | Scope::Album(_)) {
@@ -496,6 +531,9 @@ impl Research<'_> {
             .collect();
 
         let mut identity = read.epoch.clone();
+        if let Some(scan) = &request.scan {
+            identity.push_str(&format!("\n{scan}"));
+        }
         for (album, kind) in &questions {
             identity.push_str(&format!("\n{album} {}", kind.as_str()));
         }
@@ -520,6 +558,7 @@ impl Research<'_> {
             assistants: may.clone(),
             renamed: HashMap::new(),
             made_at: now,
+            scan: request.scan.clone(),
         });
         drop(kept);
 
@@ -577,7 +616,8 @@ impl Research<'_> {
     /// confirming again completes it).
     ///
     /// Refusals, before any event and with nothing queued: `Busy`; `Gone` for
-    /// an unknown or expired preview; `Conflict` when the library or the
+    /// an unknown or expired preview, or (`scan_gone`) when the scan it was
+    /// limited to is no longer held; `Conflict` when the library or the
     /// assistants that may take work changed; `InvalidInput` for a hint that
     /// is too long.
     pub fn confirm(
@@ -589,7 +629,7 @@ impl Research<'_> {
         let _guard = app.gate().begin_work()?;
         let conn = musaic_db::open_connection(app.db_path())?;
         let now = crate::agent::delegation::now_ms(app);
-        let (library, epoch, listed, assistants, renamed) = {
+        let (library, epoch, listed, assistants, renamed, scan) = {
             let kept = previews(app);
             let kept = kept
                 .0
@@ -605,6 +645,7 @@ impl Research<'_> {
                 kept.questions.clone(),
                 kept.assistants.clone(),
                 kept.renamed.clone(),
+                kept.scan.clone(),
             )
         };
         if app.library_dir().as_deref() != Some(library.as_str()) || db::epoch(&conn)? != epoch {
@@ -613,6 +654,10 @@ impl Research<'_> {
         let present = may_take_work(&crate::agent::assistants(app, &conn)?);
         if present.is_empty() || present != assistants {
             return Err(OpError::conflict(Details::AssistantsChanged));
+        }
+        // The record may have been removed since the preview.
+        if let Some(scan) = &scan {
+            app.ops().scan().new_album_set(&conn, scan)?;
         }
         let hint = request.hint.as_deref().unwrap_or("");
         if hint.chars().count() > HINT_LIMIT {

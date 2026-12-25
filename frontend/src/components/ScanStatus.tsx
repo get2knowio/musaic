@@ -13,11 +13,15 @@ import { useChecks } from "@/hooks/useChecks";
 import { useCheckSweepStatus } from "@/hooks/useCheckSweepStatus";
 import { useReviewSnapshot } from "@/hooks/useReviewSnapshot";
 import { checkScanStatus } from "@/hooks/useScanFollower";
+import { useScanAlbums, useScanSummary } from "@/hooks/useScanRecords";
+import { retryScanChecks } from "@/lib/api";
+import { matchingAlbums, scanLimit } from "@/lib/reviewScope";
 import { claimFirstScan, clearFirstScan } from "@/lib/firstScan";
 import { nothingLeft } from "@/lib/reviewEmpty";
 import { cancelRunningScan, useScanActivity } from "@/lib/scanActivity";
 import { startScan } from "@/lib/scanSession";
-import { shownStatus, type ShownScanStatus } from "@/lib/scanStatus";
+import { shownStatus, type ScanFound, type ShownScanStatus } from "@/lib/scanStatus";
+import { reviewUrl } from "@/lib/reviewLinks";
 
 const DISMISSED_KEY = "mm.library.dismissedScan";
 
@@ -30,8 +34,43 @@ function readDismissed(): number | null {
   }
 }
 
+// Kept across launches: the summary is the same after a restart.
+const DISMISSED_SCANS_KEY = "mm.library.dismissedScans";
+
+function readDismissedScans(): string[] {
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(DISMISSED_SCANS_KEY) ?? "[]");
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function useDismissedScans() {
+  const [ids, setIds] = useState(readDismissedScans);
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === DISMISSED_SCANS_KEY) setIds(readDismissedScans());
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+  const add = (more: readonly string[]) => {
+    const next = [...ids.filter((i) => !more.includes(i)), ...more].slice(-40);
+    setIds(next);
+    try {
+      localStorage.setItem(DISMISSED_SCANS_KEY, JSON.stringify(next));
+    } catch {
+      // Dismissed for this mount only.
+    }
+  };
+  return [ids, add] as const;
+}
+
 export interface ShownScan extends ShownScanStatus {
   dismiss: () => void;
+  /** The record, or its albums, are still being read. */
+  pending: boolean;
 }
 
 export function useScanStatus(input: {
@@ -56,6 +95,34 @@ export function useScanStatus(input: {
     checkRunning: checks ? checks.some((c) => c.last_run?.status === "running") : null,
   });
   const [dismissed, setDismissed] = useState(readDismissed);
+  const [dismissedScans, dismissScans] = useDismissedScans();
+
+  const summary = useScanSummary();
+  const { scan, checks: scanChecks, latest } = summary.data ?? {};
+  // Until the record of the scan that just ended is read, what is held is
+  // about an earlier one.
+  const behind = record.phase === "done" && record.scanId !== null && latest?.id !== record.scanId;
+  const scanNew = useScanAlbums(scan && scan.counts.new > 0 && !scan.firstScan ? scan.id : null);
+  const only = scan ? scanLimit(scan.id, scanNew) : null;
+  const needReview = !scan
+    ? null
+    : scan.counts.new === 0
+      ? 0
+      : scanNew?.state === "ok" && review.snapshot && only
+        ? matchingAlbums(review.snapshot.albums, review.snapshot.groups, { kind: "all" }, only).length
+        : null;
+  const found: ScanFound | null =
+    scan && scanChecks && latest && !behind
+      ? {
+          scan,
+          latestId: latest.id,
+          state: scanChecks.state,
+          unfinished: scanChecks.incomplete.map(
+            (i) => checks?.find((c) => c.meta.id === i.check)?.meta.label ?? i.check,
+          ),
+          needReview,
+        }
+      : null;
   const shown = shownStatus({
     ...input,
     record,
@@ -68,11 +135,15 @@ export function useScanStatus(input: {
     },
     firstScan: record.phase === "done" && claimFirstScan(record.endedAt),
     dismissed,
+    found,
+    dismissedScans,
   });
   return {
     ...shown,
+    pending: (behind && !summary.isError && (latest ? true : summary.isFetching)) || scanNew?.state === "loading",
     dismiss: () => {
       clearFirstScan();
+      if (shown.dismissIds) dismissScans(shown.dismissIds);
       setDismissed(record.endedAt);
       try {
         sessionStorage.setItem(DISMISSED_KEY, String(record.endedAt));
@@ -93,11 +164,15 @@ const QUIET =
  * changes with every finding fixed or album removed, and a later check sweep
  * brings "checking" back; none of that is news about the scan.
  */
-function useAnnouncement({ kind, headline, detail }: ShownScan): { headline: string; detail: string } {
+function useAnnouncement({ kind, headline, detail, announceKey, pending }: ShownScan): {
+  headline: string;
+  detail: string;
+} {
   const [text, setText] = useState({ headline: "", detail: "" });
   const said = useRef<Set<string> | null>(null);
   const last = useRef(kind);
   useEffect(() => {
+    if (pending) return;
     // A status already there when the page is opened is read, not announced.
     const opening = said.current === null;
     if (said.current === null || (kind === "scanning" && last.current !== "scanning")) said.current = new Set();
@@ -112,10 +187,16 @@ function useAnnouncement({ kind, headline, detail }: ShownScan): { headline: str
     const saved = kind === "checking" || kind === "complete";
     const newHeadline = once(saved ? "saved" : kind === "scanning" ? headline : kind, headline);
     const newDetail = once(`${kind} detail`, detail);
+    if (announceKey && kind !== "none" && kind !== "scanning") {
+      // Read from the record: once per scan and check state, whole.
+      const words = once(announceKey, headline);
+      if (words !== null) setText({ headline: words, detail: detail ?? "" });
+      return;
+    }
     if (kind === "none") setText({ headline: "", detail: "" });
     else if (newHeadline !== null) setText({ headline: newHeadline, detail: newDetail ?? "" });
     else if (newDetail !== null) setText((t) => ({ ...t, detail: newDetail }));
-  }, [kind, headline, detail]);
+  }, [kind, headline, detail, announceKey, pending]);
   return text;
 }
 
@@ -131,6 +212,18 @@ export default function ScanStatus({
   // The empty folder is the page's own empty state; here it is only said.
   const hidden = kind === "none" || kind === "verified-empty";
   const announcement = useAnnouncement(shown);
+
+  const [retrying, setRetrying] = useState(false);
+  const retry = async (scanId: string) => {
+    setRetrying(true);
+    try {
+      await retryScanChecks(scanId);
+    } catch (err) {
+      toast.error("Couldn't retry the checks", { description: (err as Error).message });
+    } finally {
+      setRetrying(false);
+    }
+  };
 
   const scanAgain = async () => {
     const r = await startScan("scan-again");
@@ -191,10 +284,20 @@ export default function ScanStatus({
                 Cancel
               </button>
             )}
-            {action === "review" && (
-              <Link to="/review" onClick={clearFirstScan} className={BUTTON}>
-                Review findings
+            {shown.reviewNew && (
+              <Link to={reviewUrl({ scan: shown.reviewNew.id })} onClick={clearFirstScan} className={BUTTON}>
+                Review {shown.reviewNew.count} new {shown.reviewNew.count === 1 ? "album" : "albums"}
               </Link>
+            )}
+            {action === "review" && (
+              <Link to="/review" onClick={clearFirstScan} className={shown.reviewNew ? QUIET : BUTTON}>
+                {shown.reviewNew ? "Review everything" : "Review findings"}
+              </Link>
+            )}
+            {shown.retry && (
+              <button type="button" className={QUIET} disabled={retrying} onClick={() => void retry(shown.retry!)}>
+                Retry
+              </button>
             )}
             {action === "scan-again" && (
               <button type="button" className={BUTTON} onClick={() => void scanAgain()}>

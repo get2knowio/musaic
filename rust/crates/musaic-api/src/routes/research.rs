@@ -17,6 +17,7 @@ use tokio::sync::oneshot;
 use crate::http::{ApiError, ApiResult, blocking, ok_value};
 use crate::lax::{err, parse_json_body, unprocessable};
 use crate::render::research as render;
+use crate::routes::batches::refuse_empty_scan;
 use crate::sse;
 use crate::state::AppState;
 
@@ -147,21 +148,28 @@ fn filter(value: Option<&Value>) -> Result<Filter, ApiError> {
     })
 }
 
-fn scope(value: Option<&Value>) -> Result<Scope, ApiError> {
+/// The scope, and the scan that limits it (`matching` and `selected` only).
+fn scope(value: Option<&Value>) -> Result<(Scope, Option<String>), ApiError> {
     let loc = ["scope"];
-    let any = object(value, &loc, &["kind", "filter", "album_ids", "album_id"])?;
+    let any = object(
+        value,
+        &loc,
+        &["kind", "filter", "album_ids", "album_id", "scan"],
+    )?;
+    let scan = text(any, &loc, "scan")?;
+    refuse_empty_scan(scan.as_deref())?;
     // Each kind takes its own key and no other.
-    Ok(match required_text(any, &loc, "kind")?.as_str() {
+    let scope = match required_text(any, &loc, "kind")?.as_str() {
         "all" => {
             object(value, &loc, &["kind"])?;
             Scope::All
         }
         "matching" => {
-            let map = object(value, &loc, &["kind", "filter"])?;
+            let map = object(value, &loc, &["kind", "filter", "scan"])?;
             Scope::Matching(filter(map.get("filter"))?)
         }
         "selected" => {
-            let map = object(value, &loc, &["kind", "album_ids"])?;
+            let map = object(value, &loc, &["kind", "album_ids", "scan"])?;
             Scope::Selected(
                 texts(map, &loc, "album_ids")?
                     .ok_or_else(|| wrong("missing", &["scope", "album_ids"], "Field required"))?,
@@ -178,10 +186,12 @@ fn scope(value: Option<&Value>) -> Result<Scope, ApiError> {
                 "Input should be 'all', 'matching', 'selected' or 'album'",
             ));
         }
-    })
+    };
+    Ok((scope, scan))
 }
 
-/// `POST /api/research/preview`: `{scope, offset?, limit?, compare_with?, rows_of?}`.
+/// `POST /api/research/preview`: `{scope, offset?, limit?, compare_with?, rows_of?}`,
+/// a matching or selected scope with `scan?`.
 pub async fn preview(State(st): State<AppState>, body: Bytes) -> ApiResult {
     let body = parse_json_body(&body)?;
     let map = object(
@@ -189,12 +199,14 @@ pub async fn preview(State(st): State<AppState>, body: Bytes) -> ApiResult {
         &[],
         &["scope", "offset", "limit", "compare_with", "rows_of"],
     )?;
+    let (scope, scan) = scope(map.get("scope"))?;
     let request = PreviewRequest {
-        scope: scope(map.get("scope"))?,
+        scope,
         offset: count(map, "offset")?.unwrap_or(0),
         limit: count(map, "limit")?,
         compare_with: text(map, &[], "compare_with")?,
         rows_of: texts(map, &[], "rows_of")?.unwrap_or_default(),
+        scan,
     };
     blocking(move || ok_value(render::preview(&st.ops().research().preview(&request)?))).await?
 }

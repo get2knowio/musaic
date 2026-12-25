@@ -80,6 +80,35 @@ pub fn forget_check(conn: &Connection, check_id: &str) -> Result<usize> {
     Ok(conn.execute("DELETE FROM check_inputs WHERE check_id = ?1", [check_id])?)
 }
 
+/// A save found `album_ids` new in `library_path`: nothing recorded about them
+/// stands. A row can survive the removal of its album until the sweep prunes
+/// it, and the same folder coming back has the same id and digest, so the
+/// sweep would take it as checked; so would a whole-library row, whose digest
+/// is the one it was when the album was there before.
+pub(crate) fn forget_new_albums(
+    conn: &Connection,
+    library_path: &str,
+    album_ids: &[&str],
+) -> Result<()> {
+    if album_ids.is_empty() {
+        return Ok(());
+    }
+    // In chunks: `album_id` is not the key's first column, so each statement
+    // reads the whole table, which one per album could not afford.
+    for chunk in album_ids.chunks(500) {
+        let marks = vec!["?"; chunk.len()].join(",");
+        conn.execute(
+            &format!("DELETE FROM check_inputs WHERE album_id IN ({marks})"),
+            rusqlite::params_from_iter(chunk),
+        )?;
+    }
+    conn.execute(
+        "DELETE FROM check_inputs WHERE album_id = '' AND library_path = ?1",
+        [library_path],
+    )?;
+    Ok(())
+}
+
 /// Remove album rows whose album no longer exists (deleted, or renamed to a
 /// new id). Missing albums keep theirs: their rows are still in `albums`.
 pub fn prune_orphans(conn: &Connection) -> Result<usize> {

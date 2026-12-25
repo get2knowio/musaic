@@ -9,7 +9,7 @@
 //! incomplete; no such run is still running. A later change to the album
 //! does not reopen it: the runs are judged, not their inputs.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use musaic_checks::{CheckError, Registry};
 use musaic_db::findings::{self, EndedRun};
@@ -60,12 +60,36 @@ pub struct Conditions<'a> {
     pub fingerprints_coming: bool,
 }
 
-/// Whether a run looked at the album.
-fn covers(run: &EndedRun, list: &Option<HashSet<String>>, whole: bool, album: &str) -> bool {
-    whole
-        || run.scope == "all"
-        || run.scope == "incremental"
-        || list.as_ref().is_some_and(|l| l.contains(album))
+/// For each album, the newest of `runs` (newest first) that looked at it.
+/// Read run by run, not album by album: a large library has thousands of runs
+/// of one album each.
+fn newest_covering<'r>(
+    runs: &'r [(EndedRun, Option<HashSet<String>>)],
+    check_id: &str,
+    whole: bool,
+    albums: &[String],
+) -> Vec<Option<&'r EndedRun>> {
+    let mut found = vec![None; albums.len()];
+    let mut open: HashMap<&str, usize> = (albums.iter().enumerate())
+        .map(|(i, a)| (a.as_str(), i))
+        .collect();
+    for (run, list) in runs.iter().filter(|(r, _)| r.check_id == check_id) {
+        if open.is_empty() {
+            break;
+        }
+        if whole || run.scope == "all" || run.scope == "incremental" {
+            for (_, i) in open.drain() {
+                found[i] = Some(run);
+            }
+        } else if let Some(list) = list {
+            for album in list {
+                if let Some(i) = open.remove(album.as_str()) {
+                    found[i] = Some(run);
+                }
+            }
+        }
+    }
+    found
 }
 
 /// What is known about an album's fingerprints.
@@ -127,19 +151,22 @@ pub fn state(
         let Some(check) = registry.get(meta.id) else {
             continue;
         };
-        let whole = check.sees_whole_library();
+        let newest = newest_covering(&runs, meta.id, check.sees_whole_library(), albums);
         let mut reason = None;
-        for album in albums {
-            let newest = runs
-                .iter()
-                .find(|(r, list)| r.check_id == meta.id && covers(r, list, whole, album));
+        for (album, newest) in albums.iter().zip(newest) {
             let verdict = match newest {
                 None => None,
-                Some((r, _)) if !r.completed => Some(CheckReason::Failed),
-                Some((r, _)) if r.unevaluated.iter().any(|a| a == album) => {
+                Some(r) if !r.completed => Some(CheckReason::Failed),
+                Some(r) if r.unevaluated.iter().any(|a| a == album) => {
                     Some(CheckReason::NotEvaluated)
                 }
-                Some((r, _)) => {
+                Some(r) => {
+                    // Times are whole seconds, so a fingerprint written in the
+                    // second the run started counts as covered: taking it as
+                    // newer could leave the answer running for good, when the
+                    // run did see it and nothing reruns it. If the run missed
+                    // it, its recorded inputs differ, the background sweep runs
+                    // the check again, and the answer was early by that long.
                     if check.reads_fingerprints() {
                         let f = fingerprints(conn, album)?;
                         running |= (at.fingerprints_coming && f.lacking)

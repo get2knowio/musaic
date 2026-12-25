@@ -45,9 +45,10 @@ option and is open to being overruled.
   difference is not a change. An edit the catalog does not record (a track's title only,
   or a cover replaced by one of the same shape) is not noticed (a known limit).
 - Q: How long is a scan's record kept, and which one does the summary show? → A: The
-  summary shows the most recent committed scan of the current library. That includes the
-  scan the app runs at every launch, which usually finds nothing and so replaces the
-  earlier summary. Activity still offers "Review new" for earlier scans. Kept are the
+  summary shows the most recent committed scan of the current library that listed at
+  least one album, and says so when a later scan found nothing: the scan the app runs at
+  every launch usually finds nothing, and it must not hide what the one before found.
+  Activity still offers "Review new" for earlier scans. Kept are the
   newest record and the 20 newest that list at least one album, so launches that find
   nothing never push out a scan that found something; older ones are removed and their
   links ask for a reset.
@@ -85,9 +86,8 @@ and bring back two Missing folders; scan. The summary reads 3 new, 1 changed, 2 
    offers no "Review new" action.
 3. **Given** a scan that was aborted, cancelled or failed, **Then** there is no summary
    for it, no folder is marked Missing by it, and nothing follows it.
-4. **Given** the app restarts, **Then** the summary of the last committed scan is the
-   same as before the restart, until the scan run at launch commits; then it is that
-   scan's.
+4. **Given** the app restarts, **Then** the summary of the last committed scan that found
+   something is the same, also after the scan run at launch has found nothing.
 
 ---
 
@@ -192,7 +192,8 @@ snapshot, or change the library folder: A's link lists nothing and asks for a re
 **The summary**
 
 - **FR-008**: The summary MUST read from the record of the most recent committed scan of
-  the current library and MUST be the same after a restart.
+  the current library that listed an album (the most recent one when none did), MUST say
+  when a later scan found nothing new or changed, and MUST be the same after a restart.
 - **FR-009**: It MUST show new, changed, returned and missing counts separately, and the
   number of new albums needing review, always worded as "new".
 - **FR-010**: The total number of items in Review MUST remain shown and MUST be the same

@@ -3,6 +3,8 @@
  * contracts/scan-status.md). Pure: the first row that matches wins.
  */
 import type { ScanActivity } from "@/lib/scanActivity";
+import { countsText, scanTime } from "@/lib/scanSummary";
+import type { ScanCheckState, ScanRecordInfo } from "@/lib/types";
 
 export type ScanStatusKind =
   | "none"
@@ -25,6 +27,26 @@ export interface ShownScanStatus {
   progress: string | null;
   action: ScanStatusAction | null;
   dismissible: boolean;
+  /** The limited view to offer: a scan and how many of its new albums need review. */
+  reviewNew?: { id: string; count: number } | null;
+  /** The scan whose incomplete checks can be run again. */
+  retry?: string | null;
+  /** The scans that Dismiss dismisses: every one the status names. */
+  dismissIds?: string[];
+  /** What is announced once; the counts may move under it. */
+  announceKey?: string;
+}
+
+/** The record the status reads from (spec 018). */
+export interface ScanFound {
+  scan: ScanRecordInfo;
+  /** The newest scan, which may have found nothing. */
+  latestId: string;
+  state: ScanCheckState;
+  /** The names of the checks that did not finish. */
+  unfinished: string[];
+  /** New albums Review lists; null while not known. */
+  needReview: number | null;
 }
 
 export interface ScanStatusInput {
@@ -42,6 +64,9 @@ export interface ScanStatusInput {
   /** The `endedAt` of the scan whose status was dismissed. */
   dismissed: number | null;
   folder: string;
+  found?: ScanFound | null;
+  /** Scans whose summary was dismissed. */
+  dismissedScans?: readonly string[];
 }
 
 const NONE: ShownScanStatus = {
@@ -67,6 +92,82 @@ function waiting({ albums: a, requests: r, atLeast }: ScanStatusInput["review"])
 }
 
 const sentence = (s: string) => s.replace(/\.?\s*$/, ".");
+
+/** "1 needs review", worded as the checks allow. */
+function needText({ needReview: n, state }: ScanFound): string | null {
+  if (n === null) return null;
+  const words = n === 0 ? "none needs review" : `${n} ${n === 1 ? "needs" : "need"} review`;
+  if (state === "running") return `${words} so far`;
+  if (state === "incomplete") return n === 0 ? `${words} of those checked` : `at least ${words}`;
+  return words;
+}
+
+/**
+ * The status read from a scan's record; null where the record has nothing to
+ * say, and the caller's words stand.
+ */
+function fromRecord(input: ScanStatusInput, found: ScanFound): ShownScanStatus {
+  const { record, review } = input;
+  const { scan } = found;
+  const dismissed = input.dismissedScans ?? [];
+  const later = found.latestId !== scan.id;
+  const waits = waiting(review);
+  const toReview = review.albums + review.requests > 0 ? ("review" as const) : null;
+  const empty = "Nothing new or changed in the last scan.";
+
+  if (dismissed.includes(scan.id)) {
+    // Only a scan that has just ended and found nothing is still news.
+    if (!later || record.phase !== "done" || dismissed.includes(found.latestId)) return NONE;
+    return {
+      ...NONE,
+      kind: "complete",
+      headline: empty,
+      detail: waits,
+      action: toReview,
+      dismissible: true,
+      reviewNew: null,
+      dismissIds: [found.latestId],
+      announceKey: `scan:${found.latestId}`,
+    };
+  }
+
+  const counts = scan.firstScan ? null : countsText(scan.counts, needText(found));
+  // After a restart, a scan with nothing in it is no news.
+  if (record.phase === "idle" && !scan.firstScan && !counts) return NONE;
+
+  const running = !scan.firstScan && scan.counts.new > 0 && found.state === "running";
+  const incomplete = !scan.firstScan && scan.counts.new > 0 && found.state === "incomplete";
+  const added = scan.counts.new;
+  const headline = scan.firstScan
+    ? `First scan complete: ${albums(added)} added.`
+    : later
+      ? empty
+      : (counts ?? "Nothing new or changed.");
+  const detail = [
+    later && counts ? `${scanTime(scan.committedAt)}: ${counts}.` : null,
+    record.phase === "done" && record.skipped > 0
+      ? `${record.skipped} ${record.skipped === 1 ? "item was" : "items were"} skipped: not valid text in the name (see the app's log).`
+      : null,
+    running ? "Checks are still running for the new albums, so the count is not final." : null,
+    incomplete ? `Could not finish: ${found.unfinished.join(", ")}.` : null,
+    waits,
+  ]
+    .filter(Boolean)
+    .join(" ");
+  return {
+    ...NONE,
+    kind: record.phase === "done" && record.skipped > 0 ? "partial" : running ? "checking" : "complete",
+    headline,
+    detail: detail || null,
+    action: toReview,
+    dismissible: true,
+    // The albums it opens: those with something to review.
+    reviewNew: !scan.firstScan && found.needReview ? { id: scan.id, count: found.needReview } : null,
+    retry: incomplete ? scan.id : null,
+    dismissIds: later ? [scan.id, found.latestId] : [scan.id],
+    announceKey: `scan:${found.latestId}:${found.state}`,
+  };
+}
 
 export function shownStatus(input: ScanStatusInput): ShownScanStatus {
   const { record, albumCount, review } = input;
@@ -133,6 +234,7 @@ export function shownStatus(input: ScanStatusInput): ShownScanStatus {
       action: "choose-folder",
     });
   }
+  if (input.found) return fromRecord(input, input.found);
   if (record.phase !== "done") return NONE;
   if (input.dismissed !== null && input.dismissed === record.endedAt) return NONE;
 

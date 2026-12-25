@@ -26,7 +26,8 @@ Fixture for the migration test: `rust/testdata/db/v27-scans.db`, written at sche
 by kind, `current` (library path and epoch match now), and the four lists. No face renders
 the library path.
 
-**Summary** (`scan.summary`): the latest current record without its lists, plus `checks`:
+**Summary** (`scan.summary`): the latest current record that listed an album (else the latest)
+without its lists, `latest` (id and time of the newest current record), and `checks`:
 `final | running | incomplete` with each incomplete check and why (`failed`,
 `not_evaluated`, `needs_network`). The number of new albums needing review is not here: the
 UI counts it from the held Review answer.

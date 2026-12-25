@@ -455,3 +455,47 @@ async fn a_batch_is_approved_read_and_dismissed() {
     assert_eq!(r.status, 403, "{}", r.text());
     assert_eq!(r.json()["code"], "manual_mode");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_batch_can_be_limited_to_a_scan() {
+    let w = world().await;
+    let r = w.ask("GET", "/api/scan/summary", None).await;
+    let scan = r.json()["scan"]["id"].as_str().unwrap().to_string();
+    let c = musaic_db::open_connection(w.state.db_path()).unwrap();
+    c.execute(
+        "DELETE FROM scan_commit_albums WHERE album_id <> ?1",
+        [w.id(TIDES)],
+    )
+    .unwrap();
+
+    let both = json!({"scope": "selection", "album_ids": [w.id(TIDES), w.id(SUNDAY)]});
+    // Without the key the request answers as before.
+    let r = w.prepare(both.clone()).await;
+    assert_eq!(r.status, 201, "{}", r.text());
+    assert_eq!(r.json()["member_count"], 2);
+    assert_eq!(r.json()["scope"]["label"], "Selected");
+
+    let r = w
+        .prepare(json!({"scope": "selection", "album_ids": [w.id(TIDES)], "scan": scan}))
+        .await;
+    assert_eq!(r.status, 201, "{}", r.text());
+    assert_eq!(r.json()["member_count"], 1);
+    w.no_path(&r);
+
+    let mut outside = both.clone();
+    outside["scan"] = json!(scan);
+    let r = w.prepare(outside).await;
+    assert_eq!(r.status, 422, "{}", r.text());
+
+    let mut empty = both.clone();
+    empty["scan"] = json!("");
+    let r = w.prepare(empty).await;
+    assert_eq!(r.status, 400, "{}", r.text());
+
+    let mut unknown = both.clone();
+    unknown["scan"] = json!("no-such-scan");
+    let r = w.prepare(unknown).await;
+    assert_eq!(r.status, 410, "{}", r.text());
+    assert_eq!(r.json()["code"], "scan_gone");
+    w.no_path(&r);
+}

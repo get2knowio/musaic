@@ -9,6 +9,8 @@
 //!
 //! [`Gone`]: OpError::Gone
 
+use std::collections::BTreeSet;
+
 use musaic_db::scan_commits;
 pub use musaic_db::scan_commits::{Counts as ScanCounts, Kind as ScanKind, ScanRecord};
 use musaic_services::scan_checks::{self, Conditions};
@@ -22,6 +24,9 @@ use super::scan::Scan;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScanSummary {
     pub record: ScanRecord,
+    /// The newest current record: `record`, or a later scan that listed no
+    /// album.
+    pub latest: ScanRecord,
     pub checks: ScanChecks,
 }
 
@@ -93,6 +98,26 @@ impl Scan<'_> {
         }
     }
 
+    /// The albums a view limited to the scan `id` may name: its new albums,
+    /// read on `conn`. Refused as [`Scan::record`] is; `InvalidInput` for an
+    /// empty id.
+    pub(super) fn new_album_set(
+        &self,
+        conn: &Connection,
+        id: &str,
+    ) -> Result<BTreeSet<String>, OpError> {
+        if id.is_empty() {
+            return Err(OpError::InvalidInput {
+                field: "scan".into(),
+                message: "Name a scan.".into(),
+            });
+        }
+        self.current(conn, id)?;
+        Ok(scan_commits::albums(conn, id, ScanKind::New)?
+            .into_iter()
+            .collect())
+    }
+
     /// How far the checks on the record's Present new albums are, and those
     /// albums.
     fn checks_of(
@@ -115,18 +140,26 @@ impl Scan<'_> {
         Ok((state, new))
     }
 
-    /// The latest current record with its check state; `None` before the
-    /// first scan of this library, and after a restore or a change of folder.
+    /// The latest current record whose scan listed an album (else the latest),
+    /// with its check state, so the scan at every launch does not hide what the
+    /// one before found; `None` before the first scan of this library, and
+    /// after a restore or a change of folder.
     pub fn summary(&self) -> Result<Option<ScanSummary>, OpError> {
         let Some(library) = self.resolved_library() else {
             return Ok(None);
         };
         let conn = self.conn()?;
-        let Some(record) = scan_commits::latest_current(&conn, &library)? else {
+        let Some(latest) = scan_commits::latest_current(&conn, &library)? else {
             return Ok(None);
         };
+        let record = scan_commits::latest_listing_current(&conn, &library)?
+            .unwrap_or_else(|| latest.clone());
         let (checks, _) = self.checks_of(&conn, &record)?;
-        Ok(Some(ScanSummary { record, checks }))
+        Ok(Some(ScanSummary {
+            record,
+            latest,
+            checks,
+        }))
     }
 
     /// Every kept record, newest first, of every library.

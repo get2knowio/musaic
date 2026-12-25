@@ -20,6 +20,8 @@ import type { PlaceProps } from "@/components/VirtualAlbums";
 import { panelFillsRow } from "@/components/DetailSheet/layout";
 import { albumOpenedFrom, isRememberedLibraryUrl } from "@/hooks/useRememberedLibraryUrl";
 import { useChecks } from "@/hooks/useChecks";
+import { useScanRecords } from "@/hooks/useScanRecords";
+import { scanTime } from "@/lib/scanSummary";
 import { reviewViewName } from "@/lib/reviewLinks";
 import {
   allAlbumsUrl,
@@ -158,8 +160,17 @@ export default function LibraryPage() {
     [albumId, location.key],
   );
   const { data: checks = [] } = useChecks();
+  // A view limited to a scan is named by the scan's time.
+  const { data: records } = useScanRecords(!!openedFrom?.includes("scan="));
   const returnLabel = openedFrom
-    ? `Back to ${originName(openedFrom, (id) => checks.find((c) => c.meta.id === id)?.meta.label ?? id)}`
+    ? `Back to ${originName(
+        openedFrom,
+        (id) => checks.find((c) => c.meta.id === id)?.meta.label ?? id,
+        (id) => {
+          const at = records?.records?.find((r) => r.id === id)?.committedAt;
+          return at ? scanTime(at) : null;
+        },
+      )}`
     : undefined;
   const closePanel = useCallback(() => {
     if (!albumId) return;
@@ -624,11 +635,15 @@ function keepAlbum(here: string, next: string): string {
 }
 
 /** The name of the page an album was opened from, for "Back to …". */
-function originName(from: string, checkLabel: (id: string) => string): string {
+function originName(
+  from: string,
+  checkLabel: (id: string) => string,
+  scanName: (id: string) => string | null,
+): string {
   const q = from.indexOf("?");
   const pathname = q >= 0 ? from.slice(0, q) : from;
   const search = q >= 0 ? from.slice(q) : "";
-  if (pathname.startsWith("/review")) return reviewViewName(search, checkLabel) ?? "Review";
+  if (pathname.startsWith("/review")) return reviewViewName(search, checkLabel, scanName) ?? "Review";
   if (pathname.startsWith("/settings")) return "Settings";
   return "previous page";
 }

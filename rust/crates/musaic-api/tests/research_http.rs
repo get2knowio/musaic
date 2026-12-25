@@ -432,3 +432,59 @@ async fn a_preview_compared_with_an_earlier_one_says_what_changed() {
     assert_eq!(rows.as_array().unwrap().len(), 1);
     assert_eq!(rows[0]["album_id"], "a1");
 }
+
+#[tokio::test]
+async fn research_can_be_limited_to_a_scan() {
+    let w = world(3).await;
+    assistant(&w, "Helper");
+    let c = musaic_db::open_connection(w.st.app().db_path()).unwrap();
+    let library = musaic_scan::py_resolve(std::path::Path::new(&w.st.app().library_dir().unwrap()))
+        .to_string_lossy()
+        .into_owned();
+    let epoch = musaic_db::delegated_work::epoch(&c).unwrap();
+    c.execute(
+        "INSERT INTO scan_commits (id, library_path, library_epoch, committed_at, first_scan, \
+         album_count, new_count, changed_count, returned_count, missing_count, \
+         last_check_run_id) VALUES ('s1', ?1, ?2, 't', 0, 1, 1, 0, 0, 0, 0)",
+        [library, epoch],
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO scan_commit_albums (scan_id, album_id, kind) VALUES ('s1', 'a2', 'new')",
+        [],
+    )
+    .unwrap();
+
+    let ask = |scope: Value| {
+        let app = w.app.clone();
+        async move {
+            let body = json!({ "scope": scope });
+            call(&app, "POST", "/api/research/preview", Some(&body)).await
+        }
+    };
+    let filter = json!({"kind": "all"});
+    let got = ask(json!({"kind": "selected", "album_ids": ["a2"], "scan": "s1"})).await;
+    assert_eq!(got.status, 200, "{}", got.text());
+    assert_eq!(got.json()["albums"], 1);
+    let got = ask(json!({"kind": "matching", "filter": filter, "scan": "s1"})).await;
+    assert_eq!(got.status, 200, "{}", got.text());
+    // Without the key the same requests answer as before.
+    let got = ask(json!({"kind": "selected", "album_ids": ["a1", "a2"]})).await;
+    assert_eq!(got.json()["albums"], 2, "{}", got.text());
+
+    let got = ask(json!({"kind": "selected", "album_ids": ["a1"], "scan": "s1"})).await;
+    assert_eq!(got.status, 422, "{}", got.text());
+    let got = ask(json!({"kind": "selected", "album_ids": ["a2"], "scan": ""})).await;
+    assert_eq!(got.status, 400, "{}", got.text());
+    let got = ask(json!({"kind": "selected", "album_ids": ["a2"], "scan": "nope"})).await;
+    assert_eq!(got.status, 410, "{}", got.text());
+    assert_eq!(got.json()["code"], "scan_gone");
+    // The whole library and one album take no scan.
+    for scope in [
+        json!({"kind": "all", "scan": "s1"}),
+        json!({"kind": "album", "album_id": "a2", "scan": "s1"}),
+    ] {
+        let got = ask(scope.clone()).await;
+        assert_eq!(got.status, 422, "{scope}: {}", got.text());
+    }
+}

@@ -254,6 +254,92 @@ fn numbers(p: &BatchPage) -> (usize, usize, usize, usize) {
     (t.albums, t.changes, t.music_files, t.cover_files)
 }
 
+impl World {
+    /// Make the latest scan's record list exactly `titles` as new.
+    fn scan_with_new(&self, titles: &[&str]) -> String {
+        let id = self.app.ops().scan().summary().unwrap().unwrap().record.id;
+        let c = self.conn();
+        c.execute("DELETE FROM scan_commit_albums WHERE scan_id = ?1", [&id])
+            .unwrap();
+        for t in titles {
+            c.execute(
+                "INSERT INTO scan_commit_albums (scan_id, album_id, kind) VALUES (?1, ?2, 'new')",
+                [&id, &self.id(t)],
+            )
+            .unwrap();
+        }
+        id
+    }
+}
+
+fn scoped(request: PrepareBatch, scan: &str) -> PrepareBatch {
+    PrepareBatch {
+        scan: Some(scan.into()),
+        ..request
+    }
+}
+
+#[test]
+fn a_batch_limited_to_a_scan_holds_only_its_new_albums() {
+    let w = world();
+    let id = w.scan_with_new(&[TIDES, HORIZON, WEST]);
+
+    // Review has no row for Horizon; Sunday and Burn are old.
+    let open = w.prepare(&scoped(category("all_open"), &id));
+    assert_eq!(w.titles(&open), set([TIDES]));
+    assert!(open.scope.label.contains("new albums"), "{:?}", open.scope);
+
+    for kind in ["page", "selection"] {
+        let inside = PrepareBatch {
+            album_ids: vec![w.id(TIDES), w.id(WEST)],
+            ..scope(kind)
+        };
+        let p = w.prepare(&scoped(inside, &id));
+        assert_eq!(w.titles(&p), set([TIDES]), "{kind}");
+        let outside = PrepareBatch {
+            album_ids: vec![w.id(TIDES), w.id(SUNDAY)],
+            ..scope(kind)
+        };
+        let refused = w.app.ops().batches().prepare(&scoped(outside, &id));
+        assert!(
+            matches!(refused, Err(OpError::InvalidInput { .. })),
+            "{kind}: {refused:?}"
+        );
+    }
+
+    for bad in [scoped(scope("all"), &id), scoped(category("all_open"), "")] {
+        let refused = w.app.ops().batches().prepare(&bad);
+        assert!(
+            matches!(refused, Err(OpError::InvalidInput { .. })),
+            "{bad:?}: {refused:?}"
+        );
+    }
+    let unknown = w
+        .app
+        .ops()
+        .batches()
+        .prepare(&scoped(category("all_open"), "no-such-scan"));
+    assert!(
+        matches!(
+            unknown,
+            Err(OpError::Gone {
+                code: Some("scan_gone"),
+                ..
+            })
+        ),
+        "{unknown:?}"
+    );
+
+    // Prepared members are unchanged by a later scan.
+    let p = w.prepare(&scoped(category("all_open"), &id));
+    assert!(common::scan(&w.app, false).count() > 0);
+    settle(&w.app);
+    assert_eq!(
+        w.titles(&w.page(&p.id, &PageQuery::default())),
+        set([TIDES])
+    );
+}
+
 #[test]
 fn each_scope_names_its_own_members() {
     let w = world();

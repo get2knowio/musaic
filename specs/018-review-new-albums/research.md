@@ -71,7 +71,9 @@ clock. `drop_snapshot` (library folder change) keeps them: they are tied to the 
 **Decision**: `scan.record(id)` returns identity, library, commit time, first-scan mark,
 whether the record is current (epoch and library path match), and all four lists.
 `scan.records()` lists the current and kept records, newest first. `scan.summary()` returns
-the latest current record's counts and the check state for its new albums (D7). It does
+the counts of the latest current record that listed an album (else the latest) and the
+check state for its new albums (D7), and `latest`, the id and time of the newest current
+record. It does
 **not** return how many of them need review: that number would come from another read of
 Review than the one the UI holds, and the two could disagree on screen. The UI counts the
 held `["review"]` answer against the record's ids with the matching rule both sides share.

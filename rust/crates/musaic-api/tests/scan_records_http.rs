@@ -64,7 +64,7 @@ async fn the_routes_answer_the_record_and_no_path() {
     let r = call(&app, "GET", "/api/scan/summary", None).await;
     assert_eq!(
         (r.status, r.json()),
-        (200, json!({"scan": null, "checks": null}))
+        (200, json!({"scan": null, "checks": null, "latest": null}))
     );
     let r = call(&app, "GET", "/api/scan/records", None).await;
     assert_eq!((r.status, r.json()), (200, json!({"records": []})));
@@ -85,7 +85,7 @@ async fn the_routes_answer_the_record_and_no_path() {
     assert_eq!(summary.status, 200, "{}", summary.text());
     no_path(&summary.text());
     let summary = summary.json();
-    assert_eq!(keys(&summary), ["checks", "scan"]);
+    assert_eq!(keys(&summary), ["checks", "latest", "scan"]);
     let record = &summary["scan"];
     assert_eq!(
         keys(record),
@@ -105,6 +105,10 @@ async fn the_routes_answer_the_record_and_no_path() {
         ]})
     );
     let id = record["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        summary["latest"],
+        json!({"id": id, "committedAt": record["committedAt"]})
+    );
 
     // The done event names the record, live and followed again from 0.
     assert_eq!(live["scan_id"], id.as_str());

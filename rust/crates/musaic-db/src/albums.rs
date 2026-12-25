@@ -506,6 +506,11 @@ pub fn save_snapshot_keeping(
         )
         .filter(|(id, _)| listed.insert(*id))
         .collect();
+    let new: Vec<&str> = (kinds.iter())
+        .filter(|(_, kind)| *kind == Kind::New)
+        .map(|(id, _)| *id)
+        .collect();
+    crate::check_inputs::forget_new_albums(&tx, library_dir, &new)?;
     let (scan_id, counts) = scan_commits::insert(
         &tx,
         &scan_commits::NewRecord {

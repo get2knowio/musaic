@@ -261,6 +261,7 @@ fn preview(w: &AgentWorld) -> Preview {
             limit: None,
             compare_with: None,
             rows_of: Vec::new(),
+            scan: None,
         })
         .unwrap()
 }

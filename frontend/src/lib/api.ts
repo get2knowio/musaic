@@ -6,6 +6,9 @@
 import type { CleanupMode } from "./types";
 import type {
   Album,
+  ListedScanRecord,
+  ScanChecksInfo,
+  ScanSummaryResponse,
   AlbumBatch,
   AlbumBatchDetail,
   AlbumSave,
@@ -1531,3 +1534,25 @@ export function getClaudeDesktopStatus(): Promise<ClaudeDesktopStatus> {
 
 /** The skill as a zip; the desktop window saves it like the database backup. */
 export const SKILL_ARCHIVE_URL = "/api/agent/skill-archive";
+
+// --- What a scan found (spec 018) ---
+
+export function getScanSummary(signal?: AbortSignal): Promise<ScanSummaryResponse> {
+  return request("/api/scan/summary", { signal });
+}
+
+export function getScanRecords(signal?: AbortSignal): Promise<{ records: ListedScanRecord[] }> {
+  return request("/api/scan/records", { signal });
+}
+
+export function getScanRecordAlbums(
+  id: string,
+  kind: "new" | "changed" | "returned" | "missing",
+  signal?: AbortSignal,
+): Promise<{ scanId: string; kind: string; albumIds: string[] }> {
+  return request(`/api/scan/records/${encodeURIComponent(id)}/albums?kind=${kind}`, { signal });
+}
+
+export function retryScanChecks(id: string): Promise<{ ran: string[]; checks: ScanChecksInfo }> {
+  return request(`/api/scan/records/${encodeURIComponent(id)}/retry-checks`, { method: "POST" });
+}

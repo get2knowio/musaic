@@ -34,7 +34,7 @@ docs/                    design notes (desktop.md: the shell, packaging, quittin
 |---|---|
 | `musaic-core` | Shared primitives: album ids (first 16 hex chars of the SHA-1 of the album's resolved path), config (`config.json`, config dir), the album-field accessors, Python-compatible string helpers the stored data depends on |
 | `musaic-log` | Small logging facade for the lower crates; `musaic-app` installs the sink that writes `server.log` |
-| `musaic-db` | Opens, creates and migrates the SQLite database (schema v27; a v16 file from the Python app is backed up, then migrated; a v17+ file is first copied to a snapshot at startup, `musaic-services/src/startup.rs`; v24 folds the old job table into the delegated-work store, keeping each old job as a `research_history` row; v25 marks a match the collector approved, `albums.mb_anchor_chosen`; v26 adds what each album's last lookup found (`local_attempts.rs`), a batch's origin and the digest a request was made from; v27 adds when a pairing last listened, `last_listened_at`); the albums "Research all" reads (`research_scope.rs`); all SQL for albums, findings, check inputs, fingerprints, tags, backups and snapshots, delegated work and its batches (`delegated_work.rs`, `work_batches`), the one consistent read behind Review (`review.rs`), and for folding the rows of a multi-disc set into one (`merge.rs`) |
+| `musaic-db` | Opens, creates and migrates the SQLite database (schema v27; a v16 file from the Python app is backed up, then migrated; a v17+ file is first copied to a snapshot at startup, `musaic-services/src/startup.rs`; v24 folds the old job table into the delegated-work store, keeping each old job as a `research_history` row; v25 marks a match the collector approved, `albums.mb_anchor_chosen`; v26 adds what each album's last lookup found (`local_attempts.rs`), a batch's origin and the digest a request was made from; v27 adds when a pairing last listened, `last_listened_at`; v28 adds what each committed scan found, `scan_commits.rs`, and which albums a check run could not look at); the albums "Research all" reads (`research_scope.rs`); all SQL for albums, findings, check inputs, fingerprints, tags, backups and snapshots, delegated work and its batches (`delegated_work.rs`, `work_batches`), the one consistent read behind Review (`review.rs`), and for folding the rows of a multi-disc set into one (`merge.rs`) |
 | `musaic-secrets` | API keys in the OS keyring (`keyring` crate), the one-time move of keys out of the settings table, the in-memory test store |
 | `musaic-scan` | Library scanner: finds album folders, parses `Artist - Album [FLAC]` names, reads FLAC metadata into album rows |
 | `musaic-tags` | FLAC mutation primitives: Vorbis comment writes, cover embed, `cover.jpg` sidecar, the per-file apply steps |
@@ -45,7 +45,7 @@ docs/                    design notes (desktop.md: the shell, packaging, quittin
 | `musaic-resolve` | The metadata resolver rules as pure functions: AcoustID vote, name search acceptance, tracklist alignment, similarity; the comparison of held editions with the files on disk (`compare.rs`) |
 | `musaic-events` | In-process event bus, the post-scan / bulk-run guard flags, the subscriber catalog, the SSE relay core |
 | `musaic-checks` | Health-check framework: `Check` trait, registry of the eight checks, findings runner, post-scan reruns, the inputs digest each completed run records (`inputs.rs`) |
-| `musaic-services` | Synchronous services: the album apply pipeline, library scan, fingerprinting and its pool, the background check sweep, analysis (BPM / ReplayGain), check fixes, library operations, the multi-disc conversion (`multi_disc_convert.rs`; a set kept in several folders: `multi_disc_gather.rs`); the editions looked up this run, held in memory only (`editions.rs`), and the read-only plan of what approving would change, from each source (`change_plan.rs`); the record of each lookup attempt (`attempt.rs`) and what of an album an assistant would be asked (`research_classify.rs`); the one approved write of an album: the approval's digests (`approval.rs`), the exact write list (`album_write.rs`), the save and its recovery (`album_save.rs`) and its record (`album_save_record.rs`); a reviewed batch of such saves: who is in it, its totals and their digest (`batch_plan.rs`), the run that saves one album at a time through the single-album save (`batch_run.rs`) and its record (`batch_record.rs`) |
+| `musaic-services` | Synchronous services: the album apply pipeline, library scan, fingerprinting and its pool, the background check sweep, analysis (BPM / ReplayGain), check fixes, library operations, the multi-disc conversion (`multi_disc_convert.rs`; a set kept in several folders: `multi_disc_gather.rs`); the editions looked up this run, held in memory only (`editions.rs`), and the read-only plan of what approving would change, from each source (`change_plan.rs`); whether the checks have finished for what a scan found (`scan_checks.rs`, derived from the recorded runs); the record of each lookup attempt (`attempt.rs`) and what of an album an assistant would be asked (`research_classify.rs`); the one approved write of an album: the approval's digests (`approval.rs`), the exact write list (`album_write.rs`), the save and its recovery (`album_save.rs`) and its record (`album_save_record.rs`); a reviewed batch of such saves: who is in it, its totals and their digest (`batch_plan.rs`), the run that saves one album at a time through the single-album save (`batch_run.rs`) and its record (`batch_record.rs`) |
 | `musaic-ai` | Deterministic resolver synthesis and the old job's wire shape (`job_to_py`). There is no built-in model, worker or queue: what the resolver cannot settle becomes a research request in `musaic-db::delegated_work`, which an assistant the user added claims over MCP |
 | `musaic-app` | The application object without HTTP: builder, startup and shutdown, bus wiring, the research requests' host (`desktop_research.rs`: enqueue, review groups, the rename re-derivation), process log; approved saves, reviewed batches (prepared ones are held in memory only) and the preview of editions (`ops/album_saves.rs`, `ops/batches.rs`, `ops/editions.rs`); the Claude Desktop connection (`agent/claude_desktop.rs`: readiness report, MCP bundle, private temporary file; `agent/skill_archive.rs`: the skill zip); and the **operations surface**, `musaic_app::ops` (one module per group: system, library, scan, settings, database, tags, analyze, apply, checks, fixes, jobs, review, editions, research, album_saves, batches, agent), where every user-visible action lives with its guard, validation order, events and follow-up notifications (`docs/operations.md`) |
 | `musaic-api` | The HTTP face on axum, an adapter over `musaic_app::ops`: every `/api` route parses its request (`lax`), calls one operation and renders the result (`render/`) and the `OpError` status; also SSE framing, Host/Origin check, launch-cookie gate; and a standalone server binary (`musaic-api`) used for UI development |
@@ -174,7 +174,7 @@ the synthetic library).
   `v16-empty.db`, `v16-synthetic-offline.db`, and `v20-jobs.db`, `v22-jobs.db`,
   `v23-jobs.db` (synthetic old job rows in every status and type, made by the ignored
   generator `musaic-db/tests/make_job_fixtures.rs`) and `v24-library.db` (written by a
-  v24 build, for the v25 migration), `v25-research.db` (for the v26 migration) and `v26-pairings.db` (for the v27 migration); see `rust/testdata/db/README.md`.
+  v24 build, for the v25 migration), `v25-research.db` (for the v26 migration), `v26-pairings.db` (for the v27 migration) and `v27-scans.db` (for the v28 migration); see `rust/testdata/db/README.md`.
 - **Private tier**: recorded third-party API answers and data derived from a real music
   library are not in this repository. Tests that need them look in
   `$MUSAIC_PRIVATE_TESTDATA` (or `../private-testdata` next to `rust/` when the variable
@@ -217,6 +217,8 @@ the SSE relay). Callers never call those directly.
   its snapshot publishes `LibraryScanCompleted` (post-scan reruns, fingerprint pool
   kick-off); an aborted, cancelled or failed scan publishes `LibraryScanStopped(reason)`
   and starts nothing.
+- `LibraryScanCompleted` names the record the save wrote (`scan_id`, spec 018), so a
+  completion reported twice is the same scan.
 - `ChecksRerunFinished(checks, failed, album_ids)` reports that a batch of check runs has
   finished and its findings are written; references only (check ids, the ones whose run
   failed, the albums the batch was limited to, empty for the whole library or a long
@@ -389,6 +391,15 @@ only in `lib/listGeometry.ts`, and all entries of a view have one height (a line
 be empty is still reserved). Review draws a window too (`frontend/src/hooks/useRowWindow.ts`):
 closed rows have one height and the one opened row is measured.
 
+What the scans found (spec 018) is three keys, `["scan-summary"]`, `["scan-records"]` and
+`["scan-record-albums", id]` (`hooks/useScanRecords.ts`), refreshed by
+`LibraryScanCompleted`, `BulkBatchCompleted`, `SettingsChanged`, work changes, renames,
+removals and `ChecksRerunFinished`. The summary does not say how many new albums need
+review: the UI counts the held `["review"]` answer against the scan's ids with the shared
+matching rule (`lib/reviewScope.ts` `matchingAlbums`, `musaic-app/src/ops/review.rs`), so
+the two cannot disagree on screen. A view limited to a scan (`/review?scan=`) lists nothing
+until the ids are known, and nothing when the scan is gone (410 `scan_gone`).
+
 ### 6. Presence is data: scans observe, users decide
 
 A scan never deletes an album row. An album whose folder is gone gets `missing_since`
@@ -400,6 +411,14 @@ same); the snapshot save is the commit point, so an aborted or cancelled scan wr
 nothing and nobody is marked Missing from a partial walk.
 
 - `musaic-db/src/albums.rs`: `save_snapshot`, `mark_album_missing`, `delete_album`.
+- What a scan found (new, changed, returned, missing) is recorded only by the snapshot
+  save, in its transaction (`musaic-db/src/scan_commits.rs`): an interrupted scan records
+  nothing. The save also forgets what the checks recorded about an album it finds new, so a
+  removed album that returns is checked again. A record belongs to one library folder and
+  database epoch; after a restore or a change of folder it is refused (`scan_gone`). A view
+  or operation given a scan names only that scan's new albums, and the set never grows. A
+  forced Rescan adopts a respelled folder like any scan, and a merge or rename moves the
+  records' rows with the album.
 - Scan states (`idle`, `running`, `cancelling`, `done`, `aborted`, `cancelled`, `error`),
   the sanity check, cancellation and the scan stream's events (`start`, `album`,
   `progress`, `marked_missing`, `cancelling`, then exactly one of `done` / `aborted` /

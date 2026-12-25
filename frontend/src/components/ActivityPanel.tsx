@@ -48,6 +48,8 @@ import {
   useActivityPanel,
 } from "@/lib/activityPanel";
 import { clearFinishedBulkRuns, stopBulkRun, type BulkRun } from "@/lib/bulkRuns";
+import { useScanRecords } from "@/hooks/useScanRecords";
+import { countsText, scanTime } from "@/lib/scanSummary";
 import { reviewUrl } from "@/lib/reviewLinks";
 import { cancelRunningScan, isScanActive } from "@/lib/scanActivity";
 import type { Job } from "@/lib/types";
@@ -164,6 +166,7 @@ function ActivityBody({ onNavigate, markedJob }: { onNavigate: () => void; marke
       <AlbumBatchesSection onNavigate={onNavigate} />
       <AlbumSavesSection onNavigate={onNavigate} />
       <ScanCard summary={a.scan.summary} active={isScanActive(a.scan.data.phase)} phase={a.scan.data.phase} missing={a.scan.data.markedMissing} onNavigate={onNavigate} />
+      <RecentScans onNavigate={onNavigate} />
       {a.bulk.length > 0 && <BulkSection runs={a.bulk} onNavigate={onNavigate} />}
       <Card id="checks" title="Background checks" summary={a.sweep.summary}>
         {a.sweep.summary.state === "completed" && (
@@ -358,6 +361,40 @@ function ScanCard({
         </Link>
       )}
     </Card>
+  );
+}
+
+/** What the last scans found (spec 018): each one's new albums stay reachable,
+ *  also after a later scan has replaced the status above the Library. */
+function RecentScans({ onNavigate }: { onNavigate: () => void }) {
+  const records = useScanRecords().data?.records ?? [];
+  const found = records.flatMap((r) => {
+    const counts = countsText(r.counts);
+    return counts ? [{ ...r, text: counts }] : [];
+  });
+  if (found.length === 0) return null;
+  return (
+    <section className="rounded-md border border-line bg-panel-2 px-3 py-2.5">
+      <h3 className="text-sm font-medium">Recent scans</h3>
+      <ul aria-label="Recent scans" className="mt-1.5 space-y-1.5">
+        {found.slice(0, 5).map((r) => (
+          <li key={r.id} data-scan={r.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-3">
+            <span className="text-fg-2">{scanTime(r.committedAt)}</span>
+            <span>{r.firstScan ? `first scan, ${r.albumCount} albums added` : r.text}</span>
+            {r.current && !r.firstScan && r.counts.new > 0 && (
+              <Link
+                to={reviewUrl({ scan: r.id })}
+                onClick={onNavigate}
+                aria-label={`Review new albums of the scan of ${scanTime(r.committedAt)}`}
+                className={LINK}
+              >
+                Review new
+              </Link>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 

@@ -105,6 +105,7 @@ export function batchOptions({
   onScreen,
   selected,
   skipped,
+  scan = null,
 }: {
   /** Why "all matching" cannot be named, or null. */
   withheld: string | null;
@@ -114,9 +115,11 @@ export function batchOptions({
   selected: readonly string[];
   /** Albums set aside for now. */
   skipped: readonly string[];
+  /** The view is limited to this scan's new albums. */
+  scan?: { id: string; name: string } | null;
 }): BatchOption[] {
   const options: BatchOption[] = [];
-  if (withheld === null) options.push({ key: "all", name: "All matching albums", request: { scope: "all" } });
+  if (withheld === null && !scan) options.push({ key: "all", name: "All matching albums", request: { scope: "all" } });
   if (filter && filter.albums > 0) {
     options.push({
       key: "category",
@@ -138,7 +141,9 @@ export function batchOptions({
       request: { scope: "selection", album_ids: [...selected] },
     });
   }
-  return options;
+  if (!scan) return options;
+  const of = `, ${scan.name.charAt(0).toLowerCase()}${scan.name.slice(1)}`;
+  return options.map((o) => ({ ...o, name: o.name + of, request: { ...o.request, scan: scan.id } }));
 }
 
 /** What has been announced of the batch being followed. */

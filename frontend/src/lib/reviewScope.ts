@@ -5,6 +5,9 @@
  *
  * A bulk action exists only for a whole check. Nothing is stale while a list
  * needed to decide is loading, and a list that failed proves nothing.
+ *
+ * A view limited to a scan (`?scan=`) lists only that scan's new albums, and
+ * nothing at all until the app has said which they are.
  */
 import type { AlbumDecision, GroupDecision, RowItem } from "@/lib/reviewSnapshot";
 import { FINDINGS_LIST_LIMIT, type SourceState } from "@/lib/sourceState";
@@ -21,6 +24,23 @@ export interface ReviewAddress {
   album: string | null;
   finding: string | null;
   job: string | null;
+  /** The scan the view is limited to. */
+  scan?: string | null;
+}
+
+/** The new albums of the scan a view is limited to, as far as they are known. */
+export interface ScanAlbums {
+  state: "loading" | "ok" | "gone" | "unavailable";
+  ids: readonly string[];
+}
+
+/**
+ * The albums a view may name: null when it is not limited. A scan whose albums
+ * are not known names none, never all.
+ */
+export function scanLimit(scan: string | null | undefined, albums: ScanAlbums | undefined): ReadonlySet<string> | null {
+  if (!scan) return null;
+  return new Set(albums?.state === "ok" ? albums.ids : []);
 }
 
 export interface Listed<T> {
@@ -43,9 +63,11 @@ export interface ReviewLists {
   /** Ids of the delegated work, where a Fix all batch's requests are: they
    *  have no card. Needed only for a request that is not among the jobs. */
   work: Listed<string>;
+  /** Needed only when the address names a scan. */
+  scan?: ScanAlbums;
 }
 
-export type StaleName = "album" | "check" | "finding" | "request";
+export type StaleName = "album" | "check" | "finding" | "request" | "scan";
 
 export interface ViewScope {
   kind:
@@ -61,13 +83,22 @@ export interface ViewScope {
   album: string | null;
   finding: string | null;
   job: string | null;
+  /** Present when the view is limited to a scan. */
+  scan?: string;
   /** What the address names that no longer exists. */
   stale: StaleName[];
 }
 
 export function reviewScope(address: ReviewAddress, lists: ReviewLists): ViewScope {
   const { show, kind, check, album, finding, job } = address;
-  const base = { check, album, finding, job, stale: [] as StaleName[] };
+  const scan = address.scan || null;
+  const base = { check, album, finding, job, stale: [] as StaleName[], ...(scan ? { scan } : {}) };
+  // What a scan found is needed by every view limited to it.
+  if (scan) {
+    const state = lists.scan?.state ?? "loading";
+    if (state === "gone") return { ...base, kind: "stale", stale: ["scan"] };
+    if (state !== "ok") return { ...base, kind: state };
+  }
   if (show === "ignored") return { ...base, kind: "ignored" };
 
   const needed: Listed<unknown>[] = [];
@@ -100,7 +131,8 @@ export function reviewScope(address: ReviewAddress, lists: ReviewLists): ViewSco
   }
   if (stale.length > 0) return { ...base, kind: "stale", stale };
 
-  if (album || finding || job) return { ...base, kind: "narrowed" };
+  // Limited to a scan, no view is a whole check: nothing acts on the library.
+  if (scan || album || finding || job) return { ...base, kind: "narrowed" };
   if (check) return { ...base, kind: "whole-check" };
   return { ...base, kind: kind ? "kind-list" : "all-open" };
 }
@@ -156,19 +188,29 @@ export function groupMatchesFilter(g: GroupDecision, filter: ResearchFilter): bo
  * album rows and the member albums of the group rows. The server's preview
  * does the same (`ops::review::matching_albums`), and both run the cases of
  * `rust/testdata/review-filter-cases.json`. Rows skipped for now still match.
+ *
+ * `only` limits them to the new albums of one scan: a group row is then listed
+ * when a member is new, and only its new members count.
  */
 export function matchingAlbums(
   albums: readonly AlbumDecision[],
   groups: readonly GroupDecision[],
   filter: ResearchFilter,
+  only: ReadonlySet<string> | null = null,
 ): string[] {
+  const within = (id: string) => !only || only.has(id);
   const rows = [
     ...albums
-      .filter((a) => (!filter.album || a.albumId === filter.album) && a.items.some((i) => matchesFilter(i, filter)))
+      .filter(
+        (a) =>
+          within(a.albumId) &&
+          (!filter.album || a.albumId === filter.album) &&
+          a.items.some((i) => matchesFilter(i, filter)),
+      )
       .map((a) => ({ rank: a.rank, ids: [a.albumId] })),
     ...groups
       .filter((g) => groupMatchesFilter(g, filter))
-      .map((g) => ({ rank: g.rank, ids: g.members.map((m) => m.albumId) })),
+      .map((g) => ({ rank: g.rank, ids: g.members.map((m) => m.albumId).filter(within) })),
   ].sort((a, b) => a.rank - b.rank);
   return [...new Set(rows.flatMap((r) => r.ids))];
 }
@@ -185,22 +227,26 @@ const albumsWord = (n: number) => (n === 1 ? "album" : "albums");
  * filter's albums by number. `filter` is null where no action belongs (another
  * view, a link to something gone, the assistant requests).
  */
-export function researchOffer(filter: ResearchFilter | null, matching: number): ResearchOffer | null {
+export function researchOffer(
+  filter: ResearchFilter | null,
+  matching: number,
+  scan: string | null = null,
+): ResearchOffer | null {
   if (!filter) return null;
-  if (filter.kind === "all" && !filter.album) {
+  if (filter.kind === "all" && !filter.album && !scan) {
     return { label: "Research all unresolved albums", scope: { kind: "all" } };
   }
   if (matching === 0) return null;
   return {
     label: `Research the ${matching} matching ${albumsWord(matching)}`,
-    scope: { kind: "matching", filter },
+    scope: { kind: "matching", filter, ...(scan ? { scan } : {}) },
   };
 }
 
-export function selectedOffer(ids: readonly string[]): ResearchOffer | null {
+export function selectedOffer(ids: readonly string[], scan: string | null = null): ResearchOffer | null {
   if (ids.length === 0) return null;
   return {
     label: `Research the ${ids.length} selected ${albumsWord(ids.length)}`,
-    scope: { kind: "selected", album_ids: [...ids] },
+    scope: { kind: "selected", album_ids: [...ids], ...(scan ? { scan } : {}) },
   };
 }
