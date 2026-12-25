@@ -14,6 +14,7 @@ import {
   decideAgentApproval,
   getAgentDiagnostics,
   getClaudeDesktopStatus,
+  grantResearchRights,
   listAgentActivity,
   listAgentApprovals,
   listAgentChanges,
@@ -83,6 +84,10 @@ export function useUndoAgentChange() {
 
 export function useCreateAgentPairing() {
   return useMutation({ mutationFn: (body: { name: string; scopes: string[] }) => createAgentPairing(body) });
+}
+
+export function useGrantResearchRights() {
+  return useMutation({ mutationFn: (id: string) => grantResearchRights(id) });
 }
 
 export function useRevokeAgentPairing() {

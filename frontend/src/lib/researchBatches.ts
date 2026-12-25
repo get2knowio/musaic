@@ -13,29 +13,6 @@ export const KIND_LABEL: Record<string, string> = {
   "cover.research": "Find cover",
 };
 
-/** The states a batch counts, in the order they are shown, in plain words. */
-const COUNT_ORDER: { state: ResearchBatchState; label: string }[] = [
-  { state: "queued", label: "waiting" },
-  { state: "claimed", label: "claimed" },
-  { state: "running", label: "investigating" },
-  { state: "awaiting_review", label: "waiting for you" },
-  { state: "applied", label: "applied" },
-  { state: "discarded", label: "discarded" },
-  { state: "failed", label: "failed" },
-  { state: "cancelled", label: "cancelled" },
-];
-
-export const BATCH_STATE_LABEL: Record<ResearchBatchState, string> = {
-  queued: "Waiting",
-  claimed: "Claimed",
-  running: "Investigating",
-  awaiting_review: "Result waiting for you",
-  applied: "Applied",
-  discarded: "Discarded",
-  failed: "Failed",
-  cancelled: "Cancelled",
-};
-
 /** "120 research requests from Fix all · Unidentified album", or "12 research
  *  requests from Research all", which has no check. */
 export function batchTitle(batch: BatchSummary, checkLabel: string): string {
@@ -44,10 +21,23 @@ export function batchTitle(batch: BatchSummary, checkLabel: string): string {
   return batch.origin === "research_all" ? `${requests} from Research all` : `${requests} from Fix all · ${checkLabel}`;
 }
 
-/** The non-zero counts, e.g. "100 waiting · 5 claimed · 10 waiting for you". */
+/** The non-zero counts by state, those waiting for a prompt apart from the
+ * other queued ones, e.g. "5 waiting for a prompt · 1 claimed · 3 finished". */
 export function batchCountsText(batch: BatchSummary): string {
-  return COUNT_ORDER.filter(({ state }) => (batch.counts[state] ?? 0) > 0)
-    .map(({ state, label }) => `${batch.counts[state]} ${label}`)
+  const of = (state: ResearchBatchState) => batch.counts[state] ?? 0;
+  const counts: [number, string][] = [
+    [of("queued") - batch.waiting, "queued"],
+    [batch.waiting, "waiting for a prompt"],
+    [of("claimed"), "claimed"],
+    [of("running"), "running"],
+    [of("awaiting_review"), "awaiting review"],
+    [of("applied") + of("discarded"), "finished"],
+    [of("failed"), "failed"],
+    [of("cancelled"), "cancelled"],
+  ];
+  return counts
+    .filter(([n]) => n > 0)
+    .map(([n, label]) => `${n} ${label}`)
     .join(" · ");
 }
 

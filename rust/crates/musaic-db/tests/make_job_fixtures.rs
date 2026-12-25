@@ -438,3 +438,141 @@ fn make_v25_research_fixture() {
     .unwrap();
     save(&conn, "v25-research.db");
 }
+
+/// `v26-pairings.db` (spec 017): invented albums, three pairings (both research
+/// rights; only `library.read`; revoked), research requests in every state with
+/// their attempts and a result, and one batch of each origin, stopped at v26.
+/// Written once, by a build whose schema was v26, and frozen.
+#[test]
+#[ignore = "generator: run by hand to rebuild the committed fixtures"]
+fn make_v26_pairings_fixture() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = fresh_v16(&dir.path().join("v26.db"));
+    musaic_db::migrate::upgrade_to(&mut conn, 26).unwrap();
+    conn.execute(
+        "INSERT OR IGNORE INTO libraries(path, scanned_at) VALUES (?1, '2026-01-01T00:00:00Z')",
+        [LIBRARY],
+    )
+    .unwrap();
+    let epoch: String = conn
+        .query_row("SELECT epoch FROM library_epoch", [], |r| r.get(0))
+        .unwrap();
+    for (id, scopes, last_used, revoked) in [
+        (
+            "p_both",
+            r#"["library.read","proposal.submit"]"#,
+            Some("2026-01-05T00:00:00Z"),
+            None,
+        ),
+        ("p_read", r#"["library.read"]"#, None, None),
+        (
+            "p_gone",
+            r#"["library.read","proposal.submit"]"#,
+            Some("2026-01-04T00:00:00Z"),
+            Some("2026-01-06T00:00:00Z"),
+        ),
+    ] {
+        conn.execute(
+            "INSERT INTO agent_pairings(id, name, scopes, secret_fingerprint, created_at,
+                 last_used_at, revoked_at)
+             VALUES (?1, ?1, ?2, 'synthetic', '2026-01-01T00:00:00Z', ?3, ?4)",
+            params![id, scopes, last_used, revoked],
+        )
+        .unwrap();
+    }
+    conn.execute(
+        "INSERT INTO agent_policies(pairing_id, kind, decision)
+         VALUES ('p_read', 'library.read', 'allow')",
+        [],
+    )
+    .unwrap();
+    for (id, check, origin) in [
+        ("batch-fix", "no-cover-art", "fix_all"),
+        ("batch-research", "", "research_all"),
+    ] {
+        conn.execute(
+            "INSERT INTO work_batches(id, library_epoch, check_id, started_at, finished_at, origin)
+             VALUES (?1, ?2, ?3, 1000, 2000, ?4)",
+            params![id, epoch, check, origin],
+        )
+        .unwrap();
+    }
+    let states = [
+        ("queued", Some("batch-research")),
+        ("claimed", Some("batch-research")),
+        ("running", Some("batch-research")),
+        ("awaiting_review", Some("batch-research")),
+        ("applied", Some("batch-fix")),
+        ("discarded", Some("batch-fix")),
+        ("failed", Some("batch-fix")),
+        ("cancelled", None),
+    ];
+    for (i, (state, batch)) in states.into_iter().enumerate() {
+        let n = i + 1;
+        let album = format!("d00000000000000{n}");
+        let dir_name = format!("Synthetic Artist - Follow {n} [FLAC]");
+        conn.execute(
+            "INSERT INTO albums(id, library_path, path, dir_name, title, artist, track_count)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'Synthetic Artist', 2)",
+            params![
+                album,
+                LIBRARY,
+                format!("{LIBRARY}/{dir_name}"),
+                dir_name,
+                format!("Follow {n}"),
+            ],
+        )
+        .unwrap();
+        let leased = matches!(state, "claimed" | "running");
+        let attempted = state != "queued" && state != "cancelled";
+        conn.execute(
+            "INSERT INTO delegated_work(id, group_id, kind, album_id, library_epoch,
+                 base_revision, state, input_json, input_digest, created_at, updated_at,
+                 available_at, principal_id, lease_token_hash, lease_expires_at, claim_generation,
+                 attempts, max_attempts, batch_id, result_id)
+             VALUES (?1, ?1, 'cover.research', ?2, ?3, 'rev', ?4, '{}', ?5, 1000, 1000, 1000,
+                 ?6, ?7, ?8, ?9, ?9, 3, ?10, ?11)",
+            params![
+                format!("work-{n}"),
+                album,
+                epoch,
+                state,
+                format!("digest-{n}"),
+                (leased || attempted).then_some("p_both"),
+                leased.then_some("hash"),
+                leased.then_some(4_000_000_000_000_i64),
+                i64::from(attempted),
+                batch,
+                (state == "awaiting_review").then_some("result-4"),
+            ],
+        )
+        .unwrap();
+        if attempted {
+            let finished = (!leased).then_some(1500_i64);
+            conn.execute(
+                "INSERT INTO work_attempts(work_id, generation, principal_id, lease_token_hash,
+                     started_at, expires_at, finished_at, terminal_reason)
+                 VALUES (?1, 1, 'p_both', 'hash', 1200, 4000000000000, ?2, ?3)",
+                params![
+                    format!("work-{n}"),
+                    finished,
+                    finished.map(|_| if state == "failed" {
+                        "attempt_failed"
+                    } else {
+                        "completed"
+                    }),
+                ],
+            )
+            .unwrap();
+        }
+    }
+    conn.execute(
+        "INSERT INTO work_results(id, work_id, input_digest, digest, result_json, validation,
+             created_at)
+         VALUES ('result-4', 'work-4', 'digest-4', 'r', '{\"outcome\":\"no_match\"}',
+             'verified', 1500)",
+        [],
+    )
+    .unwrap();
+    save(&conn, "v26-pairings.db");
+}

@@ -19,6 +19,7 @@ import { useStartupScan } from "@/hooks/useStartupScan";
 import { useActivityLinks } from "@/hooks/useActivityLinks";
 import ActivityPanel from "@/components/ActivityPanel";
 import { AlbumBatchAnnouncer } from "@/components/AlbumBatches";
+import WorkAnnouncer from "@/components/WorkAnnouncer";
 import { AlbumSaveAnnouncer } from "@/components/AlbumSaves";
 import KeyboardShortcutsDialog from "@/components/KeyboardShortcutsDialog";
 import { useCommandHost } from "@/hooks/useCommands";
@@ -112,6 +113,7 @@ export default function App() {
       <ActivityPanel />
       <AlbumSaveAnnouncer />
       <AlbumBatchAnnouncer />
+      <WorkAnnouncer />
       {/* Help → Keyboard Shortcuts, the View menu, or `?`. */}
       <KeyboardShortcutsDialog />
       {/* Top-right so toasts don't overlap with the right-anchored DetailSheet's

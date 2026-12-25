@@ -88,6 +88,9 @@ struct Announced {
     listening: bool,
 }
 
+/// How often at most a pairing's listening is written down.
+const RECORD_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// The per-run agent state.
 pub struct AgentHub {
     instance_id: String,
@@ -102,6 +105,8 @@ pub struct AgentHub {
     wake_cv: Condvar,
     /// Parked event polls per pairing and when one last parked.
     waiting: Waiting,
+    /// When each pairing's listening was last written to the database.
+    recorded: Mutex<HashMap<String, SystemTime>>,
     /// When a diagnostics refresh was last published, per pairing.
     announced: Mutex<HashMap<String, Announced>>,
 }
@@ -116,6 +121,7 @@ impl AgentHub {
             wake: Mutex::new(0),
             wake_cv: Condvar::new(),
             waiting: Waiting::default(),
+            recorded: Mutex::new(HashMap::new()),
             announced: Mutex::new(HashMap::new()),
         }
     }
@@ -163,6 +169,7 @@ impl AgentHub {
         *entry = (entry.0 + 1, now);
         Some(WaiterGuard {
             waiting: Arc::clone(&self.waiting),
+            clock: Arc::clone(&self.clock),
             pairing: pairing.to_string(),
         })
     }
@@ -176,6 +183,40 @@ impl AgentHub {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         map.entry(pairing.to_string()).or_insert((0, now)).1 = now;
+    }
+
+    /// Whether the pairing's listening is due to be written: at most once a
+    /// minute, however often it polls.
+    pub(crate) fn record_due(&self, pairing: &str) -> bool {
+        let now = self.now();
+        self.recorded
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(pairing)
+            .is_none_or(|at| now.duration_since(*at).unwrap_or_default() >= RECORD_EVERY)
+    }
+
+    /// Note that the pairing's listening was written at `at`.
+    pub(crate) fn recorded(&self, pairing: &str, at: SystemTime) {
+        self.recorded
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(pairing.to_string(), at);
+    }
+
+    /// The pairings listening now, each with its last poll.
+    pub(crate) fn listening_now(&self) -> Vec<(String, SystemTime)> {
+        let ids: Vec<String> = self
+            .waiting
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect();
+        ids.into_iter()
+            .filter(|id| self.subscription_active(id))
+            .filter_map(|id| self.waiting_of(&id).1.map(|at| (id, at)))
+            .collect()
     }
 
     /// A poll is parked now, or the pairing polled within the last 90 seconds.
@@ -481,6 +522,7 @@ impl AgentHub {
 /// A parked event poll; dropping it frees the slot.
 pub struct WaiterGuard {
     waiting: Waiting,
+    clock: WallClock,
     pairing: String,
 }
 
@@ -492,6 +534,8 @@ impl Drop for WaiterGuard {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(e) = map.get_mut(&self.pairing) {
             e.0 = e.0.saturating_sub(1);
+            // It was listening until now.
+            e.1 = (self.clock)();
         }
     }
 }
@@ -658,8 +702,42 @@ pub struct Assistant {
     pub may_take_work: bool,
     /// It has an open or recent event subscription. Nothing depends on it.
     pub listening: bool,
+    /// Whether it has ever exchanged its secret for a token.
+    pub setup: SetupState,
+    /// When it last listened, in this run or before it.
+    pub last_listened: Option<String>,
+    /// Of the rights research needs, those it lacks.
+    pub missing_rights: Vec<PermissionKind>,
     /// What Settings shows: each kind's effective decision.
     pub permissions: Vec<(PermissionKind, Decision)>,
+}
+
+/// Whether an assistant has ever exchanged its secret for a token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetupState {
+    Added,
+    Authenticated,
+}
+
+/// Whether an assistant is listening for work, or when it last did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ListenState {
+    Now,
+    Last(String),
+    Never,
+}
+
+/// What setting up an assistant needs to know of one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssistantReadiness {
+    pub id: String,
+    pub name: String,
+    pub setup: SetupState,
+    pub listening: ListenState,
+    /// Of the two rights research needs, those it lacks.
+    pub missing_rights: Vec<PermissionKind>,
+    /// It may take research work: `missing_rights` is empty.
+    pub eligible: bool,
 }
 
 /// The unrevoked pairings, by the rule their work requests are judged by.
@@ -669,14 +747,31 @@ pub(crate) fn assistants(app: &App, conn: &Connection) -> Result<Vec<Assistant>,
         if row.revoked_at.is_some() {
             continue;
         }
+        let last_listened_at = row.last_listened_at.clone();
         let record = crate::ops::agent::record_of(conn, row)
             .map_err(|_| OpError::internal("an assistant's permissions could not be read"))?;
         let decide = |kinds: &[PermissionKind]| {
             musaic_commands::decide(&record.scopes, &record.policy, kinds)
         };
+        let missing_rights: Vec<PermissionKind> = delegation::RESEARCH_SCOPE
+            .iter()
+            .copied()
+            .filter(|kind| decide(&[*kind]) != Decision::Allow)
+            .collect();
+        // This run's last poll, or what an earlier run wrote down.
+        let heard = app.0.agent.waiting_of(&record.id).1;
         out.push(Assistant {
-            may_take_work: decide(delegation::RESEARCH_SCOPE) == Decision::Allow,
+            may_take_work: missing_rights.is_empty(),
             listening: app.0.agent.subscription_active(&record.id),
+            setup: if record.last_used_at.is_some() {
+                SetupState::Authenticated
+            } else {
+                SetupState::Added
+            },
+            last_listened: heard
+                .map(musaic_db::backup::iso_seconds)
+                .max(last_listened_at),
+            missing_rights,
             permissions: record
                 .policy
                 .keys()
@@ -687,6 +782,14 @@ pub(crate) fn assistants(app: &App, conn: &Connection) -> Result<Vec<Assistant>,
         });
     }
     Ok(out)
+}
+
+/// Whether any assistant that may take research is listening now: what
+/// "waiting for an assistant" means.
+pub(crate) fn any_listening_for_work(app: &App, conn: &Connection) -> Result<bool, OpError> {
+    Ok(assistants(app, conn)?
+        .iter()
+        .any(|a| a.may_take_work && a.listening))
 }
 
 #[cfg(test)]

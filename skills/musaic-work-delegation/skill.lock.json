@@ -1,9 +1,9 @@
 {
   "files": [
     {
-      "digest": "sha256:e6f8d6e29cc34c88478ea158ff76b4bd5e25e0ac71c201608415b2afaffa5ee4",
+      "digest": "sha256:b6bb9bb949339533b982ee2294155c45a20924a9b132418d56a34e5ca0d39f79",
       "path": "SKILL.md",
-      "size": 5720
+      "size": 6230
     },
     {
       "digest": "sha256:33d8eb89a60c1af6d16cd9b30e56e38b9ccaf0313187d997a4e1c8ca59a3ac3c",
@@ -26,9 +26,9 @@
       "size": 3016
     },
     {
-      "digest": "sha256:a3dc04f3e6b84911a07d988d39c7345dd2f016bd6540c8e54bd94662ae4e667f",
+      "digest": "sha256:70be376ea5e5647260378c62644c87e3a310be252fe322bbb741315dc4b88b08",
       "path": "references/recovery.md",
-      "size": 1598
+      "size": 1717
     },
     {
       "digest": "sha256:376e930130c9a8bcdfef0e046081ddf66bfc0e9f89119ad884906fe652684e8b",
@@ -41,10 +41,10 @@
       "size": 7519
     },
     {
-      "digest": "sha256:76c265e37d31c34bf7f34ad85fde7ae9e0c4e70c988306179e2a4d4baf23f7e5",
+      "digest": "sha256:1a81278767dd5a38b507d80a8b15303aba8c675b1c5847aa9b5f5750f92dafd6",
       "path": "references/work-lifecycle.md",
-      "size": 4377
+      "size": 4546
     }
   ],
-  "version": "1.1.0"
+  "version": "1.2.0"
 }

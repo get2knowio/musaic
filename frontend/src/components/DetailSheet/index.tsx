@@ -1,12 +1,12 @@
 import { AlertTriangle, ArrowLeft, CheckCircle2, CloudOff, Loader2, Sparkles, Trash2, X } from "lucide-react";
 import { useEffect, useId, useRef, useState, type Ref } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 
 import AlbumHero from "./AlbumHero";
 import { useCurrentSave } from "@/hooks/useAlbumSaves";
-import { stageEditionCover } from "@/lib/api";
+import { researchItems, stageEditionCover } from "@/lib/api";
 import { reviewUrl } from "@/lib/reviewLinks";
 import { openAlbumChanges } from "@/lib/albumChanges";
 import PropTable from "./PropTable";
@@ -37,6 +37,11 @@ import {
   usePriorCoverAttempts,
 } from "@/hooks/useJobs";
 import { DELEGATED_WORK_QUERY_KEY, useDelegatedWork } from "@/hooks/useDelegatedWork";
+import CopyInstructions from "@/components/CopyInstructions";
+import WaitingNotice from "@/components/WaitingNotice";
+import { useEligibleNames } from "@/hooks/useEligibleNames";
+import { useKeptFocus } from "@/hooks/useKeptFocus";
+import { workWords } from "@/lib/workWords";
 import { useAlbumLookup, useStoredResolution } from "@/hooks/useAlbumResolution";
 import { useAlbumsSnapshot } from "@/hooks/useAlbumsSnapshot";
 import { useResizableWidth } from "@/hooks/useResizableWidth";
@@ -540,20 +545,37 @@ function SheetBody({
         {/* In-flight request banner — shown while a request for THIS album
             is waiting or in progress. Cancel cancels the research behind
             the card (POST /api/ai/jobs/{id}/cancel), never deletes it. */}
-        {activeJob?.result?.delegated && <ResearchGroup job={activeJob} missing={isMissing} />}
+        {activeJob?.result?.delegated && <ResearchGroup job={activeJob} missing={isMissing} onCompare={onCompare} />}
         {batchedDecisions.map((id) => (
-          <ResearchGroup key={id} groupId={id} albumId={album.id} title={displayAlbum.title} missing={isMissing} />
+          <ResearchGroup
+            key={id}
+            groupId={id}
+            albumId={album.id}
+            title={displayAlbum.title}
+            missing={isMissing}
+            onCompare={onCompare}
+          />
         ))}
+        {/* Waiting requests with no banner of their own say so once, here. */}
+        {!(!activeJob && batchedWaiting.length > 0) && (
+          <WaitingNotice
+            count={(Array.isArray(work) ? work : []).filter((i) => i.albumId === album.id && i.waitingForAgent).length}
+            className="mx-4 my-3 text-sm"
+            said={!!activeJob?.result?.delegated}
+          />
+        )}
         {!activeJob && batchedWaiting.length > 0 && !isMissing && (
           <BatchedRequestBanner
             items={batchedWaiting}
             onCancel={onCancelResearch}
             cancelling={cancelGroup.isPending}
+            onCompare={onCompare}
           />
         )}
         {isQueued && activeJob && !activeJob.result?.delegated && (
           <div className="mx-4 my-3 rounded-md border border-accent/40 bg-accent-soft p-3 text-sm flex items-center gap-2.5">
-            <Loader2 className="w-4 h-4 spin text-accent shrink-0" />
+            {/* Nothing turns while it is only queued. */}
+            {activeJob.status === "running" && <Loader2 className="w-4 h-4 spin text-accent shrink-0" />}
             <div className="flex-1 min-w-0">
               <div className="font-medium text-fg">
                 {activeJob.status === "queued" ? "Queued" : "Running"}
@@ -577,7 +599,7 @@ function SheetBody({
         {/* Failed-request banner — surfaces the most recent failure for
             this album inline, instead of navigating to Review and finding
             the row. */}
-        {recentFailedJob?.result?.delegated && <ResearchGroup job={recentFailedJob} missing={isMissing} />}
+        {recentFailedJob?.result?.delegated && <ResearchGroup job={recentFailedJob} missing={isMissing} onCompare={onCompare} />}
         {recentFailedJob && !recentFailedJob.result?.delegated && (
           <div className="mx-4 my-3 rounded-md border border-err/40 bg-err-soft p-3 text-sm flex items-start gap-2.5">
             <AlertTriangle className="w-4 h-4 text-err shrink-0 mt-0.5" />
@@ -1101,32 +1123,58 @@ const UNRESOLVED = new Set<DelegatedWorkItem["state"]>(["queued", "claimed", "ru
 const CANCELLABLE = new Set<DelegatedWorkItem["state"]>(["queued", "claimed", "running"]);
 
 /**
- * The album's requests from a Fix all run (no job card of their own): what
- * state they are in, Cancel while any is waiting, held or running, and the
- * way to Review for one awaiting review.
+ * The album's requests from a batch (no job card of their own): what state
+ * they are in, the instructions while they wait for a prompt, Cancel while any
+ * is waiting, held or running, and the way to Review for one awaiting review.
  */
 function BatchedRequestBanner({
   items,
   onCancel,
   cancelling,
+  onCompare,
 }: {
   items: DelegatedWorkItem[];
   onCancel: (groupId: string) => Promise<void>;
   cancelling: boolean;
+  onCompare?: (albumId: string) => void;
 }) {
   const cancellable = items.find((i) => CANCELLABLE.has(i.state) && i.groupId);
   const awaiting = items.some((i) => i.state === "awaiting_review");
-  const label = awaiting
-    ? "Ready to review"
-    : items.some((i) => i.state === "claimed" || i.state === "running")
-      ? "In progress"
-      : "Waiting for an assistant";
+  const held = items.find((i) => i.state === "claimed" || i.state === "running");
+  const waiting = items.find((i) => i.waitingForAgent);
+  // What is said of the album: an answer first, then work held, then waiting.
+  const leading = items.find((i) => i.state === "awaiting_review") ?? held ?? waiting ?? items[0]!;
+  const names = useEligibleNames(!!waiting);
+  const said = workWords(leading, names);
+  const focus = useKeptFocus<HTMLDivElement>();
+  // A question has no line in the work list: read with the answer it came in.
+  const asks = leading.state === "awaiting_review" && leading.outcome === "needs_input" && !!leading.groupId;
+  const answers = useQuery({
+    queryKey: ["research", leading.groupId],
+    queryFn: () => researchItems(leading.groupId!),
+    enabled: asks,
+    staleTime: Infinity,
+  });
+  const question = asks
+    ? (Array.isArray(answers.data) ? answers.data : []).find((i) => i.id === leading.workId)?.result?.recommendation
+        .question
+    : null;
+  const origin = leading.batchOrigin === "research_all" ? "Research all" : "Fix all";
   return (
-    <div className="mx-4 my-3 rounded-md border border-accent/40 bg-accent-soft p-3 text-sm flex items-center gap-2.5">
-      {!awaiting && <Loader2 className="w-4 h-4 spin text-accent shrink-0" />}
-      <div className="flex-1 min-w-0">
-        <div className="font-medium text-fg">{label}</div>
-        <div className="text-xs text-fg-3 mt-0.5">Research requested by Fix all</div>
+    <div
+      {...focus}
+      tabIndex={-1}
+      data-batched-request
+      className="mx-4 my-3 rounded-md border border-accent/40 bg-accent-soft p-3 text-sm flex flex-wrap items-center gap-2.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+    >
+      {!awaiting && held && <Loader2 className="w-4 h-4 spin text-accent shrink-0" />}
+      <div className="flex-1 min-w-[12rem]">
+        <div className="font-medium text-fg break-words">{said.words}</div>
+        {!awaiting && said.detail.length > 0 && (
+          <div className="text-xs text-fg-3 mt-0.5">{said.detail.join(" · ")}</div>
+        )}
+        {question && <p className="mt-0.5 break-words">{question}</p>}
+        <div className="text-xs text-fg-3 mt-0.5">Research requested by {origin}</div>
       </div>
       {cancellable?.groupId && (
         <button
@@ -1139,13 +1187,31 @@ function BatchedRequestBanner({
           {cancelling ? "Cancelling…" : "Cancel"}
         </button>
       )}
+      {awaiting && leading.outcome === "no_match" && onCompare && (
+        <button
+          type="button"
+          onClick={() => onCompare(leading.albumId)}
+          className="h-7 px-2.5 border border-line bg-panel rounded text-xs text-fg-2 hover:bg-bg-3 hover:text-fg transition shrink-0"
+        >
+          Compare editions by hand
+        </button>
+      )}
       {awaiting && (
         <Link
-          to="/review"
+          to={reviewUrl({ kind: "proposed", album: leading.albumId })}
           className="h-7 px-2.5 border border-line bg-panel rounded text-xs text-fg-2 hover:bg-bg-3 hover:text-fg transition inline-flex items-center shrink-0"
         >
-          View in Review
+          {leading.outcome === "proposal"
+            ? "Review the suggestion"
+            : leading.outcome === "needs_input"
+              ? "See the question in Review"
+              : "View in Review"}
         </Link>
+      )}
+      {waiting && !awaiting && (
+        <div className="w-full">
+          <CopyInstructions />
+        </div>
       )}
     </div>
   );

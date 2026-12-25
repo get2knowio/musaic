@@ -34,13 +34,13 @@ describe("what is shared and with whom", () => {
     expect(dialog()).toHaveTextContent("none found");
   });
 
-  it("cannot be confirmed with no assistant, and points to Settings and, for one album, the comparison", async () => {
+  it("cannot be confirmed with no assistant, and offers setup here and, for one album, the comparison", async () => {
     const view = renderDialog({
       scope: { kind: "album", album_id: "a" },
       previews: [preview({ assistants: [], confirmable: false, not_confirmable_reason: "no_assistant" })],
     });
     expect(await screen.findByText("No assistant can take work.")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Add an assistant in Settings" })).toHaveAttribute("href", "/settings#agents");
+    expect(screen.getByRole("button", { name: "Connect an assistant" })).toBeInTheDocument();
     expect(sendButton()).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Compare editions" }));
     expect(view.onCompare).toHaveBeenCalledWith("a");

@@ -10,11 +10,19 @@ import { useQuery } from "@tanstack/react-query";
 import { previewScope } from "@/lib/api";
 import type { ResearchScope } from "@/lib/types";
 
-export function useResearchPreview(scope: ResearchScope, offset: number, round: number, enabled: boolean) {
+export function useResearchPreview(
+  scope: ResearchScope,
+  offset: number,
+  round: number,
+  enabled: boolean,
+  compareWith: string | null = null,
+  /** Albums taken out, to be answered with their rows as they are now. */
+  rowsOf: readonly string[] = [],
+) {
   return useQuery({
-    queryKey: ["research-preview", scope, offset, round],
+    queryKey: ["research-preview", scope, offset, round, compareWith, rowsOf],
     queryFn: async ({ signal }) => {
-      const preview = await previewScope(scope, offset, signal);
+      const preview = await previewScope(scope, offset, signal, compareWith, rowsOf);
       // Nothing can be shown, so nothing sent, from an answer of another shape.
       if (!Array.isArray(preview?.rows) || !Array.isArray(preview.assistants)) {
         throw new Error("The preview could not be read.");

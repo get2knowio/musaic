@@ -115,6 +115,7 @@ fn batch_map(b: &BatchSummary) -> serde_json::Map<String, serde_json::Value> {
     m.insert("finishedAt".into(), json!(b.finished_at.map(stamp)));
     m.insert("unfinished".into(), json!(b.unfinished));
     m.insert("size".into(), json!(b.size));
+    m.insert("waiting".into(), json!(b.waiting));
     m.insert(
         "counts".into(),
         json!({

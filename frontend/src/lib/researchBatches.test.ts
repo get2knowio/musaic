@@ -10,6 +10,7 @@ const batch = (over: Partial<BatchSummary>): BatchSummary => ({
   startedAt: "2026-01-01T00:00:00Z",
   finishedAt: null,
   unfinished: false,
+  waiting: 0,
   size: 12,
   counts: {},
   ...over,

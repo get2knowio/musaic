@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 import { Music, X, Zap } from "lucide-react";
 
 import { type QuickFixSummary } from "@/hooks/useChecks";
-import { useAgentPairings } from "@/hooks/useAgents";
+import { useResearchReadiness } from "@/hooks/useResearchReadiness";
 import { useAlbumsSnapshot } from "@/hooks/useAlbumsSnapshot";
 import { useFindings } from "@/hooks/useChecks";
 import { useReturnFocus } from "@/components/DetailSheet/useReturnFocus";
@@ -78,11 +78,12 @@ export function BulkQuickFixDialog({
 
   // The four checks whose Fix can go to research offer sending what the
   // resolver can't settle to the assistant. The choice starts on when an
-  // assistant has been added (a pairing not revoked), off otherwise, until
-  // the user changes it.
+  // assistant may take research work, off otherwise, until the user changes it.
   const researchCapable = fixKind === "ai-job";
-  const pairings = useAgentPairings();
-  const hasAssistant = Array.isArray(pairings.data) && pairings.data.some((p) => p.revokedAt === null);
+  const readiness = useResearchReadiness(open && researchCapable);
+  const assistants = Array.isArray(readiness.data) ? readiness.data : [];
+  const hasAssistant = assistants.some((a) => a.eligible);
+  const notEligible = hasAssistant ? [] : assistants;
   const [researchChoice, setResearchChoice] = useState<boolean | null>(null);
   const research = researchCapable && (researchChoice ?? hasAssistant);
 
@@ -237,6 +238,12 @@ export function BulkQuickFixDialog({
                   </span>
                 </span>
               </label>
+            )}
+            {phase === "confirm" && researchCapable && !nothingOpen && notEligible.length > 0 && (
+              <p className="mt-1 text-xs text-warn">
+                {notEligible.map((a) => a.name).join(", ")} {notEligible.length === 1 ? "is" : "are"} added but may not
+                take this work. Requests wait until an assistant may.
+              </p>
             )}
             {run && running && (
               <>

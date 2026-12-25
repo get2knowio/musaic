@@ -19,8 +19,9 @@ use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use musaic_app::ops::agent::{
-    ActivityRecord, AgentError, ApprovalFilter, ApprovalRecord, BundleShape, ChangeRecord,
-    ClaudeDesktopStatus, CliState, Command, PairingDiagnostics, PairingRecord, Route,
+    ActivityRecord, AgentError, ApprovalFilter, ApprovalRecord, AssistantReadiness, BundleShape,
+    ChangeRecord, ClaudeDesktopStatus, CliState, Command, ListenState, PairingDiagnostics,
+    PairingRecord, Route, SetupState,
 };
 use musaic_commands::auth::ExchangeRequest;
 use musaic_commands::{Decision, PermissionKind, ToolError, ToolErrorCode, parse_call};
@@ -405,6 +406,22 @@ pub async fn set_policy(
     .await?
 }
 
+/// `POST /api/agent/pairings/{id}/research-rights`: an empty body.
+pub async fn grant_research_rights(
+    State(st): State<AppState>,
+    UrlPath(pairing_id): UrlPath<String>,
+) -> ApiResult {
+    blocking(move || {
+        let p = st
+            .ops()
+            .agent()
+            .grant_research_rights(&pairing_id)
+            .map_err(api_error)?;
+        ok_value(pairing_json(&p))
+    })
+    .await?
+}
+
 fn activity_json(a: &[ActivityRecord]) -> Value {
     Value::Array(
         a.iter()
@@ -533,6 +550,36 @@ fn diagnostics_json(d: &PairingDiagnostics) -> Value {
         "cliOlder": d.cli_older,
         "appVersion": musaic_app::ops::agent::app_version(),
     })
+}
+
+fn readiness_json(a: &AssistantReadiness) -> Value {
+    let listening = match &a.listening {
+        ListenState::Now => json!({"state": "now"}),
+        ListenState::Last(at) => json!({"state": "last", "at": at}),
+        ListenState::Never => json!({"state": "never"}),
+    };
+    json!({
+        "id": a.id,
+        "name": a.name,
+        "setup": match a.setup {
+            SetupState::Added => "added",
+            SetupState::Authenticated => "authenticated",
+        },
+        "listening": listening,
+        "missingRights": a.missing_rights.iter().map(|k| k.as_str()).collect::<Vec<_>>(),
+        "eligible": a.eligible,
+    })
+}
+
+/// `GET /api/agent/research-readiness`.
+pub async fn research_readiness(State(st): State<AppState>) -> ApiResult {
+    blocking(move || {
+        let list = st.ops().agent().research_readiness().map_err(api_error)?;
+        ok_value(json!({
+            "assistants": list.iter().map(readiness_json).collect::<Vec<_>>()
+        }))
+    })
+    .await?
 }
 
 fn command_json(c: &Command) -> Value {

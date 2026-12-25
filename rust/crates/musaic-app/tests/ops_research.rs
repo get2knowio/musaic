@@ -12,7 +12,8 @@ use std::sync::{Arc, Barrier, Mutex};
 use common::{FakeClock, Scratch, app_with, hold_restore};
 use musaic_app::App;
 use musaic_app::ops::research::{
-    ConfirmEvent, ConfirmRequest, ConfirmResult, NotConfirmable, Preview, PreviewRequest, Scope,
+    Changes, ConfirmEvent, ConfirmRequest, ConfirmResult, Listed, NotConfirmable, Preview,
+    PreviewRequest, Scope,
 };
 use musaic_app::ops::review::{Filter, FilterKind};
 use musaic_app::ops::{Listening, OpError, error::Details};
@@ -155,8 +156,35 @@ impl World {
                 scope,
                 offset: 0,
                 limit: None,
+                compare_with: None,
+                rows_of: Vec::new(),
             })
             .unwrap()
+    }
+
+    fn compare(&self, scope: Scope, with: &str) -> Result<Preview, OpError> {
+        self.app.ops().research().preview(&PreviewRequest {
+            scope,
+            offset: 0,
+            limit: None,
+            compare_with: Some(with.into()),
+            rows_of: Vec::new(),
+        })
+    }
+
+    /// Rename an album's row, as a rename does.
+    fn rename(&self, old: &str, new: &str) {
+        self.sql(&format!(
+            "UPDATE albums SET id = '{new}' WHERE id = '{old}'"
+        ));
+        self.app.bus().publish(&Event::AlbumRenamed {
+            old_album_id: old.into(),
+            new_album_id: new.into(),
+        });
+    }
+
+    fn remove(&self, id: &str) {
+        self.sql(&format!("DELETE FROM albums WHERE id = '{id}'"));
     }
 
     fn confirm_with(
@@ -279,6 +307,8 @@ fn a_preview_counts_lists_and_says_what_is_left_out() {
             scope: Scope::All,
             offset: 2,
             limit: Some(3),
+            compare_with: None,
+            rows_of: Vec::new(),
         })
         .unwrap();
     assert_eq!(row_ids(&window), &row_ids(&p)[2..5]);
@@ -309,6 +339,8 @@ fn each_scope_asks_about_its_albums_only() {
             scope,
             offset: 0,
             limit: None,
+            compare_with: None,
+            rows_of: Vec::new(),
         })
     };
     for scope in [
@@ -325,6 +357,8 @@ fn each_scope_asks_about_its_albums_only() {
             scope: Scope::All,
             offset: 0,
             limit: None,
+            compare_with: None,
+            rows_of: Vec::new(),
         })
         .unwrap_err();
     assert!(matches!(e, OpError::NoLibrary { .. }), "{e:?}");
@@ -727,11 +761,18 @@ fn a_long_run_publishes_by_the_page_and_stops_when_the_assistants_change() {
     );
     let p = w.preview(Scope::All);
     assert_eq!(w.confirm(&p).queued, 130);
-    // One event per page of the outbox, not one per request. Setting the
-    // library folder left its notice (no work named) unsent, so the publish at
-    // the 128th request drains two pages, the notice and 127 requests and then
-    // the last one; the end of the run publishes the other two.
-    assert_eq!(*seen.lock().unwrap(), [127, 1, 2]);
+    // One event per page of the outbox, not one per request: 130 requests in
+    // at most three events, none naming more than a page (128). Setting the
+    // library folder leaves a notice that names no work; whether it is still
+    // unsent when the run starts depends on the background publisher, so the
+    // first page holds 127 or 128 requests.
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.iter().sum::<usize>(), 130, "{seen:?}");
+    assert!(
+        seen.len() <= 3 && seen.iter().all(|n| *n <= 128),
+        "{seen:?}"
+    );
+    assert!(seen[0] >= 127, "{seen:?}");
 
     let (w, helper) = World::with_albums(6);
     let p = w.preview(Scope::All);
@@ -765,4 +806,158 @@ fn a_question_asked_already_is_counted_and_not_asked_twice() {
     assert_eq!(all.already_requested, 1);
     let result = w.confirm(&all);
     assert_eq!((result.queued, result.already_requested), (1, 1));
+}
+
+fn named(listed: &Listed) -> (u64, Vec<&str>) {
+    (
+        listed.count,
+        listed.names.iter().map(String::as_str).collect(),
+    )
+}
+
+#[test]
+fn a_comparison_names_what_left_and_what_came() {
+    let (w, _) = World::with_albums(4);
+    let first = w.preview(Scope::All);
+    assert_eq!(first.changes, None);
+    w.matched("a000");
+    w.sql("UPDATE albums SET missing_since = 't' WHERE id = 'a001'");
+    w.album("a004");
+    w.rename("a002", "b002");
+
+    let changes = w.compare(Scope::All, &first.preview_id).unwrap().changes;
+    let changes = changes.expect("asked for");
+    assert!(changes.comparable);
+    let (left, came) = (
+        named(&changes.no_longer_listed),
+        named(&changes.newly_listed),
+    );
+    assert_eq!(left.0, 2, "{changes:?}");
+    assert_eq!(left.1, ["Artist - Title a000", "Artist - Title a001"]);
+    assert_eq!(came, (1, vec!["Artist - Title a004"]));
+    assert_eq!(changes.no_longer_listed.ids, ["a000", "a001"]);
+    assert_eq!(changes.renamed, [("a002".to_string(), "b002".to_string())]);
+}
+
+#[test]
+fn a_comparison_names_at_most_a_hundred_and_counts_all() {
+    let (w, _) = World::with_albums(1);
+    let first = w.preview(Scope::All);
+    for i in 1..=120 {
+        w.album(&format!("a{i:03}"));
+    }
+    let changes = w
+        .compare(Scope::All, &first.preview_id)
+        .unwrap()
+        .changes
+        .unwrap();
+    assert_eq!(changes.newly_listed.count, 120);
+    assert_eq!(changes.newly_listed.names.len(), 100);
+}
+
+#[test]
+fn a_selection_never_grows_and_a_removed_album_is_reported_only_when_comparing() {
+    let (w, _) = World::with_albums(3);
+    let selected = || Scope::Selected(vec!["a000".into(), "a001".into()]);
+    let first = w.preview(selected());
+    w.album("a003");
+    w.remove("a001");
+    w.rename("a000", "b000");
+    let refused = w
+        .app
+        .ops()
+        .research()
+        .preview(&PreviewRequest {
+            scope: selected(),
+            offset: 0,
+            limit: None,
+            compare_with: None,
+            rows_of: Vec::new(),
+        })
+        .unwrap_err();
+    assert!(
+        matches!(refused, OpError::InvalidInput { .. }),
+        "{refused:?}"
+    );
+
+    let again = w.compare(selected(), &first.preview_id).unwrap();
+    assert_eq!(row_ids(&again), ["b000"]);
+    let changes = again.changes.unwrap();
+    assert_eq!(
+        named(&changes.no_longer_listed),
+        (1, vec!["Artist - Title a001"])
+    );
+    assert_eq!(changes.newly_listed.count, 0);
+}
+
+#[test]
+fn an_old_preview_can_be_compared_but_not_confirmed_until_it_is_evicted() {
+    let (w, _) = World::with_albums(10);
+    let first = w.preview(Scope::All);
+    w.clock.advance(20 * 60);
+    w.album("a010");
+    let later = w.compare(Scope::All, &first.preview_id).unwrap();
+    let changes = later.changes.unwrap();
+    assert!(changes.comparable);
+    assert_eq!(changes.newly_listed.count, 1);
+    assert!(matches!(w.refused(&first.preview_id), OpError::Gone { .. }));
+
+    for i in 0..8 {
+        w.preview(Scope::Album(format!("a{i:03}")));
+    }
+    let gone = w.compare(Scope::All, &first.preview_id).unwrap();
+    assert_eq!(gone.changes, Some(Changes::default()));
+    let unknown = w.compare(Scope::All, "nothing").unwrap();
+    assert!(!unknown.changes.unwrap().comparable);
+}
+
+#[test]
+fn a_preview_made_before_setup_is_refused_and_setup_queues_nothing() {
+    let w = World::empty();
+    w.album("a000");
+    let before = w.preview(Scope::All);
+    let id = w.pair("narrow", &[PermissionKind::LibraryRead]);
+    w.app.ops().agent().grant_research_rights(&id).unwrap();
+    let after = w.compare(Scope::All, &before.preview_id).unwrap();
+    assert_eq!(after.not_confirmable, None);
+    let changes = after.changes.unwrap();
+    assert!(changes.comparable);
+    assert_eq!(
+        (changes.no_longer_listed.count, changes.newly_listed.count),
+        (0, 0)
+    );
+    let e = w.refused(&before.preview_id);
+    assert!(is_conflict(&e, &Details::AssistantsChanged), "{e:?}");
+    assert!(w.requests().is_empty());
+}
+
+/// An album taken out of the list keeps being counted out as it is now, though
+/// it may be outside the window of rows (spec 017).
+#[test]
+fn a_comparison_gives_the_present_questions_of_the_albums_named() {
+    let (w, _) = World::with_albums(3);
+    let first = w.preview(Scope::All);
+    assert!(!first.rows[0].questions[0].already_requested);
+    w.app
+        .ops()
+        .jobs()
+        .enqueue("a000", "metadata", "", false)
+        .unwrap();
+    w.rename("a001", "b001");
+    let next = w
+        .app
+        .ops()
+        .research()
+        .preview(&PreviewRequest {
+            scope: Scope::All,
+            offset: 2,
+            limit: Some(1),
+            compare_with: Some(first.preview_id.clone()),
+            rows_of: vec!["a000".into(), "a001".into(), "gone".into()],
+        })
+        .unwrap();
+    let held = next.changes.unwrap().rows;
+    let ids: Vec<&str> = held.iter().map(|r| r.album_id.as_str()).collect();
+    assert_eq!(ids, ["a000", "b001"]);
+    assert!(held[0].questions.iter().any(|q| q.already_requested));
 }

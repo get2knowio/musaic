@@ -19,7 +19,8 @@ You can move work only from `queued` to `claimed` (a claim) and from `claimed` o
 
 ## The order of calls
 
-1. `musaic_work_list` with `state` `queued` shows what is open. Page with the cursor.
+0. Take an event cursor first (`events/poll` without a cursor), so that nothing made while you list is lost.
+1. `musaic_work_list` with `state` `queued` shows what is open. Page with the cursor. Then listen from the event cursor.
 2. `musaic_work_get` reads the immutable album context (artist, title, track names and ids) and the input digest. The context describes the album at the time of the request. If the album changed since, later calls answer `STALE_CONTEXT`.
 3. `musaic_work_claim` with a fresh idempotency key. The answer holds `claimGeneration`, a `leaseToken` and the lease expiry. Keep all three; every later call needs them.
 4. While you work, `musaic_work_renew` about once a minute and `musaic_work_progress` when the stage changes. Progress takes a sequence number that must go up; an older number is ignored.
@@ -46,4 +47,4 @@ The idempotency key of a claim and of a completion is yours. Use a new key for a
 
 ## Limits
 
-An item has a small number of attempts. A retryable failure puts it back in the queue after a short wait; once the attempts are spent it becomes `failed` and waits for the person.
+An item has a small number of attempts. A retryable failure puts it back in the queue after a short wait, until its `availableAt`; once the attempts are spent it becomes `failed` and waits for the person.

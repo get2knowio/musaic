@@ -1140,6 +1140,20 @@ export interface ResearchAllPreview {
   confirmable: boolean;
   not_confirmable_reason: null | "no_assistant" | "nothing_eligible";
   hint_limit: number;
+  /** Only when the request named an earlier preview. */
+  changes?: ResearchChanges;
+}
+
+/** What changed between an earlier preview and this one. */
+export interface ResearchChanges {
+  /** False when the earlier preview is no longer held. */
+  comparable: boolean;
+  /** `ids` lists all of them, so their ticks can be dropped. */
+  no_longer_listed: { count: number; names: string[]; ids: string[] };
+  newly_listed: { count: number; names: string[] };
+  renamed: { from: string; to: string }[];
+  /** The present rows of the albums the request named that are still listed. */
+  rows: ResearchAllRow[];
 }
 
 export interface ResearchConfirmResult {

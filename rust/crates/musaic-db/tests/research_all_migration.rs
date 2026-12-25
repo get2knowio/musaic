@@ -59,7 +59,10 @@ fn dump(c: &Connection) -> Vec<String> {
             "work_batches",
             "id, library_epoch, check_id, started_at, finished_at",
         ),
-        ("agent_pairings", "*"),
+        (
+            "agent_pairings",
+            "id, name, scopes, secret_fingerprint, created_at, last_used_at, revoked_at",
+        ),
         ("agent_policies", "*"),
     ]
     .iter()
@@ -91,8 +94,7 @@ fn version(c: &Connection) -> i64 {
 
 /// What the step adds, as the file has it.
 fn assert_v26(c: &Connection, name: &str) {
-    assert_eq!(version(c), 26, "{name}");
-    assert_eq!(SCHEMA_VERSION, 26);
+    assert_eq!(version(c), SCHEMA_VERSION, "{name}");
     assert_eq!(
         rows(c, "SELECT COUNT(*) FROM local_attempts"),
         ["0"],
@@ -192,7 +194,10 @@ fn a_file_newer_than_v26_is_refused() {
     drop(Db::open(&path).unwrap());
     Connection::open(&path)
         .unwrap()
-        .execute("UPDATE schema_version SET version = 27", [])
+        .execute(
+            "UPDATE schema_version SET version = ?1",
+            [SCHEMA_VERSION + 1],
+        )
         .unwrap();
     assert!(matches!(Db::open(&path), Err(Error::NewerSchema { .. })));
 }

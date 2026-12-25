@@ -46,6 +46,8 @@ nix = { version = "=0.32.0", default-features = false, features = ["fs"] }
 [dev-dependencies]
 musaic-testdata = { path = "../musaic-testdata" }
 jsonschema = { version = "0.33", default-features = false }
+# Statement tracing: one test counts what a read asks the database.
+rusqlite = { workspace = true, features = ["trace"] }
 
 [lints]
 workspace = true

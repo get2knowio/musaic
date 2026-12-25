@@ -245,3 +245,172 @@ fn retry_requeues_a_failed_item_exactly_once() {
     );
     assert_eq!(list(&w).len(), 1);
 }
+
+#[test]
+fn waiting_counts_only_an_assistant_that_may_take_the_work() {
+    let w = agent_world_scanned();
+    seed(&w, 0);
+    let listen = |name: &str, scopes: &[K]| {
+        let p = w.login(&w.pair(name, scopes).pairing.id);
+        w.app.ops().agent().events_poll(&p, &poll("c")).unwrap();
+    };
+    // Listening, but it may not submit a proposal.
+    listen("Reader", &[K::LibraryRead]);
+    assert!(item(&list(&w), 0).waiting_for_agent);
+    // Of two eligible ones, one is enough; holder stays empty while queued.
+    w.pair("Idle", RESEARCH);
+    assert!(item(&list(&w), 0).waiting_for_agent);
+    listen("Busy", RESEARCH);
+    let items = list(&w);
+    assert!(!item(&items, 0).waiting_for_agent);
+    assert_eq!(item(&items, 0).holder, None);
+    w.clock.advance(100);
+    assert!(item(&list(&w), 0).waiting_for_agent);
+}
+
+#[test]
+fn each_item_says_when_it_was_claimed_what_it_answered_and_why_it_ended() {
+    let w = agent_world_scanned();
+    for n in 0..6 {
+        seed(&w, n);
+    }
+    let alice_id = w.pair("Alice", RESEARCH).pairing.id;
+    let alice = w.login(&alice_id);
+    let claim = |n: u8, key: &str| {
+        w.call(
+            &alice,
+            "musaic_work_claim",
+            json!({"workId": id(n), "idempotencyKey": key}),
+        )
+        .unwrap()
+        .to_json()
+    };
+    let complete = |n: u8, c: &Value, outcome: &str, recommendation: Value| {
+        let mut body = lease(c, n);
+        body["inputDigest"] = c["inputDigest"].clone();
+        body["idempotencyKey"] = json!(format!("complete-number-{n}"));
+        body["result"] = json!({
+            "schemaVersion": 1, "workId": id(n), "kind": "metadata.identify",
+            "inputDigest": c["inputDigest"], "outcome": outcome, "confidence": 0.1,
+            "uncertainties": [],
+            "evidence": [{"source": "urn:musaic:fixture:sleeve", "claim": "A sleeve note",
+                "retrievedAt": "2026-11-22T12:00:00Z", "limitations": []}],
+            "recommendation": recommendation
+        });
+        w.call(&alice, "musaic_work_complete", body).unwrap();
+    };
+    let unresolved = json!({"type": "unresolved", "explanation": "nothing", "question": "which?"});
+    for (n, outcome, recommendation) in [
+        (
+            0,
+            "proposal",
+            json!({"type": "metadata", "identifiers": [],
+                "albumFields": {"album_artist": "Fixture Artist"}, "tracks": []}),
+        ),
+        (1, "no_match", unresolved.clone()),
+        (2, "needs_input", unresolved),
+    ] {
+        let c = claim(n, &format!("claim-number-{n}"));
+        complete(n, &c, outcome, recommendation);
+    }
+    // 3 is held, 4 was handed back, 5 is never claimed.
+    claim(3, "claim-three-x");
+    let c4 = claim(4, "claim-four");
+    let mut release = lease(&c4, 4);
+    release["reason"] = json!("later");
+    w.call(&alice, "musaic_work_release", release).unwrap();
+
+    let items = list(&w);
+    let outcome = |n| item(&items, n).outcome.as_deref();
+    assert_eq!(
+        [outcome(0), outcome(1), outcome(2), outcome(3), outcome(5)],
+        [
+            Some("proposal"),
+            Some("no_match"),
+            Some("needs_input"),
+            None,
+            None
+        ]
+    );
+    let claimed_at = item(&items, 3).claimed_at.clone().expect("held");
+    assert_eq!(Some(claimed_at), item(&items, 3).last_heartbeat_at.clone());
+    for n in [0, 4, 5] {
+        assert_eq!(item(&items, n).claimed_at, None, "{n}");
+    }
+    let reason = |items: &[DelegatedItem], n| item(items, n).end_reason.clone();
+    assert_eq!(reason(&items, 4).as_deref(), Some("released"));
+    for n in [0, 3, 5] {
+        assert_eq!(reason(&items, n), None, "{n}");
+    }
+    assert!(items.iter().all(|i| i.batch_origin.is_none()));
+
+    // A lapsed lease, a failure, a cancel by the collector and a stale album.
+    w.clock.advance(600);
+    w.app.ops().agent().sweep_delegation();
+    assert_eq!(reason(&list(&w), 3).as_deref(), Some("lease_expired"));
+    let c5 = claim(5, "claim-five");
+    let mut fail = lease(&c5, 5);
+    fail["code"] = json!("gave_up");
+    fail["message"] = json!("no");
+    fail["retryable"] = json!(false);
+    w.call(&alice, "musaic_work_fail", fail).unwrap();
+    assert_eq!(reason(&list(&w), 5).as_deref(), Some("failed"));
+    let queued = item(&list(&w), 4).clone();
+    w.app
+        .ops()
+        .jobs()
+        .research_decide(&queued.work_id, queued.revision, None, "cancel", None)
+        .unwrap();
+    assert_eq!(reason(&list(&w), 4).as_deref(), Some("cancelled"));
+    let conn = musaic_db::open_connection(w.app.db_path()).unwrap();
+    conn.execute(
+        "UPDATE delegated_work SET state='cancelled', last_error='stale_context' WHERE id=?1",
+        [id(3)],
+    )
+    .unwrap();
+    assert_eq!(reason(&list(&w), 3).as_deref(), Some("stale_context"));
+
+    // An answer that could not be applied is not the assistant's failure.
+    conn.execute(
+        "UPDATE delegated_work SET state='failed', last_error='review_apply_failed' WHERE id=?1",
+        [id(0)],
+    )
+    .unwrap();
+    assert_eq!(reason(&list(&w), 0).as_deref(), Some("apply_failed"));
+
+    // A retried request starts again.
+    let failed = item(&list(&w), 5).clone();
+    w.app
+        .ops()
+        .jobs()
+        .research_decide(&failed.work_id, failed.revision, None, "retry", None)
+        .unwrap();
+    assert_eq!(reason(&list(&w), 5), None);
+}
+
+#[test]
+fn a_batched_item_says_what_queued_its_batch() {
+    let w = agent_world_scanned();
+    seed(&w, 0);
+    seed(&w, 1);
+    let conn = musaic_db::open_connection(w.app.db_path()).unwrap();
+    for (n, batch, origin) in [(0, "one", "fix_all"), (1, "two", "research_all")] {
+        conn.execute(
+            "INSERT INTO work_batches(id,library_epoch,check_id,origin,started_at)
+             SELECT ?1, library_epoch, '', ?2, created_at FROM delegated_work WHERE id=?3",
+            rusqlite::params![batch, origin, id(n)],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE delegated_work SET batch_id=?1 WHERE id=?2",
+            [batch.to_string(), id(n)],
+        )
+        .unwrap();
+    }
+    let items = list(&w);
+    assert_eq!(item(&items, 0).batch_origin.as_deref(), Some("fix_all"));
+    assert_eq!(
+        item(&items, 1).batch_origin.as_deref(),
+        Some("research_all")
+    );
+}

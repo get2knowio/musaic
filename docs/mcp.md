@@ -35,7 +35,7 @@ on the assistant in **Settings, Assistants** ("reported by the host").
 ## The skill
 
 The skill `musaic-work-delegation` is a short guide the agent follows: discover what it may
-do, list pending work before it listens for events, get, claim, renew and report, research
+do, take an event cursor, list pending work, listen, get, claim, renew and report, research
 with evidence, submit a typed result (or `no_match` / `needs_input`), recover without doing
 anything twice, release what it cannot finish, and treat everything it reads as data, not
 instructions. It lives in the repository at `skills/musaic-work-delegation/` and is embedded
@@ -87,7 +87,10 @@ The skill's version is `metadata.version` in `SKILL.md` and is independent of th
 Version 1.1.0 teaches batches: when several `requested` events with the same `batchId`
 arrive, list the work by `batchId`, claim with `musaic_work_claim_many` (up to 25 at a time)
 and renew with `musaic_work_renew_many`; each item is still completed, failed or released
-on its own.
+on its own. Version 1.2.0 puts the event cursor before the first listing, so that a request
+made while the agent lists is not lost, and says to remember handled event ids, to list again
+after a reconnect or a `truncated` answer, and to list again once an item's `availableAt` has
+passed, since no event marks it.
 `musaic-cli catalog --check` fails when any served byte differs from the committed lock
 (`skill.lock.json`) without a version change.
 
@@ -111,7 +114,8 @@ another library (a restore or a folder change), is older than the history kept, 
 than `maxAgeMs` is answered with `truncated: true`, no events and a fresh cursor, never an
 error. After a `truncated` answer (and after every reconnect) list the queued work again
 with `musaic_work_list`, then continue from the new cursor. A poll with no cursor returns no
-events and the current cursor, so list work first, then poll.
+events and the current cursor: take it first, then list the work, then poll from it. A
+request whose album changed answers `STALE_CONTEXT` and ends; it is not offered again.
 
 **Compatibility.** Since skill 1.1.0, work event payloads may carry `batchId`. The field is
 optional and additive, so the event types stay `.v1`. Read the payload schema from
@@ -122,7 +126,7 @@ with the event's history row, so a poll returns it even after the request is cle
 ### Batches
 
 A bulk **Fix all** run with research on makes one research request per album the resolver
-could not settle, all with the same `batchId`. Two tools handle them without one call per
+could not settle, and **Research all** one per question; a run's requests share a `batchId`. Two tools handle them without one call per
 item:
 
 - `musaic_work_claim_many` (`batchId` and `kind` optional, `max` 1 to 25, default 25, and an
@@ -166,11 +170,12 @@ last true, and no single "ready": *Added*, *Connected* (the assistant last made 
 authenticated request), *Listening for work* (a stream is open, or the host polled for
 events in the last 90 seconds) and *Last request picked up*. Beside them is what the host reported about
 itself (name, version, protocol profile, which extensions it declared), shown as reported by
-the host, since Musaic cannot verify it. In-memory facts reset when Musaic restarts.
+the host, since Musaic cannot verify it. The time an assistant last listened survives a
+restart (written at most once a minute); an open stream does not.
 
 **Activity** shows each research request with its holder, when it was last heard from and
-when its claim lapses, **"Waiting for an assistant"** for queued work while no pairing has an
-active subscription, and **Send to assistant again** for cancelled work. A result, a
+when its claim lapses, **"Waiting for you to ask … to start"** for queued work while no
+assistant that may take it is listening, with **Copy instructions**, and **Send to assistant again** for cancelled work. A result, a
 question or a failure is on the album's row in **Review**, with **Send to assistant again**
 for a failed request.
 
@@ -295,6 +300,6 @@ validation and signatures, replay protection, delivery expiry and audit.
 ## Migrating from the earlier notes
 
 An agent that polled `musaic_work_list` keeps working. To use events, send 2026-07-28
-requests (declaring the Events extension is optional), list work once, then poll or stream
-from the cursor. Work that was already queued when Musaic was upgraded has no event until
+requests (declaring the Events extension is optional), take a cursor, list work once, then
+poll or stream from that cursor. Work that was already queued when Musaic was upgraded has no event until
 its state changes, so always list work at start.
