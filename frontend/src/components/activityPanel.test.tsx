@@ -441,6 +441,7 @@ describe("Fix all batches", () => {
     startedAt: new Date().toISOString(),
     finishedAt: null,
     unfinished: true,
+    waiting: 0,
     size: 120,
     counts: { queued: 100, claimed: 5, running: 3, awaiting_review: 10, applied: 1, discarded: 1 },
   };
@@ -578,6 +579,7 @@ describe("research requests moved from Review", () => {
     maxAttempts: 3,
     lastError: null,
     waitingForAgent: false,
+    claimedAt: null, outcome: null, endReason: null, batchOrigin: null,
     ...over,
   });
   const card = (id: string, status: Job["status"], over: Partial<Job> = {}) =>
@@ -590,6 +592,7 @@ describe("research requests moved from Review", () => {
     startedAt: new Date().toISOString(),
     finishedAt: null,
     unfinished: true,
+    waiting: 0,
     size: 2,
     counts: { queued: 1, running: 1 },
   };

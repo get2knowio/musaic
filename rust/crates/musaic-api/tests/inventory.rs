@@ -251,6 +251,8 @@ fn the_extra_route_list_is_exactly_this() {
             "POST /api/agent/pairings",
             "DELETE /api/agent/pairings/{pairing_id}",
             "PUT /api/agent/pairings/{pairing_id}/policy",
+            // Deliberate addition (spec 017): the two research rights.
+            "POST /api/agent/pairings/{pairing_id}/research-rights",
             "GET /api/agent/pairings/{pairing_id}/activity",
             "GET /api/agent/approvals",
             "POST /api/agent/approvals/{approval_id}/approve",
@@ -261,6 +263,8 @@ fn the_extra_route_list_is_exactly_this() {
             // Deliberate additions: Connect Claude Desktop's readiness report
             // and the skill as a zip (spec 007).
             "GET /api/agent/claude-desktop",
+            // Deliberate addition (spec 017): what setting up research needs.
+            "GET /api/agent/research-readiness",
             "GET /api/agent/skill-archive",
             "POST /api/agent/changes/{change_id}/undo",
             "POST /__musaic/agent/v1/hello",

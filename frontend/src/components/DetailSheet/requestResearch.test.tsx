@@ -48,6 +48,7 @@ function workItem(over: Partial<DelegatedWorkItem> = {}): DelegatedWorkItem {
     maxAttempts: 3,
     lastError: null,
     waitingForAgent: true,
+    claimedAt: null, outcome: null, endReason: null, batchOrigin: null,
     groupId: "g1",
     batchId: "b1",
     ...over,

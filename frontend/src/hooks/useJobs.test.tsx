@@ -30,6 +30,7 @@ const workItem = (over: Partial<DelegatedWorkItem>): DelegatedWorkItem => ({
   maxAttempts: 3,
   lastError: null,
   waitingForAgent: false,
+  claimedAt: null, outcome: null, endReason: null, batchOrigin: null,
   batchId: "11111111-2222-4333-8444-555555555555",
   ...over,
 });

@@ -12,7 +12,7 @@ use musaic_commands::tools::work::{
     MusicBrainzKind, Recommendation, SCHEMA_VERSION, WorkContext, WorkResult, WorkTrack,
 };
 use musaic_commands::{ToolError, ToolErrorCode};
-use musaic_db::delegated_work::{self, WorkRow};
+use musaic_db::delegated_work::{self, Context, WorkRow};
 use musaic_net::preview::{PreviewError, check_public_url, fetch_preview};
 use musaic_net::{ClientError, MusicBrainzClient};
 use musaic_services::agent_read;
@@ -101,6 +101,31 @@ pub(crate) fn current(app: &App, conn: &Connection, work: &WorkRow) -> Result<()
         return Err(stale());
     }
     Ok(())
+}
+
+/// [`current`] as the queue judges it: whether the album is as asked, has
+/// changed, or cannot be looked at.
+pub(crate) fn context_of(app: &App, conn: &Connection, work: &WorkRow) -> Context {
+    if current(app, conn, work).is_ok() {
+        return Context::Current;
+    }
+    // Only an album that was read and differs ends a request. After a rename
+    // the request still holds the old id's facts until it is re-derived.
+    let changed = delegated_work::epoch(conn).is_ok_and(|epoch| epoch == work.library_epoch)
+        && serde_json::from_str::<WorkContext>(&work.input_json)
+            .is_ok_and(|asked| asked.album_id == work.album_id)
+        && agent_read::cached_row(conn, app.library_dir().as_deref(), &work.album_id).is_ok_and(
+            |row| {
+                row.missing_since.is_none()
+                    && Path::new(&row.album.path).is_dir()
+                    && agent_read::revision_of(&row) != work.base_revision
+            },
+        );
+    if changed {
+        Context::Changed
+    } else {
+        Context::Unknown
+    }
 }
 
 fn invalid(message: &str) -> ToolError {

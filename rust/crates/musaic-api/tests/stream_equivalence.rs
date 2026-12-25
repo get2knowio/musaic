@@ -801,6 +801,7 @@ async fn the_research_confirmation_stream_is_the_rendering_of_its_events() {
                 scope: Scope::All,
                 offset: 0,
                 limit: None,
+                compare_with: None,
             })
             .unwrap()
     };

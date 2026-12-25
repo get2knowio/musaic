@@ -370,3 +370,48 @@ async fn both_routes_are_behind_the_host_origin_and_launch_guards() {
         assert_ne!(ungated.status, 403, "{path}: {}", ungated.text());
     }
 }
+
+#[tokio::test]
+async fn a_preview_compared_with_an_earlier_one_says_what_changed() {
+    let w = world(2).await;
+    let first = preview(&w).await;
+    assert!(first.get("changes").is_none(), "{first}");
+    musaic_db::open_connection(w.st.app().db_path())
+        .unwrap()
+        .execute("UPDATE albums SET missing_since = 't' WHERE id = 'a2'", [])
+        .unwrap();
+    let ask = |with: Value| {
+        let app = w.app.clone();
+        async move {
+            call(
+                &app,
+                "POST",
+                "/api/research/preview",
+                Some(&json!({"scope": {"kind": "all"}, "compare_with": with})),
+            )
+            .await
+        }
+    };
+    let got = ask(first["preview_id"].clone()).await;
+    assert_eq!(got.status, 200, "{}", got.text());
+    let body = got.json();
+    assert_eq!(
+        body["changes"],
+        json!({
+            "comparable": true,
+            "no_longer_listed": {"count": 1, "names": ["Artist - Title 2"], "ids": ["a2"]},
+            "newly_listed": {"count": 0, "names": []},
+            "renamed": []
+        })
+    );
+    // The rest is the answer a request without the field gets.
+    let mut rest = body;
+    rest.as_object_mut().unwrap().remove("changes");
+    assert_eq!(rest, preview(&w).await);
+    assert_eq!(
+        ask(json!("nothing")).await.json()["changes"]["comparable"],
+        false
+    );
+    assert_eq!(ask(json!(null)).await.json().get("changes"), None);
+    assert_eq!(ask(json!(7)).await.status, 422);
+}

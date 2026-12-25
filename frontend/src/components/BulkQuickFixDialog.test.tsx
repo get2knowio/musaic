@@ -322,6 +322,8 @@ describe("sending what the resolver can't settle to the assistant", () => {
 
   function open(opts: {
     pairings: ReturnType<typeof pairing>[];
+    /** Whether the added assistants may take research work. */
+    eligible?: boolean;
     fixKind?: "ai-job" | "deterministic";
     steps?: Step[];
     done?: Record<string, unknown>;
@@ -343,7 +345,13 @@ describe("sending what the resolver can't settle to the assistant", () => {
     qc.setQueryData(["findings"], [finding(1), finding(2), finding(3)]);
     qc.setQueryData(["albums-snapshot"], [album(1), album(2), album(3)]);
     qc.setQueryData(["jobs"], []);
-    qc.setQueryData(["agent", "pairings"], opts.pairings);
+    // What the rule "may this one take research work" answers for each.
+    qc.setQueryData(
+      ["agent", "research-readiness"],
+      opts.pairings
+        .filter((p) => p.revokedAt === null)
+        .map((p) => ({ id: p.id, name: p.name, eligible: opts.eligible ?? true })),
+    );
     render(
       <QueryClientProvider client={qc}>
         <MemoryRouter>
@@ -385,6 +393,15 @@ describe("sending what the resolver can't settle to the assistant", () => {
   it("is off by default with no assistant (or only a revoked one), and the run is resolver-only", async () => {
     const urls = open({ pairings: [pairing("2026-11-02T00:00:00Z")] });
     expect(choice()).not.toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Start applying" }));
+    await waitFor(() => expect(urls).toHaveLength(1));
+    expect(asked(urls[0])).toEqual({ path: PATH, query: { confirmed: "3" } });
+  });
+
+  it("is off by default when the assistant added may not take the work, and says so", async () => {
+    const urls = open({ pairings: [pairing(null)], eligible: false });
+    expect(choice()).not.toBeChecked();
+    expect(screen.getByText(/added but may not take this work/)).toHaveTextContent("Assistant is added");
     fireEvent.click(screen.getByRole("button", { name: "Start applying" }));
     await waitFor(() => expect(urls).toHaveLength(1));
     expect(asked(urls[0])).toEqual({ path: PATH, query: { confirmed: "3" } });
@@ -479,7 +496,7 @@ describe("a run starts only for the number confirmed", () => {
     qc.setQueryData(["findings"], [finding(1), finding(2), finding(3)]);
     qc.setQueryData(["albums-snapshot"], [album(1), album(2), album(3)]);
     qc.setQueryData(["jobs"], []);
-    qc.setQueryData(["agent", "pairings"], []);
+    qc.setQueryData(["agent", "research-readiness"], []);
     render(
       <QueryClientProvider client={qc}>
         <MemoryRouter>
@@ -565,7 +582,7 @@ describe("the confirmation says what starting will do", () => {
     qc.setQueryData(["findings"], [{ ...finding(1), ...(props.checkId && { check_id: props.checkId }) }]);
     qc.setQueryData(["albums-snapshot"], [album(1)]);
     qc.setQueryData(["jobs"], []);
-    qc.setQueryData(["agent", "pairings"], paired ? [{ id: "p", revokedAt: null }] : []);
+    qc.setQueryData(["agent", "research-readiness"], paired ? [{ id: "p", name: "P", eligible: true }] : []);
     const onClose = vi.fn();
     function Harness() {
       const [open, setOpen] = useState(false);

@@ -13,6 +13,7 @@ use musaic_app::App;
 use musaic_app::ops::OpError;
 use musaic_app::ops::checks::FindingsQuery;
 use musaic_app::ops::fixes::{Listening, QuickFixEvent};
+use musaic_commands::PermissionKind as K;
 use musaic_db::delegated_work as queue;
 use musaic_events::{AgentWhat, Event, EventKind, Subscriber, Topic};
 
@@ -416,6 +417,7 @@ fn a_research_all_batch_has_no_check_and_cancelling_it_keeps_the_answers() {
             scope: Scope::All,
             offset: 0,
             limit: None,
+            compare_with: None,
         })
         .unwrap();
     let mut running = Vec::new();
@@ -449,4 +451,123 @@ fn a_research_all_batch_has_no_check_and_cancelling_it_keeps_the_answers() {
     assert_eq!(cancelled.summary.counts.awaiting_review, 3);
     assert_eq!(cancelled.summary.counts.cancelled, 7);
     assert_eq!(cancelled.summary.origin, BatchOrigin::ResearchAll);
+}
+
+#[test]
+fn a_part_finished_batch_says_who_is_waiting_and_cancel_keeps_the_answers() {
+    let w = common::agent_world_scanned();
+    let ids: Vec<String> = (0..10)
+        .map(|n| format!("3ef3f326-6a82-406c-a473-6015620001{n:02}"))
+        .collect();
+    let albums: Vec<String> = (0..10).map(|n| format!("album-{n}")).collect();
+    let items: Vec<queue::NewWork<'_>> = ids
+        .iter()
+        .zip(&albums)
+        .map(|(id, album)| queue::NewWork {
+            id,
+            group_id: id,
+            kind: "metadata.identify",
+            album_id: album,
+            base_revision: "revision",
+            input_json: "{}",
+            input_digest: "digest",
+            max_attempts: 3,
+        })
+        .collect();
+    let now = w
+        .app
+        .now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    queue::enqueue_batched(
+        &conn(&w.app),
+        &items,
+        &queue::NewBatch {
+            id: "batch",
+            origin: queue::BatchOrigin::ResearchAll,
+            check_id: None,
+            started_at: now,
+        },
+        now,
+    )
+    .unwrap();
+    let pairing = w
+        .pair("Researcher", &[K::LibraryRead, K::ProposalSubmit])
+        .pairing
+        .id;
+    for (n, id) in ids.iter().take(5).enumerate() {
+        let (idempotency_key, lease_token_hash) = (format!("claim-{n}"), format!("hash-{n}"));
+        queue::claim(
+            &conn(&w.app),
+            queue::Claim {
+                work_id: id,
+                principal_id: &pairing,
+                idempotency_key: &idempotency_key,
+                request_digest: &idempotency_key,
+                lease_token_hash: &lease_token_hash,
+                now,
+            },
+        )
+        .unwrap()
+        .unwrap();
+    }
+    let held = |n: usize| queue::Lease {
+        work_id: &ids[n],
+        principal_id: &pairing,
+        claim_generation: 1,
+        lease_token_hash: ["hash-0", "hash-1", "hash-2", "hash-3", "hash-4"][n],
+        now: now + 1,
+    };
+    let completion = |key: &'static str| queue::Completion {
+        key,
+        request_digest: key,
+        input_digest: "digest",
+        id: key,
+        digest: key,
+        result_json: "{\"outcome\":\"no_match\"}",
+        validation: "verified",
+    };
+    for (n, key) in ["done-0", "done-1", "done-2"].into_iter().enumerate() {
+        queue::complete(&conn(&w.app), held(n), completion(key))
+            .unwrap()
+            .unwrap();
+    }
+
+    let ops = w.app.ops();
+    let jobs = ops.jobs();
+    let summary = jobs.research_batches().unwrap().remove(0);
+    let c = &summary.counts;
+    assert_eq!((c.awaiting_review, c.claimed, c.queued), (3, 2, 5));
+    assert_eq!(summary.waiting, 5);
+    let p = w.login(&pairing);
+    w.app
+        .ops()
+        .agent()
+        .events_poll(
+            &p,
+            &musaic_commands::events::PollParams {
+                name: musaic_commands::events::EVENT_REQUESTED.into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(jobs.research_batch("batch").unwrap().summary.waiting, 0);
+
+    assert_eq!(jobs.cancel_research_batch("batch").unwrap().cancelled, 7);
+    let after = jobs.research_batch("batch").unwrap().summary;
+    assert_eq!(
+        (after.counts.awaiting_review, after.counts.cancelled),
+        (3, 7)
+    );
+    assert_eq!(after.waiting, 0);
+    assert!(
+        queue::complete(&conn(&w.app), held(3), completion("late"))
+            .unwrap()
+            .is_err()
+    );
+    let results: i64 = conn(&w.app)
+        .query_row("SELECT count(*) FROM work_results", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(results, 3);
 }

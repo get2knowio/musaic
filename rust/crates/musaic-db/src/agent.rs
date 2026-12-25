@@ -22,10 +22,12 @@ pub struct PairingRow {
     pub created_at: String,
     pub last_used_at: Option<String>,
     pub revoked_at: Option<String>,
+    /// When it last listened for work (v27), written at most once a minute.
+    pub last_listened_at: Option<String>,
 }
 
-const PAIRING_COLS: &str =
-    "id, name, scopes, secret_fingerprint, created_at, last_used_at, revoked_at";
+const PAIRING_COLS: &str = "id, name, scopes, secret_fingerprint, created_at, last_used_at, \
+    revoked_at, last_listened_at";
 
 fn pairing(r: &Row<'_>) -> rusqlite::Result<PairingRow> {
     Ok(PairingRow {
@@ -36,6 +38,7 @@ fn pairing(r: &Row<'_>) -> rusqlite::Result<PairingRow> {
         created_at: r.get(4)?,
         last_used_at: r.get(5)?,
         revoked_at: r.get(6)?,
+        last_listened_at: r.get(7)?,
     })
 }
 
@@ -111,6 +114,17 @@ pub fn touch_pairing(conn: &Connection, id: &str, at: &str) -> Result<()> {
     Ok(())
 }
 
+/// Record that the pairing listened for work at `at`. A later stored time is
+/// kept, so writes that arrive out of order never move it back.
+pub fn note_listened(conn: &Connection, id: &str, at: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE agent_pairings SET last_listened_at = ?2
+         WHERE id = ?1 AND (last_listened_at IS NULL OR last_listened_at < ?2)",
+        params![id, at],
+    )?;
+    Ok(())
+}
+
 // ---------------------------------------------------------------- policies
 
 /// The stored `(kind, decision)` pairs of a pairing; a kind with no row has
@@ -133,6 +147,28 @@ pub fn set_policies(conn: &Connection, pairing_id: &str, set: &[(String, String)
         )?;
     }
     tx.commit()?;
+    Ok(())
+}
+
+/// Stores a pairing's widened scope and sets the decision of `allow` to
+/// Allow, in the caller's transaction. Nothing else is written.
+pub fn write_grant(
+    tx: &rusqlite::Transaction<'_>,
+    pairing_id: &str,
+    scopes: &str,
+    allow: &[&str],
+) -> Result<()> {
+    tx.execute(
+        "UPDATE agent_pairings SET scopes = ?2 WHERE id = ?1",
+        params![pairing_id, scopes],
+    )?;
+    for kind in allow {
+        tx.execute(
+            "INSERT INTO agent_policies(pairing_id, kind, decision) VALUES (?1, ?2, 'allow') \
+             ON CONFLICT(pairing_id, kind) DO UPDATE SET decision = excluded.decision",
+            params![pairing_id, kind],
+        )?;
+    }
     Ok(())
 }
 
@@ -596,6 +632,7 @@ mod tests {
             created_at: at.into(),
             last_used_at: None,
             revoked_at: None,
+            last_listened_at: None,
         }
     }
 
@@ -616,6 +653,41 @@ mod tests {
             decided_at: None,
             operation_id: None,
         }
+    }
+
+    #[test]
+    fn a_grant_writes_the_scope_and_the_policy_together_or_neither() {
+        let (_d, db) = db();
+        let c = db.connection();
+        assert!(insert_pairing(c, &pair("p_1", "2026-01-01T00:00:00Z"), 20).unwrap());
+        set_policies(c, "p_1", &[("library.read".into(), "refuse".into())]).unwrap();
+        let wide = r#"["library.read","proposal.submit"]"#;
+        let grant = || {
+            let tx = crate::immediate(c)?;
+            write_grant(&tx, "p_1", wide, &["library.read", "proposal.submit"])?;
+            tx.commit()?;
+            Ok::<_, crate::Error>(())
+        };
+        c.execute_batch(
+            "CREATE TRIGGER no_policy BEFORE INSERT ON agent_policies
+             BEGIN SELECT RAISE(ABORT,'fault'); END;",
+        )
+        .unwrap();
+        assert!(grant().is_err());
+        assert_eq!(
+            get_pairing(c, "p_1").unwrap().unwrap().scopes,
+            pair("p_1", "").scopes
+        );
+        c.execute_batch("DROP TRIGGER no_policy").unwrap();
+        grant().unwrap();
+        assert_eq!(get_pairing(c, "p_1").unwrap().unwrap().scopes, wide);
+        assert_eq!(
+            policies(c, "p_1").unwrap(),
+            [
+                ("library.read".to_string(), "allow".to_string()),
+                ("proposal.submit".to_string(), "allow".to_string())
+            ]
+        );
     }
 
     #[test]

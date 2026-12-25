@@ -42,11 +42,11 @@ research rights it lacks; plus the host report that already exists
 
 ## D4. Granting a research right is its own operation
 
-**Decision**: `agent.grant_research_rights(pairing)` sets `library.read` and
-`proposal` (the two kinds `delegation.rs:428` requires) to Allow and touches nothing
-else. It is the only write setup can make to rights.
+**Decision**: `agent.grant_research_rights(pairing)` adds `library.read` and
+`proposal.submit` (the two kinds `delegation.rs:428` requires) to the pairing's scope where
+missing and sets them to Allow, in one transaction, and touches nothing else (N1, N2). It is the only write setup can make to rights.
 **Why**: FR-003. The general permissions editor stays in Settings.
-**Check in T002**: the exact kind names in `musaic-commands/src/kinds.rs:22,72`.
+**Checked**: the names are `library.read` and `proposal.submit` (`musaic-commands/src/kinds.rs`).
 
 ## D5. Last listened is stored
 
@@ -61,10 +61,10 @@ v27, this takes the next number.
 
 ## D6. "Waiting for a prompt" is derived, never stored
 
-**Decision**: the work summary gains `waiting` = queued and no eligible pairing is
-listening (D3's rule), and `holder` (pairing name) only when state is claimed or running,
-plus `attempt`, `claimedAt`, `renewedAt`, `leaseEndsAt` from the row. Outcome
-(`no_match`, `needs_input`, proposal) is added for awaiting-review items.
+**Decision**: the work list's existing `waitingForAgent` becomes "queued and no eligible
+pairing is listening" (D3's rule). `holder`, `attempts`, `lastHeartbeatAt` and
+`leaseExpiresAt` exist already; only `claimedAt`, `outcome`, `endReason` and `batchOrigin`
+are added (N5).
 **Why**: FR-010–012; the wire shape (`desktop_research.rs:792`) omits all of these.
 Rule 2: derived at read time.
 **Refresh**: a listener starting or stopping publishes `AgentStateChanged(hosts)`
@@ -122,3 +122,29 @@ request queued between "list" and "first poll" is missed today.
 version, platform, observed on, by whom; it starts empty, with every known host listed
 under "unverified". The usability study's script and record sheet go under
 `specs/017-follow-assistant-work/study/`.
+
+## What the code changed (settled before implementation)
+
+Each note of `tasks.md` was settled with its recommended resolution.
+
+- N1: the rights are `library.read` and `proposal.submit`.
+- N2: a grant widens `scopes` as well as setting the policy, in one transaction, and drops
+  the pairing's tokens when the scope grew.
+- N3: no audit row for a grant; a log line and `AgentStateChanged(pairings)`.
+- N4, N5: one eligibility rule (`agent::assistants()`); the work item gains four fields only.
+- N6: end reasons are derived; a cancel is `cancelled` whoever made it.
+- N7: a revoke releases held work in its own transaction, by the rule an expiry uses, and
+  raises the claim generation.
+- N8: a claim or completion refused because the album's facts changed cancels that request.
+  "Changed" means the album's row reads, its folder is there, the revision differs and the
+  request's context names the album's present id. The last condition keeps a rename, in the
+  moment before its subscriber re-derives the request, from cancelling it.
+- N9: `hosts` and `pairings` refresh the readiness key, the work list and the batches.
+- N10, N11, N12: the dialog keeps its unticked ids across the preview after setup; the
+  preview takes `compare_with` and, then only, tolerates a selected album that has gone. The
+  answer also names renamed albums, so an unticked album stays unticked.
+- N13: setup shares Settings' pieces, with a form that sends exactly the two rights.
+- N14: the readiness answer holds no host report.
+- N15: one throttled update under the work guard, skipped during a restore.
+- N16 to N24, N26, N27: taken as written, for the later slices. N25: the copied text keeps
+  its first words.

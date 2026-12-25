@@ -237,6 +237,10 @@ describe("useLibraryEventsStream", () => {
       ["agent", "pairings"],
       // A new pairing's facts are shown before its host connects.
       ["agent", "diagnostics"],
+      // Who may take work, and what waits for whom (spec 017).
+      ["research", "work"],
+      ["agent", "research-readiness"],
+      ["research", "batches"],
       ["agent", "activity"],
       ["agent", "changes"],
     ]);
@@ -249,11 +253,29 @@ describe("useLibraryEventsStream", () => {
     expect(keysOf(invalidate)).toEqual([["agent"]]);
   });
 
+  it.each(["pairings", "hosts"])(
+    "AgentStateChanged %s refreshes who is ready, the work and the batches, and no more",
+    (what) => {
+      const { invalidate, es } = setup();
+      es.emit("AgentStateChanged", { what, ids: ["p1"] });
+      const keys = keysOf(invalidate);
+      for (const key of [["agent", "research-readiness"], ["research", "work"], ["research", "batches"]]) {
+        expect(keys).toContainEqual(key);
+      }
+      expect(keys.filter((k) => k[0] === "review" || k[0] === "research-preview")).toEqual([]);
+    },
+  );
+
   it("AgentStateChanged hosts refreshes the diagnostics and the delegated-work list", () => {
     const { invalidate, es } = setup();
     es.emit("AgentStateChanged", { what: "hosts", ids: ["p1"] });
     // "Waiting for an assistant" depends on whether anyone is listening.
-    expect(keysOf(invalidate)).toEqual([["agent", "diagnostics"], ["research", "work"]]);
+    expect(keysOf(invalidate)).toEqual([
+      ["agent", "diagnostics"],
+      ["research", "work"],
+      ["agent", "research-readiness"],
+      ["research", "batches"],
+    ]);
   });
 
   it("AgentStateChanged work refreshes research (the delegated-work list) and the diagnostics", () => {

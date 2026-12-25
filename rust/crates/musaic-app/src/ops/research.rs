@@ -25,7 +25,8 @@ use crate::desktop_research::{Ask, AskError, BatchRef};
 
 /// The longest hint, in characters.
 pub const HINT_LIMIT: usize = 1000;
-/// How long a preview can be confirmed, ms.
+/// How long a preview can be confirmed, ms. It is kept, to be compared with,
+/// until newer ones push it out.
 const KEPT_FOR: i64 = 15 * 60 * 1000;
 /// How many previews are kept.
 const KEPT: usize = 8;
@@ -34,6 +35,8 @@ const ROWS: usize = 100;
 const MOST_ROWS: usize = 500;
 /// The albums named under each exclusion reason.
 const SAMPLE: usize = 5;
+/// The albums named on each side of a comparison.
+const NAMED: usize = 100;
 /// What an assistant that claims a request is given.
 const SHARED: &[&str] = &[
     "album_title",
@@ -60,6 +63,28 @@ pub struct PreviewRequest {
     pub offset: usize,
     /// `None`: a hundred.
     pub limit: Option<usize>,
+    /// An earlier preview's id, to say what changed since it.
+    pub compare_with: Option<String>,
+}
+
+/// Albums on one side of a comparison: how many, and the first of them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Listed {
+    pub count: u64,
+    pub names: Vec<String>,
+    /// All of them, so a window can drop what it held for them.
+    pub ids: Vec<String>,
+}
+
+/// What changed between an earlier preview and this one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Changes {
+    /// `false` when the earlier preview is no longer held.
+    pub comparable: bool,
+    pub no_longer_listed: Listed,
+    pub newly_listed: Listed,
+    /// Old album id to present one, for albums renamed since.
+    pub renamed: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -112,6 +137,8 @@ pub struct Preview {
     pub assistants: Vec<Assistant>,
     pub not_confirmable: Option<NotConfirmable>,
     pub hint_limit: usize,
+    /// Only when the request named an earlier preview.
+    pub changes: Option<Changes>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,6 +189,8 @@ struct Kept {
     epoch: String,
     /// In the order shown.
     questions: Vec<(String, QuestionKind)>,
+    /// The albums listed: id and name, in the order shown.
+    names: Vec<(String, String)>,
     /// The assistants that may take work.
     assistants: BTreeSet<String>,
     /// Old album id to present one, for albums renamed since.
@@ -174,8 +203,12 @@ struct Kept {
 pub(crate) struct Previews(VecDeque<Kept>);
 
 impl Previews {
-    fn expire(&mut self, now: i64) {
-        self.0.retain(|k| now - k.made_at < KEPT_FOR);
+    /// The albums an earlier preview listed, under their present ids.
+    fn earlier(&self, id: &str) -> Option<Earlier> {
+        self.0.iter().find(|k| k.id == id).map(|k| Earlier {
+            names: k.names.clone(),
+            renamed: k.renamed.clone(),
+        })
     }
 
     fn keep(&mut self, kept: Kept) {
@@ -193,6 +226,11 @@ impl Previews {
                     new.clone_into(album);
                 }
             }
+            for (album, _) in &mut kept.names {
+                if album == old {
+                    new.clone_into(album);
+                }
+            }
             for to in kept.renamed.values_mut() {
                 if to == old {
                     new.clone_into(to);
@@ -200,6 +238,47 @@ impl Previews {
             }
             kept.renamed.insert(old.to_owned(), new.to_owned());
         }
+    }
+}
+
+/// What is compared of an earlier preview.
+struct Earlier {
+    names: Vec<(String, String)>,
+    renamed: HashMap<String, String>,
+}
+
+/// The albums of `of` that `other` has not.
+fn only_in(of: &[(String, String)], other: &[(String, String)]) -> Listed {
+    let other: BTreeSet<&str> = other.iter().map(|(id, _)| id.as_str()).collect();
+    let mut listed = Listed::default();
+    for (id, name) in of.iter().filter(|(id, _)| !other.contains(id.as_str())) {
+        listed.count += 1;
+        listed.ids.push(id.clone());
+        if listed.names.len() < NAMED {
+            listed.names.push(name.clone());
+        }
+    }
+    listed
+}
+
+/// What changed from `earlier` to the albums listed now.
+fn changes(earlier: Option<Earlier>, now: &[(String, String)]) -> Changes {
+    let Some(earlier) = earlier else {
+        return Changes::default();
+    };
+    let then: BTreeSet<&str> = earlier.names.iter().map(|(id, _)| id.as_str()).collect();
+    let mut renamed: Vec<(String, String)> = earlier
+        .renamed
+        .iter()
+        .filter(|(from, to)| from != to && then.contains(to.as_str()))
+        .map(|(from, to)| (from.clone(), to.clone()))
+        .collect();
+    renamed.sort();
+    Changes {
+        comparable: true,
+        no_longer_listed: only_in(&earlier.names, now),
+        newly_listed: only_in(now, &earlier.names),
+        renamed,
     }
 }
 
@@ -279,6 +358,9 @@ fn artist_of(a: &ScopeAlbum) -> String {
 }
 
 impl Research<'_> {
+    /// With `compare_with`, the answer also says what changed since that
+    /// preview, and a chosen album that has gone since is not refused.
+    ///
     /// Refusals: `NoLibrary`; `InvalidInput` for an album the library has not.
     pub fn preview(&self, request: &PreviewRequest) -> Result<Preview, OpError> {
         let app = self.app;
@@ -290,6 +372,11 @@ impl Research<'_> {
                     message: "No library configured".into(),
                 })?;
         let conn = musaic_db::open_connection(app.db_path())?;
+        // Read before this preview is kept: it may have the same id.
+        let comparing = request
+            .compare_with
+            .as_deref()
+            .map(|id| previews(app).earlier(id));
         let ids = match &request.scope {
             Scope::All => None,
             Scope::Matching(filter) => {
@@ -298,8 +385,17 @@ impl Research<'_> {
             Scope::Selected(ids) => Some(ids.clone()),
             Scope::Album(id) => Some(vec![id.clone()]),
         };
+        // A chosen album that was renamed since is asked by its present id.
+        let ids = match &comparing {
+            Some(Some(earlier)) => ids.map(|ids| {
+                ids.into_iter()
+                    .map(|id| earlier.renamed.get(&id).cloned().unwrap_or(id))
+                    .collect()
+            }),
+            _ => ids,
+        };
         let mut read = self.read(&conn, &library, ids.as_deref())?;
-        if matches!(request.scope, Scope::Selected(_) | Scope::Album(_)) {
+        if comparing.is_none() && matches!(request.scope, Scope::Selected(_) | Scope::Album(_)) {
             let known: BTreeSet<&str> = read.albums.iter().map(|(a, _)| a.id.as_str()).collect();
             if let Some(unknown) = ids.iter().flatten().find(|id| !known.contains(id.as_str())) {
                 return Err(OpError::InvalidInput {
@@ -328,6 +424,7 @@ impl Research<'_> {
         let mut albums = 0;
         let mut rows = Vec::new();
         let mut questions = Vec::new();
+        let mut names = Vec::new();
         let limit = request.limit.unwrap_or(ROWS).min(MOST_ROWS);
         let mut excluded: BTreeMap<Reason, Excluded> = BTreeMap::new();
         for (album, classified) in &read.albums {
@@ -350,6 +447,13 @@ impl Research<'_> {
                     });
                 }
                 albums += 1;
+                let (artist, title) = (artist_of(album), title_of(album));
+                let name = if artist.is_empty() {
+                    title
+                } else {
+                    format!("{artist} - {title}")
+                };
+                names.push((album.id.clone(), name));
             }
             for e in &classified.excluded {
                 let group = excluded.entry(e.reason).or_default();
@@ -377,13 +481,14 @@ impl Research<'_> {
         }
         let preview_id = crate::research::digest(&identity)[..32].to_owned();
         let now = crate::agent::delegation::now_ms(app);
+        let changed = comparing.map(|earlier| changes(earlier, &names));
         let mut kept = previews(app);
-        kept.expire(now);
         kept.keep(Kept {
             id: preview_id.clone(),
             library,
             epoch: read.epoch.clone(),
             questions,
+            names,
             assistants: may.clone(),
             renamed: HashMap::new(),
             made_at: now,
@@ -408,6 +513,7 @@ impl Research<'_> {
             assistants,
             not_confirmable,
             hint_limit: HINT_LIMIT,
+            changes: changed,
         })
     }
 
@@ -456,12 +562,11 @@ impl Research<'_> {
         let conn = musaic_db::open_connection(app.db_path())?;
         let now = crate::agent::delegation::now_ms(app);
         let (library, epoch, listed, assistants, renamed) = {
-            let mut kept = previews(app);
-            kept.expire(now);
+            let kept = previews(app);
             let kept = kept
                 .0
                 .iter()
-                .find(|k| k.id == request.preview_id)
+                .find(|k| k.id == request.preview_id && now - k.made_at < KEPT_FOR)
                 .ok_or_else(|| OpError::Gone {
                     message: "That preview is no longer held.".into(),
                     code: None,

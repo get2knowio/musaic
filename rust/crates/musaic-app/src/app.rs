@@ -1044,6 +1044,10 @@ impl App {
     /// connection open, and a scan finishing during shutdown restarted the
     /// pool that had just been stopped.)
     pub fn shutdown(&self) -> ShutdownReport {
+        // Who is listening as the app ends, whatever was written a moment ago.
+        for (pairing, at) in self.0.agent.listening_now() {
+            crate::agent::events::write_listened(self, &pairing, at);
+        }
         // A running save first, while its requests still work: what it has
         // not done by then is accounted for at the next start (N25). A batch
         // ends with the album in hand.

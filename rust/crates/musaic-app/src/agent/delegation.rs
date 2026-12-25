@@ -238,7 +238,7 @@ impl Session<'_> {
                 lease_token_hash: &research::digest(&token),
                 now: now_ms(self.app),
             },
-            |conn, row| Ok(research::current(self.app, conn, row).is_ok()),
+            |conn, row| Ok(research::context_of(self.app, conn, row)),
         ))?;
         Ok(ToolOutput::WorkClaim(WorkClaimOutput {
             work_id: claim.work_id,
@@ -278,7 +278,7 @@ impl Session<'_> {
                 now: now_ms(self.app),
             },
             |work_id| research::digest(&token(work_id)),
-            |conn, row| Ok(research::current(self.app, conn, row).is_ok()),
+            |conn, row| Ok(research::context_of(self.app, conn, row)),
         ))?;
         let claims = claimed
             .claims
@@ -310,7 +310,7 @@ impl Session<'_> {
             .map(|(l, verifier)| self.lease(l.lease(), verifier))
             .collect();
         let answers = db::renew_many(&self.conn, &leases, |conn, row| {
-            Ok(research::current(self.app, conn, row).is_ok())
+            Ok(research::context_of(self.app, conn, row))
         })
         .map_err(database_error)?;
         let mut out = WorkRenewManyOutput {
@@ -391,7 +391,17 @@ impl Session<'_> {
                 // The same request could have committed while we were validating.
                 return match replay()? {
                     Some(first) => Ok(ToolOutput::WorkStatus(summary(first)?)),
-                    None => Err(error),
+                    None => {
+                        if error.code == ToolErrorCode::StaleContext {
+                            db::end_stale(
+                                &self.conn,
+                                self.lease(input.lease(), &verifier),
+                                |conn, row| Ok(research::context_of(self.app, conn, row)),
+                            )
+                            .map_err(database_error)?;
+                        }
+                        Err(error)
+                    }
                 };
             }
         };
@@ -408,7 +418,7 @@ impl Session<'_> {
                 result_json: &result_json,
                 validation,
             },
-            |conn, row| Ok(research::current(self.app, conn, row).is_ok()),
+            |conn, row| Ok(research::context_of(self.app, conn, row)),
         ))
     }
 

@@ -325,7 +325,7 @@ async fn the_batch_routes_list_read_and_cancel() {
         json!([{
             "batchId": batch, "checkId": "unidentified-album", "origin": "fix_all",
             "startedAt": "2027-01-15T08:00:00Z", "finishedAt": "2027-01-15T08:01:00Z",
-            "unfinished": false, "size": 1,
+            "unfinished": false, "size": 1, "waiting": 1,
             "counts": {"queued": 1, "claimed": 0, "running": 0, "awaiting_review": 0,
                        "applied": 0, "discarded": 0, "failed": 0, "cancelled": 0}
         }])

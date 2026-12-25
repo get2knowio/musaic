@@ -1243,6 +1243,27 @@ export function undoAgentChange(id: string): Promise<AgentUndoResult> {
   return request(`/api/agent/changes/${encodeURIComponent(id)}/undo`, { method: "POST" });
 }
 
+/** One assistant as research setup needs it. */
+export interface AssistantReadiness {
+  id: string;
+  name: string;
+  setup: "added" | "authenticated";
+  listening: { state: "now" } | { state: "never" } | { state: "last"; at: string };
+  /** Of `library.read` and `proposal.submit`, those it has not. */
+  missingRights: AgentKind[];
+  eligible: boolean;
+}
+
+export async function getResearchReadiness(): Promise<AssistantReadiness[]> {
+  const answer = await request<{ assistants: AssistantReadiness[] }>("/api/agent/research-readiness");
+  return answer.assistants;
+}
+
+/** Adds the two research rights where they are lacking; no other right. */
+export function grantResearchRights(id: string): Promise<AgentPairing> {
+  return request(`/api/agent/pairings/${encodeURIComponent(id)}/research-rights`, { method: "POST" });
+}
+
 export { ApiError };
 
 export interface ResearchItem {
@@ -1346,7 +1367,16 @@ export interface DelegatedWorkItem {
   attempts: number;
   maxAttempts: number;
   lastError: string | null;
+  /** Queued, and no assistant that may take it is listening. */
   waitingForAgent: boolean;
+  /** When the holder claimed it; null unless held. */
+  claimedAt: string | null;
+  /** What an answer awaiting review says; null otherwise. */
+  outcome: "proposal" | "no_match" | "needs_input" | null;
+  /** Why it is queued again, failed or cancelled; null when it is not, or not tried yet. */
+  endReason: "lease_expired" | "released" | "revoked" | "failed" | "stale_context" | "cancelled" | null;
+  /** What queued its batch; null for a request made on its own. */
+  batchOrigin: "research_all" | "fix_all" | null;
   /** The job card (group) the request belongs to. */
   groupId?: string;
   /** The Fix all batch this request belongs to; null (or absent) for a
@@ -1376,6 +1406,8 @@ export interface BatchSummary {
   /** Stopped part-way (or the app quit) and no run holds it now. */
   unfinished: boolean;
   size: number;
+  /** The queued requests while no assistant that may take them is listening; else 0. */
+  waiting: number;
   counts: Partial<Record<ResearchBatchState, number>>;
 }
 
@@ -1412,10 +1444,15 @@ export function retryDelegatedWork(item: Pick<DelegatedWorkItem, "workId" | "rev
 export const RESEARCH_PAGE = 100;
 
 /** What would be asked. Writes and contacts nothing. */
-export function previewScope(scope: ResearchScope, offset: number, signal?: AbortSignal): Promise<ResearchAllPreview> {
+export function previewScope(
+  scope: ResearchScope,
+  offset: number,
+  signal?: AbortSignal,
+  compareWith?: string | null,
+): Promise<ResearchAllPreview> {
   return request("/api/research/preview", {
     method: "POST",
-    body: JSON.stringify({ scope, offset, limit: RESEARCH_PAGE }),
+    body: JSON.stringify({ scope, offset, limit: RESEARCH_PAGE, compare_with: compareWith ?? undefined }),
     signal,
   });
 }

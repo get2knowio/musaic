@@ -20,14 +20,37 @@ Nothing else is stored. No late answer, no setup session, no copy of a preview.
 | `missingRights` | subset of the two research rights |
 | `eligible` | `missingRights` is empty |
 
-plus `host`: the existing Claude Desktop report, and `supportedHosts`.
+The answer holds only the assistants. The Claude Desktop report and the list of supported
+hosts are not part of it (N14): the report reads files no event reports, so setup asks the
+existing `GET /api/agent/claude-desktop`.
 
-**Work summary** additions: `waiting` (bool), `holder` (name, only claimed/running),
-`attempt`, `claimedAt`, `renewedAt`, `leaseEndsAt`, `outcome` (awaiting review only:
-`proposal`, `no_match`, `needs_input`), `endReason` (`stale_context`, `lease_expired`,
-`revoked`, `cancelled_by_collector`, `failed`).
+**Work item** (`DelegatedItem`) additions only: `claimedAt` (start of the current attempt,
+while held), `outcome` (awaiting review only: `proposal`, `no_match`, `needs_input`),
+`endReason` and `batchOrigin` (`research_all`, `fix_all`, or null for a request made on its
+own). `holder` (claimed or running only), `attempts`, `maxAttempts`, `lastHeartbeatAt`,
+`leaseExpiresAt`, `lastError` and `waitingForAgent` exist already; the rule behind
+`waitingForAgent` is corrected (N5). The agent's `WorkSummary` is not changed.
 
-**Batch totals** additions: `waiting` beside the existing counts.
+**`endReason`** (N6), from the latest attempt's `terminal_reason` or, for a cancelled
+request, `last_error`:
+
+| State | `endReason` |
+|---|---|
+| queued again after an attempt, or failed | `lease_expired`, `released`, `revoked`, `failed` |
+| cancelled | `stale_context` when the album changed or the library was replaced, else `cancelled` (who cancelled is not stored) |
+| any other | none |
+
+`lastError` is the assistant's own text after a release or a failure and is shown as the
+assistant's words, never as Musaic's reason.
+
+**Batch totals** additions: `waiting` beside the existing counts: every queued request of
+the batch when no eligible assistant is listening, else 0 (N26).
+
+**Preview** (`research.preview`), optional `compare_with` preview id (N11): the answer then
+has `changes`: `comparable`, `no_longer_listed` and `newly_listed` (a count and at most 100
+album names each) and `no_longer_listed` also carries all the ids, so held ticks can be dropped;
+`renamed` (old and new album id, so ticks follow a rename). Without
+`compare_with` the answer is as before.
 
 **Review child** additions: `contributor`.
 
@@ -44,5 +67,11 @@ raised, or fails when attempts are spent.
 
 - `waiting` = state is queued AND no eligible pairing is listening now.
 - `holder` is absent unless the state is claimed or running.
+- A revoke returns the pairing's held requests to the queue, or fails them when attempts are
+  spent, in its own transaction (N7).
+- A claim or completion refused because the album's facts changed cancels that one request
+  (`stale_context`). A Missing or unreadable album, and a rename whose context is not yet
+  re-derived, leave it queued (N8).
 - Setup writes only: a pairing (existing operation), the two research rights (new
-  operation), what the host installation flow already writes.
+  operation, which widens the pairing's scope when it lacks one and sets the policy to
+  Allow, in one transaction; N2), what the host installation flow already writes.

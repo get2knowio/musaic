@@ -3,7 +3,7 @@
 //! keys, no path.
 
 use musaic_app::ops::research::{
-    AlbumReason, ConfirmEvent, ConfirmResult, NotConfirmable, Preview,
+    AlbumReason, Changes, ConfirmEvent, ConfirmResult, Listed, NotConfirmable, Preview,
 };
 use serde_json::{Value, json};
 
@@ -69,7 +69,7 @@ pub fn preview(p: &Preview) -> Value {
         NotConfirmable::NoAssistant => "no_assistant",
         NotConfirmable::NothingEligible => "nothing_eligible",
     });
-    json!({
+    let mut out = json!({
         "preview_id": p.preview_id,
         "albums": p.albums,
         "questions": {
@@ -85,6 +85,26 @@ pub fn preview(p: &Preview) -> Value {
         "confirmable": why.is_none(),
         "not_confirmable_reason": why,
         "hint_limit": p.hint_limit,
+    });
+    if let Some(c) = &p.changes {
+        out["changes"] = changes(c);
+    }
+    out
+}
+
+fn changes(c: &Changes) -> Value {
+    let listed = |l: &Listed| json!({"count": l.count, "names": l.names});
+    let gone = &c.no_longer_listed;
+    let renamed: Vec<Value> = c
+        .renamed
+        .iter()
+        .map(|(from, to)| json!({"from": from, "to": to}))
+        .collect();
+    json!({
+        "comparable": c.comparable,
+        "no_longer_listed": {"count": gone.count, "names": gone.names, "ids": gone.ids},
+        "newly_listed": listed(&c.newly_listed),
+        "renamed": renamed,
     })
 }
 

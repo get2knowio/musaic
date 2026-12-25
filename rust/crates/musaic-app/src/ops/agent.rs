@@ -43,6 +43,7 @@ pub use crate::agent::claude_desktop::{
 };
 pub use crate::agent::hosts::{HostRecord, PairingDiagnostics, app_version};
 pub use crate::agent::skill_archive::SkillArchive;
+pub use crate::agent::{AssistantReadiness, ListenState, SetupState};
 
 /// Pairings that may be active at once.
 pub const MAX_ACTIVE_PAIRINGS: i64 = 20;
@@ -434,6 +435,7 @@ impl Agent<'_> {
             created_at: app.now_iso(),
             last_used_at: None,
             revoked_at: None,
+            last_listened_at: None,
         };
         let inserted = musaic_db::agent::insert_pairing(&conn, &row, MAX_ACTIVE_PAIRINGS);
         if !matches!(inserted, Ok(true)) {
@@ -598,6 +600,8 @@ impl Agent<'_> {
         };
         let now = app.now_iso();
         let revoked = musaic_db::agent::revoke_pairing(&tx, id, &now)?;
+        // What it holds goes back at once, not when its lease runs out.
+        musaic_db::delegated_work::release_held_by(&tx, id, crate::agent::delegation::now_ms(app))?;
         let cards = crate::agent::deny_cards_of(app, &tx, id)?;
         tx.commit()?;
         app.0.agent.drop_tokens_of(id);
@@ -664,6 +668,82 @@ impl Agent<'_> {
         musaic_db::agent::set_policies(&conn, id, &set)?;
         self.publish(AgentWhat::Pairings, vec![id.to_string()]);
         record_of(&conn, row)
+    }
+
+    /// Give a pairing the two rights research needs (spec 017): each is added
+    /// to its scope when missing and set to Allow, in one transaction; every
+    /// other right is left as it is. A pairing that has both already is left
+    /// alone and nothing is published. When its scope grows its tokens are
+    /// dropped, so its program exchanges again and gets the wider scope. The
+    /// work guard (`Busy`), then `NotFound` for an unknown or revoked one.
+    pub fn grant_research_rights(&self, id: &str) -> Result<PairingRecord, AgentError> {
+        let app = self.app;
+        let _guard = app.gate().begin_work().map_err(OpError::from)?;
+        let conn = conn(app)?;
+        let tx = musaic_db::immediate(&conn)?;
+        let Some(row) = musaic_db::agent::get_pairing(&tx, id)? else {
+            return Err(tool_err(ToolErrorCode::NotFound, "no such pairing"));
+        };
+        if row.revoked_at.is_some() {
+            return Err(tool_err(ToolErrorCode::NotFound, "that pairing is revoked"));
+        }
+        let research = crate::agent::delegation::RESEARCH_SCOPE;
+        let mut scopes = parse_scopes(&row.scopes);
+        let grew = research.iter().any(|k| !scopes.contains(k));
+        scopes.extend_from_slice(research);
+        scopes.sort();
+        scopes.dedup();
+        let policy = policy_of(&tx, id)?;
+        let allow: Vec<&str> = research
+            .iter()
+            .filter(|k| musaic_commands::kinds::policy_decision(&policy, **k) != Decision::Allow)
+            .map(|k| k.as_str())
+            .collect();
+        if !grew && allow.is_empty() {
+            drop(tx);
+            return record_of(&conn, row);
+        }
+        let scopes = if grew {
+            kinds_json(&scopes)
+        } else {
+            row.scopes.clone()
+        };
+        musaic_db::agent::write_grant(&tx, id, &scopes, &allow)?;
+        tx.commit()?;
+        if grew {
+            app.0.agent.drop_tokens_of(id);
+        }
+        app.log().info(
+            LOG_TARGET,
+            &format!("pairing {id} given the research rights"),
+        );
+        self.publish(AgentWhat::Pairings, vec![id.to_string()]);
+        let row = musaic_db::agent::get_pairing(&conn, id)?.unwrap_or(row);
+        record_of(&conn, row)
+    }
+
+    /// Every unrevoked assistant as research setup needs it (spec 017): its
+    /// setup, whether it listens, and which research rights it lacks. Reads
+    /// only.
+    pub fn research_readiness(&self) -> Result<Vec<AssistantReadiness>, AgentError> {
+        let conn =
+            musaic_db::open_connection(self.app.db_path()).map_err(|e| AgentError::Op(e.into()))?;
+        let list = crate::agent::assistants(self.app, &conn).map_err(AgentError::Op)?;
+        Ok(list
+            .into_iter()
+            .map(|a| AssistantReadiness {
+                listening: match a.last_listened {
+                    _ if a.listening => ListenState::Now,
+                    Some(at) => ListenState::Last(at),
+                    None => ListenState::Never,
+                },
+                id: a.pairing_id,
+                name: a.name,
+                setup: a.setup,
+                eligible: a.may_take_work,
+                missing_rights: a.missing_rights,
+            })
+            .collect())
     }
 
     /// The last 100 calls a pairing recorded, newest first.

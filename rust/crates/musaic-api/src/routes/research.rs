@@ -181,14 +181,19 @@ fn scope(value: Option<&Value>) -> Result<Scope, ApiError> {
     })
 }
 
-/// `POST /api/research/preview`: `{scope, offset?, limit?}`.
+/// `POST /api/research/preview`: `{scope, offset?, limit?, compare_with?}`.
 pub async fn preview(State(st): State<AppState>, body: Bytes) -> ApiResult {
     let body = parse_json_body(&body)?;
-    let map = object(body.as_ref(), &[], &["scope", "offset", "limit"])?;
+    let map = object(
+        body.as_ref(),
+        &[],
+        &["scope", "offset", "limit", "compare_with"],
+    )?;
     let request = PreviewRequest {
         scope: scope(map.get("scope"))?,
         offset: count(map, "offset")?.unwrap_or(0),
         limit: count(map, "limit")?,
+        compare_with: text(map, &[], "compare_with")?,
     };
     blocking(move || ok_value(render::preview(&st.ops().research().preview(&request)?))).await?
 }

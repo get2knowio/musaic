@@ -65,10 +65,13 @@
  *                                       so every state / pairing under it
  *                                       refetches)
  *     what = hosts                    → ["agent", "diagnostics"] (what a host
- *                                       reported, the four facts) and
- *                                       ["research", "work"] (whether queued
- *                                       work is waiting for an agent)
+ *                                       reported, the four facts)
  *     what = pairings                 → also ["agent", "diagnostics"]
+ *     what = hosts or pairings        → also ["agent", "research-readiness"]
+ *                                       (who may take work and who is
+ *                                       listening), ["research", "work"] and
+ *                                       ["research", "batches"] (whether
+ *                                       queued work is waiting for an agent)
  *     what = work                     → ["research"] (the delegated-work list
  *                                       is ["research", "work"]) and
  *                                       ["agent", "diagnostics"] (last claim)
@@ -133,6 +136,8 @@ import { noteRename } from "@/lib/reviewPass";
 import { noteSelectionRename } from "@/lib/reviewSelection";
 import { noteEditionEvent } from "@/lib/editionStale";
 import { DELEGATED_WORK_QUERY_KEY } from "./useDelegatedWork";
+import { RESEARCH_BATCHES_QUERY_KEY } from "./useResearchBatches";
+import { RESEARCH_READINESS_QUERY_KEY } from "./useResearchReadiness";
 import { ALBUM_SAVES_KEY } from "./useAlbumSaves";
 import { ALBUM_BATCHES_KEY } from "./useAlbumBatches";
 import { forgetReviewRevision, refreshReview } from "./useReviewSnapshot";
@@ -350,10 +355,17 @@ export function useLibraryEventsStream() {
         again(AGENT_DIAGNOSTICS_QUERY_KEY);
         return;
       }
+      // Who may take work and who is listening (spec 017): the readiness, and
+      // what says it is waiting, in Review and per batch.
+      const readinessChanged = () => {
+        // "Waiting for an assistant" in Review follows these too.
+        again(DELEGATED_WORK_QUERY_KEY);
+        again(RESEARCH_READINESS_QUERY_KEY);
+        again(RESEARCH_BATCHES_QUERY_KEY);
+      };
       if (what === "hosts") {
         again(AGENT_DIAGNOSTICS_QUERY_KEY);
-        // "Waiting for an assistant" in Review follows the subscriptions too.
-        again(DELEGATED_WORK_QUERY_KEY);
+        readinessChanged();
         return;
       }
       const known =
@@ -361,7 +373,10 @@ export function useLibraryEventsStream() {
       again(known ? [...AGENT_QUERY_KEY, what] : AGENT_QUERY_KEY);
       if (what === "approvals" || !known) onReviewChanged();
       // A new pairing has its facts ("Paired") before its host ever connects.
-      if (what === "pairings") again(AGENT_DIAGNOSTICS_QUERY_KEY);
+      if (what === "pairings") {
+        again(AGENT_DIAGNOSTICS_QUERY_KEY);
+        readinessChanged();
+      }
     });
     // A save was recorded, advanced, ended or was dismissed. A report: the
     // writes publish their own events.

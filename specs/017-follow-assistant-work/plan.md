@@ -18,6 +18,8 @@ runtime, right or launch.
 **Testing**: `cargo test` per crate; vitest; the catalog check; real-app pass offline.
 **Constraints**: rules 1–7 of `CLAUDE.md`; security posture (no path or secret on a new
 route; the agent guard unchanged); events carry references only.
+**Amended**: the code notes settled before implementation are in `research.md` ("What the
+code changed").
 **Scale**: 10,000 albums, batches of thousands; readiness and `waiting` must be O(pairings).
 
 ## Constitution Check
@@ -29,7 +31,7 @@ route; the agent guard unchanged); events carry references only.
 | III. Same-file identity | No path comparison is added. |
 | IV. One accessor | Eligibility becomes one function used by all three callers. |
 | V. Presence is data | No change to scans; Missing albums stay out of previews. |
-| VI. Operations surface | Two new operations with inventory rows; routes stay thin. |
+| VI. Operations surface | Two new operations (and one optional field on the preview) with inventory rows; routes stay thin. |
 
 No violation to justify. Re-checked after design: unchanged.
 
@@ -39,9 +41,11 @@ No violation to justify. Re-checked after design: unchanged.
 rust/crates/musaic-db/src/agent.rs, migrations        last_listened_at (v27)
 rust/crates/musaic-app/src/agent/{mod,hosts,delegation}.rs   one eligibility rule; listening record
 rust/crates/musaic-app/src/ops/agent.rs              research_readiness, grant_research_rights
-rust/crates/musaic-app/src/desktop_research.rs       waiting, holder, progress, outcome, contributor
+rust/crates/musaic-app/src/desktop_research.rs       waiting rule, claimedAt, outcome, end reason, contributor
+rust/crates/musaic-db/src/delegated_work.rs          release on revoke; a changed album ends the request
+rust/crates/musaic-app/src/ops/research.rs           compare_with on the preview
 rust/crates/musaic-api/src/{routes,render}/          two routes, additive fields
-rust/crates/musaic-commands/skills/…/SKILL.md        1.2.0 (+ lock, generated references)
+skills/musaic-work-delegation/SKILL.md               1.2.0 (+ lock, generated references)
 frontend/src/components/ConnectAssistant/            shared by Settings and the dialog
 frontend/src/components/ResearchAllDialog/           setup phase, re-preview notice
 frontend/src/components/CopyInstructions.tsx         beside waiting work
@@ -76,5 +80,5 @@ docs/{agents,mcp,operations}.md, CLAUDE.md, scripts/mac-checks/
   listening" once per read.
 - The listening write must not wake the check sweep or loop (it publishes at most the
   existing `hosts` report).
-- Spec 016 (not merged) also edits `Review.tsx`, `ActivityPanel.tsx` and the events
-  hook: implement after it merges, or expect a merge.
+- Spec 016 edits `Review.tsx`, `ActivityPanel.tsx` and the events hook too: this branch
+  holds it, so the work builds on it.

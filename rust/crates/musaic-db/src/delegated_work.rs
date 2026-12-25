@@ -259,31 +259,54 @@ pub struct DesktopItem {
     /// The holder's pairing name while the work is claimed or running.
     pub holder: Option<String>,
     pub last_heartbeat_at: Option<i64>,
+    /// When the current claim was made; only while held.
+    pub claimed_at: Option<i64>,
+    /// The stored result's `outcome`, only while it awaits review.
+    pub outcome: Option<String>,
+    /// How the latest attempt ended, when one did.
+    pub last_ended: Option<String>,
+    /// The origin of the item's batch.
+    pub batch_origin: Option<String>,
+}
+
+/// What both desktop lists read of an item, in one statement.
+const DESKTOP_SELECT: &str = "SELECT w.*, p.name AS holder_name, a.last_heartbeat_at AS heartbeat,
+            a.started_at AS claimed_at, json_extract(r.result_json, '$.outcome') AS outcome,
+            (SELECT e.terminal_reason FROM work_attempts e WHERE e.work_id=w.id
+              ORDER BY e.generation DESC LIMIT 1) AS last_ended,
+            b.origin AS batch_origin
+     FROM delegated_work w
+     LEFT JOIN agent_pairings p ON p.id=w.principal_id AND w.state IN ('claimed','running')
+     LEFT JOIN work_attempts a ON a.work_id=w.id AND a.generation=w.claim_generation
+          AND w.state IN ('claimed','running')
+     LEFT JOIN work_results r ON r.id=w.result_id AND w.state='awaiting_review'
+     LEFT JOIN work_batches b ON b.id=w.batch_id";
+
+fn desktop_item(r: &Row<'_>) -> rusqlite::Result<DesktopItem> {
+    Ok(DesktopItem {
+        row: work(r)?,
+        holder: r.get("holder_name")?,
+        last_heartbeat_at: r.get("heartbeat")?,
+        claimed_at: r.get("claimed_at")?,
+        outcome: r.get("outcome")?,
+        last_ended: r.get("last_ended")?,
+        batch_origin: r.get("batch_origin")?,
+    })
 }
 
 /// The six states the desktop lists for the current library epoch, held work
 /// first, newest first within a state. Missing albums are listed too: the
 /// list reads rows and touches no file.
 pub fn desktop_items(conn: &Connection) -> Result<Vec<DesktopItem>> {
-    let mut stmt = conn.prepare(
-        "SELECT w.*, p.name AS holder_name, a.last_heartbeat_at AS heartbeat
-         FROM delegated_work w
-         LEFT JOIN agent_pairings p ON p.id=w.principal_id AND w.state IN ('claimed','running')
-         LEFT JOIN work_attempts a ON a.work_id=w.id AND a.generation=w.claim_generation
-              AND w.state IN ('claimed','running')
+    let mut stmt = conn.prepare(&format!(
+        "{DESKTOP_SELECT}
          WHERE w.library_epoch=(SELECT epoch FROM library_epoch WHERE singleton=1)
            AND w.state IN ('queued','claimed','running','awaiting_review','failed','cancelled')
          ORDER BY CASE w.state WHEN 'running' THEN 0 WHEN 'claimed' THEN 1 WHEN 'queued' THEN 2
                   WHEN 'awaiting_review' THEN 3 WHEN 'failed' THEN 4 ELSE 5 END,
                   w.created_at DESC, w.id",
-    )?;
-    let rows = stmt.query_map([], |r| {
-        Ok(DesktopItem {
-            row: work(r)?,
-            holder: r.get("holder_name")?,
-            last_heartbeat_at: r.get("heartbeat")?,
-        })
-    })?;
+    ))?;
+    let rows = stmt.query_map([], desktop_item)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -889,6 +912,76 @@ fn save_replay(
     Ok(())
 }
 
+/// What a claim or a completion finds of the album a request is about
+/// (spec 017): only a `Changed` one ends the request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Context {
+    /// The album is as it was asked about.
+    Current,
+    /// The album was read and its facts are other than those asked about.
+    Changed,
+    /// The album is Missing or could not be read: nothing can be said.
+    Unknown,
+}
+
+/// Ends the leased request whose album has changed, when `context` says so.
+/// For a completion refused before [`complete_with_context`] ran.
+pub fn end_stale(
+    conn: &Connection,
+    lease: Lease<'_>,
+    context: impl FnOnce(&Connection, &WorkRow) -> Result<Context>,
+) -> Result<()> {
+    let tx = immediate(conn)?;
+    if let Ok(row) = leased(&tx, lease)?
+        && context(&tx, &row)? == Context::Changed
+    {
+        cancel_stale(&tx, &row, lease.now)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Ends a request whose album is no longer what was asked about.
+fn cancel_stale(tx: &Transaction<'_>, row: &WorkRow, now: i64) -> Result<()> {
+    finish_attempt(tx, row, "stale_context", now)?;
+    tx.execute(
+        "UPDATE delegated_work SET state='cancelled', review_reserved=0,revision=revision+1,
+           updated_at=?2, lease_token_hash=NULL,lease_expires_at=NULL,last_error='stale_context'
+         WHERE id=?1",
+        params![row.id, now],
+    )?;
+    record_change(
+        tx,
+        &row.library_epoch,
+        Some(&row.id),
+        None,
+        "stale_context",
+        now,
+    )
+}
+
+/// Returns to the queue, or fails when its attempts are spent, everything
+/// `principal` holds, in the caller's transaction. The claim generation is
+/// raised, so a late reply is refused. Answers how many were released.
+pub fn release_held_by(tx: &Transaction<'_>, principal: &str, now: i64) -> Result<usize> {
+    let rows = {
+        let mut stmt = tx.prepare(
+            "SELECT * FROM delegated_work WHERE principal_id=?1 AND state IN ('claimed','running')",
+        )?;
+        stmt.query_map([principal], work)?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for row in &rows {
+        let state = if row.attempts < row.max_attempts {
+            "queued"
+        } else {
+            "failed"
+        };
+        close_lease(tx, row, "revoked", Some("revoked"), state, 0, now)?;
+    }
+    Ok(rows.len())
+}
+
 pub fn claim_replay(
     conn: &Connection,
     principal: &str,
@@ -899,13 +992,13 @@ pub fn claim_replay(
 }
 
 pub fn claim(conn: &Connection, claim: Claim<'_>) -> QueueResult<ClaimRow> {
-    claim_with_context(conn, claim, |_, _| Ok(true))
+    claim_with_context(conn, claim, |_, _| Ok(Context::Current))
 }
 
 pub fn claim_with_context(
     conn: &Connection,
     claim: Claim<'_>,
-    context_current: impl FnOnce(&Connection, &WorkRow) -> Result<bool>,
+    context_current: impl FnOnce(&Connection, &WorkRow) -> Result<Context>,
 ) -> QueueResult<ClaimRow> {
     let tx = immediate(conn)?;
     match claim_replay(
@@ -936,7 +1029,11 @@ pub fn claim_with_context(
         tx.commit()?;
         return Ok(Err(refusal));
     }
-    if !context_current(&tx, &row)? {
+    let context = context_current(&tx, &row)?;
+    if context != Context::Current {
+        if context == Context::Changed {
+            cancel_stale(&tx, &row, claim.now)?;
+        }
         tx.commit()?;
         return Ok(Err(Refusal::StaleContext));
     }
@@ -1026,7 +1123,7 @@ pub fn claim_many_with_context(
     conn: &Connection,
     claim: ClaimMany<'_>,
     mut lease_token_hash: impl FnMut(&str) -> String,
-    mut context_current: impl FnMut(&Connection, &WorkRow) -> Result<bool>,
+    mut context_current: impl FnMut(&Connection, &WorkRow) -> Result<Context>,
 ) -> QueueResult<ClaimManyRow> {
     let tx = immediate(conn)?;
     match claim_many_replay(
@@ -1076,8 +1173,13 @@ pub fn claim_many_with_context(
             if reply.claims.len() >= max {
                 break 'pages;
             }
-            if !context_current(&tx, &row)? {
-                continue;
+            match context_current(&tx, &row)? {
+                Context::Current => {}
+                Context::Unknown => continue,
+                Context::Changed => {
+                    cancel_stale(&tx, &row, claim.now)?;
+                    continue;
+                }
             }
             let generation = row.claim_generation + 1;
             let expires = claim.now.saturating_add(LEASE_MS);
@@ -1131,7 +1233,7 @@ pub fn claim_many_with_context(
 pub fn renew_many(
     conn: &Connection,
     leases: &[Lease<'_>],
-    mut context_current: impl FnMut(&Connection, &WorkRow) -> Result<bool>,
+    mut context_current: impl FnMut(&Connection, &WorkRow) -> Result<Context>,
 ) -> Result<Vec<std::result::Result<i64, Refusal>>> {
     let tx = immediate(conn)?;
     let mut out = Vec::with_capacity(leases.len());
@@ -1143,7 +1245,7 @@ pub fn renew_many(
                 continue;
             }
         };
-        if !context_current(&tx, &row)? {
+        if context_current(&tx, &row)? != Context::Current {
             out.push(Err(Refusal::StaleContext));
             continue;
         }
@@ -1305,14 +1407,14 @@ pub fn complete(
     lease: Lease<'_>,
     completion: Completion<'_>,
 ) -> QueueResult<WorkRow> {
-    complete_with_context(conn, lease, completion, |_, _| Ok(true))
+    complete_with_context(conn, lease, completion, |_, _| Ok(Context::Current))
 }
 
 pub fn complete_with_context(
     conn: &Connection,
     lease: Lease<'_>,
     completion: Completion<'_>,
-    context_current: impl FnOnce(&Connection, &WorkRow) -> Result<bool>,
+    context_current: impl FnOnce(&Connection, &WorkRow) -> Result<Context>,
 ) -> QueueResult<WorkRow> {
     let tx = immediate(conn)?;
     match completion_replay(
@@ -1329,7 +1431,15 @@ pub fn complete_with_context(
         Ok(row) => row,
         Err(refusal) => return Ok(Err(refusal)),
     };
-    if row.input_digest != completion.input_digest || !context_current(&tx, &row)? {
+    if row.input_digest != completion.input_digest {
+        return Ok(Err(Refusal::StaleContext));
+    }
+    let context = context_current(&tx, &row)?;
+    if context != Context::Current {
+        if context == Context::Changed {
+            cancel_stale(&tx, &row, lease.now)?;
+            tx.commit()?;
+        }
         return Ok(Err(Refusal::StaleContext));
     }
     if !valid_completion(&completion) {
@@ -1487,7 +1597,7 @@ fn close_lease(
         "UPDATE delegated_work SET state=?2,revision=revision+1,updated_at=?3,available_at=?4,
             principal_id=CASE WHEN ?2='queued' THEN NULL ELSE principal_id END,
             lease_token_hash=NULL,lease_expires_at=NULL,last_error=?5,
-            claim_generation=claim_generation+CASE WHEN ?6='expired' THEN 1 ELSE 0 END
+            claim_generation=claim_generation+CASE WHEN ?6 IN ('expired','revoked') THEN 1 ELSE 0 END
          WHERE id=?1 RETURNING *",
         params![
             row.id,
@@ -1710,25 +1820,15 @@ pub fn batch(conn: &Connection, id: &str) -> Result<Option<BatchRow>> {
 /// awaiting review, failed, cancelled, applied, discarded; newest first within
 /// a state. Any epoch; Missing albums are listed too.
 pub fn batch_items(conn: &Connection, id: &str) -> Result<Vec<DesktopItem>> {
-    let mut stmt = conn.prepare(
-        "SELECT w.*, p.name AS holder_name, a.last_heartbeat_at AS heartbeat
-         FROM delegated_work w
-         LEFT JOIN agent_pairings p ON p.id=w.principal_id AND w.state IN ('claimed','running')
-         LEFT JOIN work_attempts a ON a.work_id=w.id AND a.generation=w.claim_generation
-              AND w.state IN ('claimed','running')
+    let mut stmt = conn.prepare(&format!(
+        "{DESKTOP_SELECT}
          WHERE w.batch_id=?1
          ORDER BY CASE w.state WHEN 'running' THEN 0 WHEN 'claimed' THEN 1 WHEN 'queued' THEN 2
                   WHEN 'awaiting_review' THEN 3 WHEN 'failed' THEN 4 WHEN 'cancelled' THEN 5
                   WHEN 'applied' THEN 6 ELSE 7 END,
                   w.created_at DESC, w.id",
-    )?;
-    let rows = stmt.query_map([id], |r| {
-        Ok(DesktopItem {
-            row: work(r)?,
-            holder: r.get("holder_name")?,
-            last_heartbeat_at: r.get("heartbeat")?,
-        })
-    })?;
+    ))?;
+    let rows = stmt.query_map([id], desktop_item)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -2062,14 +2162,7 @@ fn invalidate(
             .collect::<rusqlite::Result<Vec<_>>>()?
     };
     for row in rows {
-        finish_attempt(tx, &row, "stale_context", now)?;
-        tx.execute(
-            "UPDATE delegated_work SET state='cancelled', review_reserved=0,revision=revision+1,
-               updated_at=?2, lease_token_hash=NULL,lease_expires_at=NULL,last_error='stale_context'
-             WHERE id=?1",
-            params![row.id, now],
-        )?;
-        record_change(tx, active_epoch, Some(&row.id), None, "stale_context", now)?;
+        cancel_stale(tx, &row, now)?;
     }
     Ok(())
 }

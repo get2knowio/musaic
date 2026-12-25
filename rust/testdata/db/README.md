@@ -43,3 +43,9 @@ a finished and an unfinished Fix all batch with their items, and an active and
 a revoked pairing. Made from `v16-empty.db` by the ignored generator
 `make_v25_research_fixture`. Frozen: the v26 upgrade, backup and restore tests
 copy it.
+
+`v26-pairings.db` is a synthetic database at schema v26: eight albums under the
+made-up library path, three pairings (both research rights; only
+`library.read`; revoked), a research request in every state with its attempts and
+a result, and one batch of each origin. Made from `v16-empty.db` by the ignored
+generator `make_v26_pairings_fixture`. Frozen: the v27 upgrade tests copy it.
