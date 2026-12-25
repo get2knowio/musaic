@@ -401,7 +401,8 @@ async fn a_preview_compared_with_an_earlier_one_says_what_changed() {
             "comparable": true,
             "no_longer_listed": {"count": 1, "names": ["Artist - Title 2"], "ids": ["a2"]},
             "newly_listed": {"count": 0, "names": []},
-            "renamed": []
+            "renamed": [],
+            "rows": []
         })
     );
     // The rest is the answer a request without the field gets.
@@ -414,4 +415,20 @@ async fn a_preview_compared_with_an_earlier_one_says_what_changed() {
     );
     assert_eq!(ask(json!(null)).await.json().get("changes"), None);
     assert_eq!(ask(json!(7)).await.status, 422);
+
+    // Albums named are answered with their present questions.
+    let named = call(
+        &w.app,
+        "POST",
+        "/api/research/preview",
+        Some(
+            &json!({"scope": {"kind": "all"}, "compare_with": first["preview_id"],
+            "rows_of": ["a1", "a2"]}),
+        ),
+    )
+    .await;
+    assert_eq!(named.status, 200, "{}", named.text());
+    let rows = named.json()["changes"]["rows"].clone();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["album_id"], "a1");
 }

@@ -9,7 +9,7 @@
  * (`POST /api/ai/jobs/{id}/cancel`) and never deletes the card.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 
@@ -73,24 +73,46 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+const eligible = [{ name: "Claude", eligible: true }];
+
 function renderPanel({
   album = ALBUM,
   jobs = [],
   work = [],
-}: { album?: Album; jobs?: Job[]; work?: DelegatedWorkItem[] } = {}) {
+  decisionFirst = false,
+  onCompare,
+}: {
+  album?: Album;
+  jobs?: Job[];
+  work?: DelegatedWorkItem[];
+  decisionFirst?: boolean;
+  onCompare?: (albumId: string) => void;
+} = {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   qc.setQueryData(["config"], { library_dir: "/music", exists: true } as AppConfig);
   qc.setQueryData(["jobs"], jobs);
   qc.setQueryData(["research", "work"], work);
+  qc.setQueryData(["agent", "research-readiness"], eligible);
+  qc.setQueryData(["research", "g9"], [
+    {
+      id: "w9", kind: "metadata.identify", state: "awaiting_review", revision: 2, validation: null, digest: "d",
+      note: null, historicalResult: null,
+      result: { outcome: "needs_input", evidence: [], confidence: 0.3, uncertainties: [],
+        recommendation: { type: "unresolved", question: "Which pressing is this?" } },
+    },
+  ]);
   qc.setQueryData(["checks"], []);
   qc.setQueryData(["tracks", album.id], { album_id: album.id, tracks: [] });
-  return render(
-    <QueryClientProvider client={qc}>
-      <MemoryRouter>
-        <AlbumPanel album={album} onClose={() => {}} />
-      </MemoryRouter>
-    </QueryClientProvider>,
-  );
+  return {
+    qc,
+    ...render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <AlbumPanel album={album} onClose={() => {}} decisionFirst={decisionFirst} onCompare={onCompare} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    ),
+  };
 }
 
 const panel = () => screen.getByRole("complementary");
@@ -245,5 +267,93 @@ describe("Cancel on the album panel's request (FR-036)", () => {
     renderPanel({ jobs: [makeJob({ id: "j1", album_id: "a1", job_type: "metadata", status: "queued" })] });
     fireEvent.click(within(panel()).getByRole("button", { name: "Cancel" }));
     expect(fetchMock).not.toHaveBeenCalledWith(expect.stringMatching(/\/cancel$/), expect.anything());
+  });
+});
+
+describe("a waiting batched request on the album (spec 017)", () => {
+  const set = (qc: QueryClient, items: DelegatedWorkItem[]) => act(() => void qc.setQueryData(["research", "work"], items));
+  const copy = () => within(panel()).queryByRole("button", { name: "Copy instructions" });
+
+  it("waits for a prompt, spins for nothing, and shows the holder once claimed", async () => {
+    const { qc } = renderPanel({ work: [workItem()] });
+    expect(panel()).toHaveTextContent("Waiting for you to ask Claude to start");
+    expect(panel()).not.toHaveTextContent(/in progress/i);
+    expect(panel().querySelector(".spin")).toBeNull();
+    expect(copy()).not.toBeNull();
+
+    set(qc, [workItem({ waitingForAgent: false })]);
+    await waitFor(() => expect(copy()).toBeNull());
+    expect(panel()).toHaveTextContent("Queued");
+    expect(panel()).not.toHaveTextContent("Waiting for you");
+
+    set(qc, [workItem({ state: "claimed", waitingForAgent: false, holder: "Claude" })]);
+    await waitFor(() => expect(panel()).toHaveTextContent("Held by Claude"));
+  });
+
+  it("keeps the focus on the request when its button goes away", async () => {
+    const { qc } = renderPanel({ work: [workItem()] });
+    const cancel = within(panel()).getByRole("button", { name: "Cancel" });
+    cancel.focus();
+    set(qc, [workItem({ state: "awaiting_review", waitingForAgent: false, outcome: "proposal" })]);
+    await waitFor(() => expect(within(panel()).queryByRole("button", { name: "Cancel" })).toBeNull());
+    const banner = panel().querySelector("[data-batched-request]");
+    expect(document.activeElement).toBe(banner);
+  });
+});
+
+describe("a waiting request with a card of its own (spec 017)", () => {
+  it("is said waiting once, by the card, with the instructions below", async () => {
+    renderPanel({
+      jobs: [
+        makeJob({
+          id: "g7", album_id: "a1", job_type: "metadata", status: "queued",
+          result: { delegated: true } as Job["result"],
+        }),
+      ],
+      work: [workItem({ groupId: "g7", workId: "w7", batchId: null, waitingForAgent: true })],
+    });
+    expect(await within(panel()).findByRole("button", { name: "Copy instructions" })).toBeInTheDocument();
+    expect(panel()).not.toHaveTextContent("1 research request:");
+  });
+});
+
+describe("an answer from a batch, on its album (spec 017)", () => {
+  const answered = (over: Partial<DelegatedWorkItem> = {}) =>
+    workItem({ state: "awaiting_review", waitingForAgent: false, outcome: "proposal", batchOrigin: "research_all", ...over });
+
+  it("links to this album's suggestion in Review, and names what asked", () => {
+    renderPanel({ work: [answered()] });
+    const link = within(panel()).getByRole("link", { name: "Review the suggestion" });
+    expect(link).toHaveAttribute("href", "/review?kind=proposed&album=a1");
+    expect(panel()).toHaveTextContent("Suggestion ready to review");
+    expect(panel()).toHaveTextContent("Research requested by Research all");
+  });
+
+  it("names a Fix all batch as Fix all", () => {
+    renderPanel({ work: [answered({ batchOrigin: "fix_all" })] });
+    expect(panel()).toHaveTextContent("Research requested by Fix all");
+  });
+
+  it("shows the answer itself when the album is opened to decide", () => {
+    renderPanel({ work: [answered({ groupId: "g9", workId: "w9", outcome: "needs_input" })], decisionFirst: true });
+    expect(panel()).toHaveTextContent("Which pressing is this?");
+  });
+
+  it("offers Compare editions when nothing matched, not an empty suggestion", () => {
+    const onCompare = vi.fn();
+    renderPanel({ work: [answered({ outcome: "no_match" })], onCompare });
+    expect(panel()).toHaveTextContent("No match was found");
+    expect(within(panel()).queryByRole("link", { name: "Review the suggestion" })).toBeNull();
+    fireEvent.click(within(panel()).getByRole("button", { name: "Compare editions by hand" }));
+    expect(onCompare).toHaveBeenCalledWith("a1");
+  });
+
+  it("shows the assistant's question and leads to it", () => {
+    renderPanel({ work: [answered({ groupId: "g9", workId: "w9", outcome: "needs_input" })] });
+    expect(panel()).toHaveTextContent("Which pressing is this?");
+    expect(within(panel()).getByRole("link", { name: "See the question in Review" })).toHaveAttribute(
+      "href",
+      "/review?kind=proposed&album=a1",
+    );
   });
 });

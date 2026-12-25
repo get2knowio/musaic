@@ -114,29 +114,40 @@ function Body({
   const [added, setAdded] = useState<string | null>(null);
   // The preview a later read is compared with.
   const [compareWith, setCompareWith] = useState<string | null>(null);
-  const query = useResearchPreview(request.scope, offset, round, runId === null, compareWith);
+  const [heldIds, setHeldIds] = useState<readonly string[]>([]);
+  // The answer the taken-out rows were last refreshed from.
+  const [refreshed, setRefreshed] = useState<object | null>(null);
+  const query = useResearchPreview(request.scope, offset, round, runId === null, compareWith, heldIds);
   const preview = query.data;
   const notice = useRef<HTMLParagraphElement>(null);
 
   // Another list than the one seen: it is shown from its top and the change is
   // said where everyone sees it. Compared with the one seen, the ticks follow
   // the albums; otherwise they were of that list and are dropped.
-  if (preview && !query.isPlaceholderData && preview.preview_id !== shown?.id) {
-    const compared = shown ? preview.changes : undefined;
-    const changed = !shown
-      ? null
-      : compared
-        ? changesText(compared, removed.size > 0)
-        : `The list changed.${removed.size > 0 ? " The albums you took out are listed again." : ""}`;
-    setRemoved(compared?.comparable ? followTicks(removed, compared) : new Map());
-    setOffset(0);
-    const ready = `Preview ready: ${countsWithout(preview, new Map()).text}.`;
-    setShown({ id: preview.preview_id, text: changed ? `${changed} ${ready}` : ready, changed });
+  if (preview && !query.isPlaceholderData && preview !== refreshed) {
+    setRefreshed(preview);
+    let ticks = removed;
+    if (preview.preview_id !== shown?.id) {
+      const compared = shown ? preview.changes : undefined;
+      const changed = !shown
+        ? null
+        : compared
+          ? changesText(compared, removed.size > 0)
+          : `The list changed.${removed.size > 0 ? " The albums you took out are listed again." : ""}`;
+      ticks = compared?.comparable ? followTicks(removed, compared) : new Map();
+      setOffset(0);
+      const ready = `Preview ready: ${countsWithout(preview, new Map()).text}.`;
+      setShown({ id: preview.preview_id, text: changed ? `${changed} ${ready}` : ready, changed });
+    }
+    // The counts leave out what the taken-out albums ask now, not when ticked.
+    const now = new Map([...preview.rows, ...(preview.changes?.rows ?? [])].map((r) => [r.album_id, r]));
+    setRemoved(new Map([...ticks].map(([id, row]) => [id, now.get(id) ?? row])));
   }
 
   // Read the preview as it is now, saying what changed since the one shown.
   function readAgain() {
     setCompareWith(shown?.id ?? null);
+    setHeldIds([...removed.keys()]);
     setOffset(0);
     setRound((r) => r + 1);
   }

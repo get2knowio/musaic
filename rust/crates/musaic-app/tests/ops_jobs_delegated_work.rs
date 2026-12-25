@@ -370,6 +370,14 @@ fn each_item_says_when_it_was_claimed_what_it_answered_and_why_it_ended() {
     .unwrap();
     assert_eq!(reason(&list(&w), 3).as_deref(), Some("stale_context"));
 
+    // An answer that could not be applied is not the assistant's failure.
+    conn.execute(
+        "UPDATE delegated_work SET state='failed', last_error='review_apply_failed' WHERE id=?1",
+        [id(0)],
+    )
+    .unwrap();
+    assert_eq!(reason(&list(&w), 0).as_deref(), Some("apply_failed"));
+
     // A retried request starts again.
     let failed = item(&list(&w), 5).clone();
     w.app

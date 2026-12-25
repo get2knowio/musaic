@@ -107,7 +107,11 @@ export default function ConnectAssistant({ onCreated }: { onCreated?: (name: str
         />
       )}
       {toConnect && (
-        <HostSteps name={toConnect.name} command={created?.connect} />
+        <HostSteps
+          name={toConnect.name}
+          command={created?.connect}
+          neverConnected={!created && "setup" in toConnect && toConnect.setup === "added"}
+        />
       )}
     </div>
   );

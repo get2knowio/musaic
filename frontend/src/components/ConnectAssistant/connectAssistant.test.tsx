@@ -131,4 +131,24 @@ describe("connecting an assistant", () => {
     expect(await screen.findByText(/Listening now/)).toBeInTheDocument();
     expect(text()).toContain("It may take the work at once.");
   });
+
+  it("tells a collector what to do for one added earlier that never connected, with no secret", async () => {
+    open([assistant("Helper", { setup: "added" })]);
+    expect(await screen.findByText(/its program has not connected\. Run Musaic's setup/)).toBeInTheDocument();
+    expect(text()).toContain("musaic-cli setup");
+    expect(text()).toContain("revoke Helper in Settings, Assistants, and add it again");
+    expect(text()).toContain("shows and asks for no secret");
+  });
+
+  it("says in the desktop app what the command sets up, and what any other program needs", async () => {
+    window.__musaicDesktop = { connectClaude: true };
+    open([]);
+    const form = await screen.findByRole("form", { name: "Add an assistant" });
+    fireEvent.change(within(form).getByLabelText("Assistant name"), { target: { value: "New one" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Add assistant" }));
+    expect(await screen.findByText("Claude Code, or another program")).toBeInTheDocument();
+    expect(text()).toContain("To set up Claude Code or Claude Desktop from a terminal");
+    expect(text()).toContain("Any other program: Musaic cannot set it up and has not verified it.");
+    expect(screen.getByText("/opt/musaic-cli mcp")).toBeInTheDocument();
+  });
 });

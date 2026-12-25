@@ -50,9 +50,9 @@ pub(crate) fn get(request: &GetPromptRequestParams) -> Result<GetPromptResult, M
         Some(id) => format!(
             "Research the Musaic album with id {id} using the musaic-work-delegation guide below."
         ),
-        None => {
-            "Process pending Musaic work using the musaic-work-delegation guide below.".to_string()
-        }
+        None => "Process pending Musaic work using the musaic-work-delegation guide below, \
+                 then keep listening for new requests."
+            .to_string(),
     };
     let text = format!("{instruction}\n\n{}", skill::bundle().skill_body());
     Ok(

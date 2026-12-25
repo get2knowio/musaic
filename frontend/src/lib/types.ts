@@ -1152,6 +1152,8 @@ export interface ResearchChanges {
   no_longer_listed: { count: number; names: string[]; ids: string[] };
   newly_listed: { count: number; names: string[] };
   renamed: { from: string; to: string }[];
+  /** The present rows of the albums the request named that are still listed. */
+  rows: ResearchAllRow[];
 }
 
 export interface ResearchConfirmResult {

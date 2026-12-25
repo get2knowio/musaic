@@ -23,6 +23,7 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn() }) }));
 
+import { toast } from "sonner";
 import ActivityPanel from "@/components/ActivityPanel";
 import { AlbumBatchAnnouncer } from "@/components/AlbumBatches";
 import Titlebar from "@/components/Titlebar";
@@ -464,7 +465,7 @@ describe("Fix all batches", () => {
     expect(entries).toHaveLength(1);
     expect(entries[0]).toHaveAccessibleName("120 research requests from Fix all · No cover art");
     expect(
-      within(section).getByText("100 waiting · 5 claimed · 3 investigating · 10 waiting for you · 1 applied · 1 discarded"),
+      within(section).getByText("100 queued · 5 claimed · 3 running · 10 awaiting review · 2 finished"),
     ).toBeInTheDocument();
     expect(within(section).getByText("from an unfinished run")).toBeInTheDocument();
     fireEvent.click(within(section).getByRole("link", { name: "See the requests in Review" }));
@@ -478,9 +479,9 @@ describe("Fix all batches", () => {
     await screen.findByRole("dialog", { name: "Activity" });
     const section = card("batches");
     expect(within(section).getAllByRole("region")[0]).toHaveAccessibleName("12 research requests from Research all");
-    expect(within(section).getByText(/100 waiting/)).toBeInTheDocument();
-    fireEvent.click(within(section).getByRole("button", { name: /^Cancel the 108 waiting or held requests/ }));
-    expect(within(section).getByRole("group", { name: "Confirm cancel" })).toHaveTextContent("Results waiting for you stay.");
+    expect(within(section).getByText(/100 queued/)).toBeInTheDocument();
+    fireEvent.click(within(section).getByRole("button", { name: /^Cancel unfinished research: 108 requests/ }));
+    expect(within(section).getByRole("group", { name: "Confirm cancel" })).toHaveTextContent("Answers already returned stay.");
   });
 
   it("cancels the batch's waiting and held requests in one call", async () => {
@@ -494,7 +495,7 @@ describe("Fix all batches", () => {
     fireEvent.click(toggle());
     await screen.findByRole("dialog", { name: "Activity" });
     const section = card("batches");
-    fireEvent.click(within(section).getByRole("button", { name: "Cancel the 108 waiting or held requests of this batch" }));
+    fireEvent.click(within(section).getByRole("button", { name: "Cancel unfinished research: 108 requests of this batch" }));
     fireEvent.click(within(section).getByRole("button", { name: "Cancel requests" }));
     await waitFor(() => expect(calls.some((c) => c.url === `/api/research/batches/${B}/cancel` && c.method === "POST")).toBe(true));
     expect(spy).not.toHaveBeenCalled();
@@ -617,9 +618,9 @@ describe("research requests moved from Review", () => {
       ],
     );
     expect(line("g1").textContent).toContain("Held by Alice");
-    expect(line("g1").textContent).toContain("Last heard from just now");
-    expect(line("g1").textContent).toContain("Claim lapses");
-    expect(line("g2").textContent).toContain("Waiting for an assistant");
+    expect(line("g1").textContent).toContain("last renewed just now");
+    expect(line("g1").textContent).toContain("runs out at");
+    expect(line("g2").textContent).toContain("Waiting for you to ask an assistant to start");
   });
 
   it("shows a cancelled request as cancelled, never failed, and sends it again with the existing decision", async () => {
@@ -647,7 +648,7 @@ describe("research requests moved from Review", () => {
     const other = within(panel).getByRole("list", { name: "Other research requests" });
     expect(within(other).getAllByRole("listitem")).toHaveLength(2);
     expect(other.textContent).toContain("Cancelled");
-    expect(other.textContent).toContain("Waiting for an assistant");
+    expect(other.textContent).toContain("Waiting for you to ask an assistant to start");
   });
 
   it("opens a batch to its items, with who holds each, and no link to Review while nothing there waits", async () => {
@@ -665,12 +666,67 @@ describe("research requests moved from Review", () => {
     fireEvent.click(within(entry).getByRole("button", { name: "Show requests (2)" }));
     const list = await within(panel).findByRole("list", { name: "Requests in this batch" });
     expect(list.textContent).toContain("Held by Bob");
-    expect(list.textContent).toContain("Waiting for an assistant");
+    expect(list.textContent).toContain("Waiting for you to ask an assistant to start");
     // Batched requests are in their batch, not listed a second time.
     expect(within(panel).queryByRole("list", { name: "Other research requests" })).toBeNull();
     // An album opened from it closes the panel, as every link here does.
     fireEvent.click(within(list).getByRole("link", { name: "Second - Two" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Activity" })).toBeNull());
+  });
+
+  it("offers the instructions once for the requests of their own, until a listener arrives", async () => {
+    stubFetch();
+    const two = [work({ groupId: "g2", waitingForAgent: true }), work({ workId: "w3", groupId: "g9", waitingForAgent: true })];
+    const { qc, panel } = await open([card("g2", "queued")], two);
+    qc.setQueryData(["agent", "research-readiness"], [{ name: "Claude", eligible: true }]);
+    await waitFor(() => expect(panel.textContent).toContain("2 research requests: Waiting for you to ask Claude to start"));
+    expect(within(panel).getAllByRole("button", { name: "Copy instructions" })).toHaveLength(1);
+    act(() => void qc.setQueryData(["research", "work"], two.map((w) => ({ ...w, waitingForAgent: false }))));
+    await waitFor(() => expect(within(panel).queryByRole("button", { name: "Copy instructions" })).toBeNull());
+    expect(panel.textContent).not.toContain("Waiting for you to ask");
+  });
+
+  it("counts a batch's requests by state, with the instructions beside those waiting", async () => {
+    const sent: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === "POST") sent.push(String(url));
+        return json({ ...batched, cancelled: 7 });
+      }),
+    );
+    const counts = { queued: 5, claimed: 1, running: 1, awaiting_review: 3, applied: 2, discarded: 1, failed: 1, cancelled: 1 };
+    const b = { ...batched, size: 15, counts, waiting: 5, unfinished: false };
+    const { qc, panel } = await open([], [], [b]);
+    const entry = within(panel).getByRole("region", { name: /15 research requests/ });
+    expect(entry).toHaveTextContent(
+      "5 waiting for a prompt · 1 claimed · 1 running · 3 awaiting review · 3 finished · 1 failed · 1 cancelled",
+    );
+    expect(within(entry).getByRole("button", { name: "Copy instructions" })).toBeTruthy();
+    act(() => void qc.setQueryData(["research", "batches"], [{ ...b, waiting: 0 }]));
+    await waitFor(() => expect(within(entry).queryByRole("button", { name: "Copy instructions" })).toBeNull());
+    expect(entry).toHaveTextContent("5 queued · 1 claimed");
+
+    fireEvent.click(within(entry).getByRole("button", { name: /Cancel unfinished research/ }));
+    expect(entry).toHaveTextContent("Cancel 7 unfinished requests? Answers already returned stay.");
+    fireEvent.click(within(entry).getByRole("button", { name: "Cancel requests" }));
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith(
+        "Cancelled 7 research requests. Answers already returned stay.",
+        expect.anything(),
+      ),
+    );
+    expect(sent).toEqual([`/api/research/batches/${B}/cancel`]);
+  });
+
+  it("keeps the focus on the batch when its button goes away", async () => {
+    stubFetch();
+    const { qc, panel } = await open([], [], [batched]);
+    const entry = within(panel).getByRole("region", { name: /2 research requests/ });
+    within(entry).getByRole("button", { name: /Cancel unfinished research/ }).focus();
+    act(() => void qc.setQueryData(["research", "batches"], [{ ...batched, counts: { awaiting_review: 2 } }]));
+    await waitFor(() => expect(within(entry).queryByRole("button", { name: /Cancel/ })).toBeNull());
+    expect(document.activeElement).toBe(entry);
   });
 
   it("links a failed or returned request to Review only while Review lists it", async () => {
@@ -740,12 +796,12 @@ describe("research requests moved from Review", () => {
     const running = { ...batched, batchId: "22222222-2222-4333-8444-555555555555", unfinished: false };
     const { panel } = await open([], [], [finished, running]);
     expect(within(panel).queryByText("from an unfinished run")).toBeNull();
-    expect(within(panel).getByText("1 applied · 1 failed")).toBeTruthy();
-    expect(within(panel).getAllByRole("button", { name: /^Cancel the \d+ waiting/ })).toHaveLength(1);
-    fireEvent.click(within(panel).getByRole("button", { name: /^Cancel the \d+ waiting/ }));
-    expect(within(panel).getByText(/Results waiting for you stay/)).toBeTruthy();
+    expect(within(panel).getByText("1 finished · 1 failed")).toBeTruthy();
+    expect(within(panel).getAllByRole("button", { name: /^Cancel unfinished research/ })).toHaveLength(1);
+    fireEvent.click(within(panel).getByRole("button", { name: /^Cancel unfinished research/ }));
+    expect(within(panel).getByText(/Answers already returned stay/)).toBeTruthy();
     fireEvent.click(within(panel).getByRole("button", { name: "Keep" }));
-    expect(within(panel).getByRole("button", { name: /^Cancel the \d+ waiting/ })).toBeTruthy();
+    expect(within(panel).getByRole("button", { name: /^Cancel unfinished research/ })).toBeTruthy();
   });
 
   it("an old failed record keeps its transcript and its Remove", async () => {

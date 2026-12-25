@@ -3,36 +3,34 @@
 //! keys, no path.
 
 use musaic_app::ops::research::{
-    AlbumReason, Changes, ConfirmEvent, ConfirmResult, Listed, NotConfirmable, Preview,
+    AlbumReason, Changes, ConfirmEvent, ConfirmResult, Listed, NotConfirmable, Preview, PreviewRow,
 };
 use serde_json::{Value, json};
 
 use crate::sse;
 
-pub fn preview(p: &Preview) -> Value {
-    let rows: Vec<Value> = p
-        .rows
+fn row(row: &PreviewRow) -> Value {
+    let questions: Vec<Value> = row
+        .questions
         .iter()
-        .map(|row| {
-            let questions: Vec<Value> = row
-                .questions
-                .iter()
-                .map(|q| {
-                    json!({
-                        "kind": q.kind.as_str(),
-                        "edition": q.edition,
-                        "already_requested": q.already_requested,
-                    })
-                })
-                .collect();
+        .map(|q| {
             json!({
-                "album_id": row.album_id,
-                "title": row.title,
-                "artist": row.artist,
-                "questions": questions,
+                "kind": q.kind.as_str(),
+                "edition": q.edition,
+                "already_requested": q.already_requested,
             })
         })
         .collect();
+    json!({
+        "album_id": row.album_id,
+        "title": row.title,
+        "artist": row.artist,
+        "questions": questions,
+    })
+}
+
+pub fn preview(p: &Preview) -> Value {
+    let rows: Vec<Value> = p.rows.iter().map(row).collect();
     let exclusions: Vec<Value> = p
         .exclusions
         .iter()
@@ -105,6 +103,7 @@ fn changes(c: &Changes) -> Value {
         "no_longer_listed": {"count": gone.count, "names": gone.names, "ids": gone.ids},
         "newly_listed": listed(&c.newly_listed),
         "renamed": renamed,
+        "rows": c.rows.iter().map(row).collect::<Vec<_>>(),
     })
 }
 

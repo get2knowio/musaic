@@ -37,6 +37,7 @@ request, `last_error`:
 | State | `endReason` |
 |---|---|
 | queued again after an attempt, or failed | `lease_expired`, `released`, `revoked`, `failed` |
+| failed while applying its answer | `apply_failed` |
 | cancelled | `stale_context` when the album changed or the library was replaced, else `cancelled` (who cancelled is not stored) |
 | any other | none |
 
@@ -49,8 +50,9 @@ the batch when no eligible assistant is listening, else 0 (N26).
 **Preview** (`research.preview`), optional `compare_with` preview id (N11): the answer then
 has `changes`: `comparable`, `no_longer_listed` and `newly_listed` (a count and at most 100
 album names each) and `no_longer_listed` also carries all the ids, so held ticks can be dropped;
-`renamed` (old and new album id, so ticks follow a rename). Without
-`compare_with` the answer is as before.
+`renamed` (old and new album id, so ticks follow a rename); `rows`, the present rows of the
+albums the request named in `rows_of` (the ticked-out ones), so the dialog's counts leave out
+what they ask now even outside its window. Without `compare_with` the answer is as before.
 
 **Review child** additions: `contributor`.
 

@@ -10,6 +10,7 @@
  * the normal detail-sheet flow which surfaces the suggestions.
  */
 import { CheckCircle2, Clock, Loader2 } from "lucide-react";
+import { STATE_NAME } from "@/lib/workWords";
 import type { Job } from "@/lib/types";
 
 interface Props {
@@ -21,12 +22,12 @@ interface Props {
 export default function JobStatusBadge({ job, variant = "tile" }: Props) {
   const isTile = variant === "tile";
   let Icon = Clock;
-  let label = "Queued";
+  let label = STATE_NAME.queued;
   // Tailwind/CSS tokens already in the project: bg-accent, bg-ok, etc.
   let toneClasses = "bg-bg-3/95 text-fg-2 border-line";
   if (job.status === "running") {
     Icon = Loader2;
-    label = "Running";
+    label = STATE_NAME.running;
     toneClasses = "bg-accent/90 text-accent-fg border-transparent";
   } else if (job.status === "completed") {
     Icon = CheckCircle2;

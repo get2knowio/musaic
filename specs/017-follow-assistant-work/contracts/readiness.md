@@ -34,7 +34,8 @@ gains nothing (Review reads the work list, N9).
 ## `POST /api/research/preview` (optional field)
 
 `compare_with`: the id of an earlier preview. The answer then has `changes`
-(`comparable`, `no_longer_listed`, `newly_listed`, `renamed`). A kept preview can be compared
+(`comparable`, `no_longer_listed`, `newly_listed`, `renamed`, `rows`).
+`rows_of` (optional, read only with `compare_with`): album ids whose present rows `rows` holds. A kept preview can be compared
 after it is too old to confirm; one that was evicted (8 are kept) answers
 `comparable: false`. A request without the field is answered as before. Keys are
 `snake_case`, as everywhere on this route; `renamed` is `[{from, to}]` (album ids).

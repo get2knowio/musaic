@@ -16,11 +16,13 @@ export function useResearchPreview(
   round: number,
   enabled: boolean,
   compareWith: string | null = null,
+  /** Albums taken out, to be answered with their rows as they are now. */
+  rowsOf: readonly string[] = [],
 ) {
   return useQuery({
-    queryKey: ["research-preview", scope, offset, round, compareWith],
+    queryKey: ["research-preview", scope, offset, round, compareWith, rowsOf],
     queryFn: async ({ signal }) => {
-      const preview = await previewScope(scope, offset, signal, compareWith);
+      const preview = await previewScope(scope, offset, signal, compareWith, rowsOf);
       // Nothing can be shown, so nothing sent, from an answer of another shape.
       if (!Array.isArray(preview?.rows) || !Array.isArray(preview.assistants)) {
         throw new Error("The preview could not be read.");

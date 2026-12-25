@@ -33,6 +33,7 @@ const changes = (over: Partial<ResearchChanges> = {}): ResearchChanges => ({
   no_longer_listed: { count: 0, names: [], ids: [] },
   newly_listed: { count: 0, names: [] },
   renamed: [],
+  rows: [],
   ...over,
 });
 
@@ -133,6 +134,27 @@ describe("setup from the preview", () => {
     fireEvent.click(sendButton());
     await waitFor(() => expect(view.confirmations()).toHaveLength(1));
     expect(view.confirmations()[0]!.body).toEqual({ preview_id: "two", removed: ["b"], hint: "the 1990 pressing" });
+  });
+
+  it("counts out an unticked album outside the window as it is now", async () => {
+    // "c" is no longer in the rows shown, and by now has two questions.
+    const now = row("c", "identification", "artwork");
+    const after = preview({
+      preview_id: "two",
+      rows: THREE.slice(0, 2),
+      albums: 3,
+      questions: { identification: 3, metadata: 0, artwork: 1 },
+      changes: changes({ rows: [now] }),
+    });
+    const view = renderDialog({ ...SELECTED, previews: [nobody(), after], agent: agents([LACKING]) });
+    await screen.findByText("No assistant can take work.");
+    fireEvent.click(tickOf("c"));
+    fireEvent.click(connectButton());
+    await grantAndReturn(view);
+    await screen.findByText(/Since the earlier preview/, { ignore: "[data-research-status]" });
+    expect(view.previews()[1]!.body.rows_of).toEqual(["c"]);
+    // Without "c": two identifications, not the three its old row would leave.
+    expect(screen.getByText("2 albums, 2 requests")).toBeInTheDocument();
   });
 
   it("follows a renamed album with its tick and says when nothing can be compared", async () => {

@@ -25,7 +25,7 @@ import { resetBulkRuns } from "@/lib/bulkRuns";
 import Sidebar from "@/components/Sidebar";
 import { FINDINGS_LIST_LIMIT } from "@/lib/sourceState";
 import { makeAlbum, makeJob } from "@/test/fixtures";
-import { snapshotOf } from "@/test/reviewSnapshot";
+import { albumRow, findingItem, requestItem, snapshot, snapshotOf } from "@/test/reviewSnapshot";
 import type { CheckMeta, CheckSummary, Finding, Job } from "@/lib/types";
 import type { DelegatedWorkItem } from "@/lib/api";
 
@@ -1083,5 +1083,87 @@ describe("clearing the album filter after following a finding link", () => {
     renderAt("/review?check=track-gaps&album=present&finding=1");
     fireEvent.click(screen.getByRole("button", { name: "Clear the album filter" }));
     expect(where()).toBe("/review?check=track-gaps");
+  });
+});
+
+describe("waiting research in Review (spec 017)", () => {
+  const item = (over: Partial<DelegatedWorkItem> = {}): DelegatedWorkItem => ({
+    workId: "running", albumId: "present", albumLabel: "Here", kind: "metadata.identify", state: "queued",
+    revision: 1, holder: null, lastHeartbeatAt: null, leaseExpiresAt: null, attempts: 0, maxAttempts: 3,
+    lastError: null, waitingForAgent: true, claimedAt: null, outcome: null, endReason: null,
+    batchOrigin: null, groupId: "running", ...over,
+  });
+  const withWork = (items: DelegatedWorkItem[]) => {
+    const qc = client([finding(1)], [job("running", "queued")]);
+    qc.setQueryData(["research", "work"], items);
+    qc.setQueryData(["agent", "research-readiness"], [{ name: "Claude", eligible: true }]);
+    qc.setQueryData(["research", "running"], [
+      { id: "running", kind: "metadata.identify", state: items[0]!.state, revision: 1, digest: null, note: null,
+        validation: null, historicalResult: null, result: null },
+    ]);
+    qc.setQueryData(
+      ["review"],
+      snapshot({ albums: [albumRow("present", [findingItem(1, "track-gaps"), requestItem("running", "queued")], { title: "Here" })] }),
+    );
+    return qc;
+  };
+  const note = () => rowOf("present").querySelector("[data-row-note]")!.textContent;
+  const set = (qc: QueryClient, items: DelegatedWorkItem[]) =>
+    act(() => {
+      qc.setQueryData(["research", "work"], items);
+      qc.setQueryData(["research", "running"], [
+        { id: "running", kind: "metadata.identify", state: items[0]!.state, revision: 2, digest: null, note: null,
+          validation: null, historicalResult: null, result: null },
+      ]);
+    });
+
+  it("says once that it waits for a prompt, and never that it is in progress", async () => {
+    const qc = renderAt("/review", withWork([item()]));
+    expect(note()).toBe("Waiting for you to ask Claude to start");
+    expand("present");
+    expect(rowOf("present").textContent).not.toMatch(/in progress/i);
+    expect(screen.getAllByRole("button", { name: "Copy instructions" })).toHaveLength(1);
+
+    set(qc, [item({ waitingForAgent: false })]);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Copy instructions" })).toBeNull());
+    expect(note()).toBe("Research queued");
+
+    set(qc, [item({ state: "claimed", waitingForAgent: false, holder: "Claude" })]);
+    await waitFor(() => expect(rowOf("present").textContent).toContain("Held by Claude"));
+  });
+
+  it("offers the instructions for a request that makes no row of its own", () => {
+    const qc = client([], []);
+    qc.setQueryData(["research", "work"], [item({ albumId: "gone", workId: "w9", groupId: "g9" })]);
+    qc.setQueryData(["agent", "research-readiness"], [{ name: "Claude", eligible: true }]);
+    seedSnapshot(qc);
+    renderAt("/review", qc);
+    expect(screen.getByText(/1 research request: Waiting for you to ask Claude to start/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy instructions" })).toBeTruthy();
+  });
+});
+
+describe("following an album's link to its answer (spec 017)", () => {
+  const link = reviewUrl({ kind: "proposed", album: "present" });
+  const answered = () => {
+    const qc = client([finding(1)], [job("proposed", "completed")]);
+    qc.setQueryData(["research", "proposed"], []);
+    return qc;
+  };
+
+  it("lists that album alone, opened, with all open one step away", async () => {
+    renderAt(link, answered());
+    expect(rowKeys()).toEqual(["present"]);
+    await waitFor(() =>
+      expect(rowOf("present").querySelector("button[aria-expanded]")!.getAttribute("aria-expanded")).toBe("true"),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Clear the album filter" }));
+    expect(where()).toBe("/review?kind=proposed");
+  });
+
+  it("says when the album has since been renamed or removed", () => {
+    renderAt(reviewUrl({ kind: "proposed", album: "renamed-away" }), answered());
+    expect(screen.getByText(/an album that is no longer in your library/)).toBeTruthy();
+    expect(rows()).toEqual([]);
   });
 });

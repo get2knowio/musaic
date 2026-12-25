@@ -495,6 +495,13 @@ pub(crate) fn jobs(
     Ok(all)
 }
 
+/// The assistant that wrote a result, by the name its pairing keeps.
+#[derive(Debug, Serialize)]
+pub struct Contributor {
+    pub name: String,
+    pub removed: bool,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewChild {
@@ -509,6 +516,8 @@ pub struct ReviewChild {
     pub historical_result: Option<String>,
     pub change_id: Option<String>,
     pub apply_outcome: Option<musaic_commands::tools::operation::ApplyResult>,
+    /// Absent before a result, and for one Musaic made itself.
+    pub contributor: Option<Contributor>,
 }
 pub(crate) fn children(
     app: &App,
@@ -550,7 +559,16 @@ pub(crate) fn children(
             .map(serde_json::from_str)
             .transpose()
             .map_err(OpError::internal)?;
+        // The row keeps its principal once it is answered.
+        let contributor = match (&result, &row.principal_id) {
+            (Some(_), Some(id)) => musaic_db::agent::get_pairing(conn, id)?.map(|p| Contributor {
+                removed: p.revoked_at.is_some(),
+                name: p.name,
+            }),
+            _ => None,
+        };
         children.push(ReviewChild {
+            contributor,
             change_id,
             apply_outcome,
             historical_result,
@@ -815,7 +833,8 @@ pub struct DelegatedItem {
     /// `needs_input`.
     pub outcome: Option<String>,
     /// Why it is queued again, failed or cancelled: `lease_expired`,
-    /// `released`, `revoked`, `failed`, `stale_context` or `cancelled`.
+    /// `released`, `revoked`, `failed`, `apply_failed`, `stale_context` or
+    /// `cancelled`.
     pub end_reason: Option<String>,
     /// What queued its batch: `research_all` or `fix_all`.
     pub batch_origin: Option<String>,
@@ -836,6 +855,8 @@ fn end_reason(row: &WorkRow, last_ended: Option<&str>) -> Option<String> {
         "cancelled" if row.last_error.as_deref() == Some("stale_context") => "stale_context",
         "cancelled" => "cancelled",
         "queued" if row.attempts == 0 => return None,
+        // It was answered, and applying the answer is what failed.
+        "failed" if row.result_id.is_some() => "apply_failed",
         "queued" | "failed" => match last_ended {
             Some("expired") => "lease_expired",
             Some("released") => "released",

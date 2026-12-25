@@ -1281,6 +1281,8 @@ export interface ResearchItem {
     renamed: boolean;
   } | null;
   changeId?: string | null;
+  /** The assistant that wrote the result; null before one, and for one Musaic made. */
+  contributor?: { name: string; removed: boolean } | null;
   result: {
     outcome: string;
     evidence: {source:string; retrievedAt:string; claim:string; limitations:string[]}[];
@@ -1374,7 +1376,7 @@ export interface DelegatedWorkItem {
   /** What an answer awaiting review says; null otherwise. */
   outcome: "proposal" | "no_match" | "needs_input" | null;
   /** Why it is queued again, failed or cancelled; null when it is not, or not tried yet. */
-  endReason: "lease_expired" | "released" | "revoked" | "failed" | "stale_context" | "cancelled" | null;
+  endReason: "lease_expired" | "released" | "revoked" | "failed" | "apply_failed" | "stale_context" | "cancelled" | null;
   /** What queued its batch; null for a request made on its own. */
   batchOrigin: "research_all" | "fix_all" | null;
   /** The job card (group) the request belongs to. */
@@ -1449,10 +1451,17 @@ export function previewScope(
   offset: number,
   signal?: AbortSignal,
   compareWith?: string | null,
+  rowsOf?: readonly string[],
 ): Promise<ResearchAllPreview> {
   return request("/api/research/preview", {
     method: "POST",
-    body: JSON.stringify({ scope, offset, limit: RESEARCH_PAGE, compare_with: compareWith ?? undefined }),
+    body: JSON.stringify({
+      scope,
+      offset,
+      limit: RESEARCH_PAGE,
+      compare_with: compareWith ?? undefined,
+      rows_of: compareWith && rowsOf?.length ? rowsOf : undefined,
+    }),
     signal,
   });
 }

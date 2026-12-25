@@ -308,3 +308,76 @@ fn applying_or_discarding_a_metadata_proposal_stamps_the_reviewed_row() {
     assert!(reviewed_at(&w, &applied).is_some());
     assert!(stamped(&applied));
 }
+
+#[test]
+fn a_suggestion_says_who_wrote_it_and_still_does_after_a_revoke() {
+    let w = agent_world_scanned();
+    let ops = w.app.ops();
+    let album = ops.library().list_albums(false).unwrap().albums.remove(0);
+    let jobs = ops.jobs();
+    let group = jobs
+        .enqueue(album.id(), "metadata", "Check this release", false)
+        .unwrap();
+    let item = jobs.research_items(&group.id).unwrap().remove(0);
+    let child = || {
+        let child = jobs.research_items(&group.id).unwrap().remove(0);
+        serde_json::to_value(child).unwrap()
+    };
+    let pairing = w
+        .pair(
+            "researcher",
+            &[PermissionKind::LibraryRead, PermissionKind::ProposalSubmit],
+        )
+        .pairing
+        .id;
+    let principal = w.login(&pairing);
+    let claim = w
+        .call(
+            &principal,
+            "musaic_work_claim",
+            json!({"workId":item.id,"idempotencyKey":"contributor-claim"}),
+        )
+        .unwrap()
+        .to_json();
+    // Held, not answered: nobody has written anything yet.
+    assert_eq!(child()["contributor"], serde_json::Value::Null);
+    w.call(
+        &principal,
+        "musaic_work_complete",
+        json!({
+            "workId":item.id,"claimGeneration":claim["claimGeneration"],"leaseToken":claim["leaseToken"],
+            "idempotencyKey":"contributor-done","inputDigest":claim["inputDigest"],
+            "result":{"schemaVersion":1,"workId":item.id,"kind":item.kind,"inputDigest":claim["inputDigest"],
+            "outcome":"no_match","confidence":0.2,"uncertainties":["no sleeve"],
+            "evidence":[{"source":"urn:musaic:fixture:sleeve","claim":"Nothing matched.","retrievedAt":"2026-11-22T12:00:00Z","limitations":[]}],
+            "recommendation":{"type":"unresolved","explanation":"nothing","question":"which?"}}
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        child()["contributor"],
+        json!({"name":"researcher","removed":false})
+    );
+    ops.agent().revoke_pairing(&pairing).unwrap();
+    let after = child();
+    assert_eq!(
+        after["contributor"],
+        json!({"name":"researcher","removed":true})
+    );
+    // A name only: no pairing id and no path.
+    let said = after.to_string();
+    assert!(
+        !said.contains(&pairing) && !said.contains(album.path()),
+        "{said}"
+    );
+
+    // What Musaic's own resolver made names no assistant.
+    musaic_db::open_connection(w.app.db_path())
+        .unwrap()
+        .execute(
+            "UPDATE delegated_work SET principal_id=NULL WHERE id=?1",
+            [&item.id],
+        )
+        .unwrap();
+    assert_eq!(child()["contributor"], serde_json::Value::Null);
+}

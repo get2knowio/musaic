@@ -79,3 +79,77 @@ Gates: Rust 2379 passed, 17 failed (the baseline list), `unwritable_config_dir_e
 skipped; `fmt --check`, clippy `-D warnings` and `catalog --check` clean; goldens and the
 tool catalog unchanged. Frontend: lint 0 errors and 40 warnings, both type checks clean,
 1542 tests passed, build ok. Not run: anything in a browser or the desktop window.
+
+## Merge of main (spec 016) into the branch
+
+Confirmed before Phase 4: `musaic-db`, `musaic-services` (265), `musaic-app` (431) and
+`musaic-api` (449; the 9 failures are the ones a root user causes, in `analyze_http`,
+`golden_analyze`, `golden_apply`, `server_log`) pass; fmt, clippy and catalog are clean;
+frontend 122 files / 1542 tests. The route and operation counts in `docs/operations.md`
+(138 rows, 72 extra routes) match `operations_inventory.rs`.
+
+## Phase 4 checkpoint (T048): waiting, words and announcements
+
+Seen failing first: `lib/workWords.test.ts` (15 of 17 against a stub);
+`ops_jobs_delegated_work` (an apply failure read as `failed`, now `apply_failed`);
+`components/copyInstructions.test.tsx` (4 of 4 against a stub); the new cases of
+`ResearchAllDialog/confirm`, `pages/review`, `DetailSheet/requestResearch` and
+`activityPanel` (11 failing); `components/workAnnouncer.test.tsx` (4 of 7 against an
+empty region; the other 3 assert silence and could only pass).
+
+## Phase 5 checkpoint (T056): the answer on the album
+
+Seen failing first: the contributor case in `research_review.rs` (`null` for a name); the
+banner, contributor, difference line, Ask again and album link cases (8 failing). The
+renamed-or-removed album case passed before any change: it pins behaviour that was there.
+
+Green: frontend lint (0 errors), both typechecks, 125 files / 1592 tests, build;
+`musaic-app` 432/0; clippy `-D warnings`, fmt.
+
+No answer can be typed to an assistant's question anywhere: the panel shows the question
+and leads to Review, where the result can be discarded and asked again with a hint.
+
+## Phase 6 checkpoint (T064): a listener misses nothing
+
+`tests/common/listener.rs` is scripted test code, not a verified host.
+
+Seen failing first: the two new `skill_assets` cases against skill 1.1.0. The twelve
+`listener_cycle` cases were written against server behaviour that already existed and pin
+it; their failures while being written were the script's own (a reused idempotency key,
+a result without a question, two requests with one input digest). The first case shows
+the old order, list then cursor, missing a request.
+
+Green: `musaic-commands` 79, `musaic-mcp` 27, `musaic-cli` 61, `listener_cycle` 12;
+`catalog --check` clean; `docs/agent-tools.{json,md}` and `docs/agent-events.{json,md}`
+unchanged.
+
+## Loose ends, settled
+
+- The dialog's counts could be wrong for an album taken out and outside the window of rows:
+  the preview now takes `rows_of` and answers `changes.rows`. Seen failing first: the
+  `ops_research` and route cases (no such field), the `setup.test.tsx` case.
+- An assistant added earlier that never connected, and the desktop shell's manual steps:
+  wording changed; two `connectAssistant.test.tsx` cases seen failing first.
+
+## Follow-ups filed
+
+#472 the study; #473 who cancelled a request; #474 a second assistant and the MCP entry
+(found by reading the code, not reproduced); #475 enlarged text. Observing each host
+unattended is already #367.
+
+## Final gate (T073), Linux, as root
+
+- Rust, every crate, one at a time: 2396 passed, 17 failed, 16 ignored. The 17 are the
+  baseline that also fails on untouched code as root (read-only files and directories);
+  `unwritable_config_dir_exits_1` skipped (it hangs as root). The gate found two faults in
+  `listener_cycle.rs`, both in the test: clippy lints, and one case that asked about
+  whichever album was listed first instead of the dismissed one, which failed when the
+  listing order differed. Fixed; the file then passed six runs and `musaic-app` 445/0.
+- Desktop boot test under `xvfb-run`: 2/0.
+- `cargo fmt --all --check`, clippy `-D warnings` on the workspace, `catalog --check`: clean.
+- Frontend: lint 0 errors (40 warnings), both typechecks, 125 files / 1596 tests, build.
+- `git status` shows none of the files the invariants name apart from the untracked library
+  link, which is not to be staged. A search of the diff and new files for forbidden public
+  text found nothing.
+- Coverage: FR-027 rests on reading the change; SC-008 is not run; SC-007's screen reader
+  part is only the Mac check, not run.

@@ -157,6 +157,7 @@ impl World {
                 offset: 0,
                 limit: None,
                 compare_with: None,
+                rows_of: Vec::new(),
             })
             .unwrap()
     }
@@ -167,6 +168,7 @@ impl World {
             offset: 0,
             limit: None,
             compare_with: Some(with.into()),
+            rows_of: Vec::new(),
         })
     }
 
@@ -306,6 +308,7 @@ fn a_preview_counts_lists_and_says_what_is_left_out() {
             offset: 2,
             limit: Some(3),
             compare_with: None,
+            rows_of: Vec::new(),
         })
         .unwrap();
     assert_eq!(row_ids(&window), &row_ids(&p)[2..5]);
@@ -337,6 +340,7 @@ fn each_scope_asks_about_its_albums_only() {
             offset: 0,
             limit: None,
             compare_with: None,
+            rows_of: Vec::new(),
         })
     };
     for scope in [
@@ -354,6 +358,7 @@ fn each_scope_asks_about_its_albums_only() {
             offset: 0,
             limit: None,
             compare_with: None,
+            rows_of: Vec::new(),
         })
         .unwrap_err();
     assert!(matches!(e, OpError::NoLibrary { .. }), "{e:?}");
@@ -860,6 +865,7 @@ fn a_selection_never_grows_and_a_removed_album_is_reported_only_when_comparing()
             offset: 0,
             limit: None,
             compare_with: None,
+            rows_of: Vec::new(),
         })
         .unwrap_err();
     assert!(
@@ -916,4 +922,35 @@ fn a_preview_made_before_setup_is_refused_and_setup_queues_nothing() {
     let e = w.refused(&before.preview_id);
     assert!(is_conflict(&e, &Details::AssistantsChanged), "{e:?}");
     assert!(w.requests().is_empty());
+}
+
+/// An album taken out of the list keeps being counted out as it is now, though
+/// it may be outside the window of rows (spec 017).
+#[test]
+fn a_comparison_gives_the_present_questions_of_the_albums_named() {
+    let (w, _) = World::with_albums(3);
+    let first = w.preview(Scope::All);
+    assert!(!first.rows[0].questions[0].already_requested);
+    w.app
+        .ops()
+        .jobs()
+        .enqueue("a000", "metadata", "", false)
+        .unwrap();
+    w.rename("a001", "b001");
+    let next = w
+        .app
+        .ops()
+        .research()
+        .preview(&PreviewRequest {
+            scope: Scope::All,
+            offset: 2,
+            limit: Some(1),
+            compare_with: Some(first.preview_id.clone()),
+            rows_of: vec!["a000".into(), "a001".into(), "gone".into()],
+        })
+        .unwrap();
+    let held = next.changes.unwrap().rows;
+    let ids: Vec<&str> = held.iter().map(|r| r.album_id.as_str()).collect();
+    assert_eq!(ids, ["a000", "b001"]);
+    assert!(held[0].questions.iter().any(|q| q.already_requested));
 }

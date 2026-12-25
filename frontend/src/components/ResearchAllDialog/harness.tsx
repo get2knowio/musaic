@@ -97,6 +97,10 @@ export interface Options {
   confirms?: (Response | Promise<Response>)[];
   /** Answers the `/api/agent/...` requests setup makes. */
   agent?: (url: string, init?: RequestInit) => Response;
+  /** The delegated work list. */
+  work?: unknown[];
+  /** The assistants that may take work, for the waiting words. */
+  eligible?: string[];
 }
 
 export function renderDialog(opts: Options = {}) {
@@ -110,6 +114,10 @@ export function renderDialog(opts: Options = {}) {
       if (url === "/api/research/preview") {
         const p = previews.length > 1 ? previews.shift()! : previews[0]!;
         return new Response(JSON.stringify(p), { headers: { "content-type": "application/json" } });
+      }
+      if (url === "/api/research/work") return Response.json(opts.work ?? []);
+      if (url === "/api/agent/research-readiness" && !opts.agent) {
+        return Response.json({ assistants: (opts.eligible ?? []).map((name) => ({ name, eligible: true })) });
       }
       if (String(url).startsWith("/api/agent/")) return opts.agent!(String(url), init);
       const next = confirms.shift();

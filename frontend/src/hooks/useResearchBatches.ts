@@ -9,6 +9,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 
 import { cancelResearchBatch, getResearchBatch, listResearchBatches } from "@/lib/api";
+import { noteOwnCancel } from "@/lib/ownCancels";
 
 export const RESEARCH_BATCHES_QUERY_KEY = ["research", "batches"] as const;
 
@@ -32,6 +33,10 @@ export function useResearchBatch(batchId: string, enabled: boolean) {
 
 export function useCancelResearchBatch() {
   return useMutation({
-    mutationFn: (batchId: string) => cancelResearchBatch(batchId),
+    mutationFn: (batchId: string) => {
+      // Before the request: its event may arrive ahead of its answer.
+      noteOwnCancel(batchId);
+      return cancelResearchBatch(batchId);
+    },
   });
 }

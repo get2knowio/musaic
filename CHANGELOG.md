@@ -15,6 +15,15 @@ Security.
 
 ### Added
 
+- **Connect an assistant from the Research all preview.** Where no assistant may take the
+  work, setup opens inside the dialog: your ticks and hint stay, the two rights research
+  needs are granted or given to a new assistant, and a new preview says what changed. Nothing
+  is queued until you confirm it.
+- **Following assistant work.** A request says whether it waits for you to ask your
+  assistant, who holds it and until when, or why it ended, with **Copy instructions** where
+  it waits. Changes of state are announced without moving the focus, a batch counts those
+  waiting for a prompt, and an album's panel links to its suggestion in Review, which names
+  the assistant that wrote it.
 - **Approve a reviewed batch.** In Assisted mode, **Preview batch** in Review shows the
   catalog matches and missing covers that can be approved together, for all matching albums,
   one category, the albums on screen or the ones you tick, with how many albums, changes,
@@ -59,6 +68,12 @@ Security.
 
 ### Changed
 
+- The work-delegation skill (version 1.2.0) has the assistant take an event cursor before it
+  lists the queued work, so a request made in between is not missed. Update an installed copy
+  with `musaic-cli setup --skill`.
+- A request is called queued, or waiting for you to ask your assistant, and no longer "in
+  progress" until an assistant holds it.
+- The database schema is now version 27 (the time each assistant last listened).
 - **Fixing one album goes through the preview.** The album panel's corrections, "Use
   MusicBrainz cover", an uploaded or linked cover, renaming files to your template, and the
   Review buttons for missing covers, unsynced tags and track gaps open the changes dialog;

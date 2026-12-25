@@ -80,6 +80,42 @@ An assistant sees the batch id (`batchId`) on each request and event. It can lis
 requests of one batch, claim up to 25 with `musaic_work_claim_many` and renew them with
 `musaic_work_renew_many`; each request is still completed, failed or released on its own.
 
+### Set up an assistant from the preview
+
+Where the **Research all** preview finds no assistant that may take work, **Connect an
+assistant** opens setup inside the same dialog: your ticks and your hint stay. It offers an
+assistant that may already take the work, or **Grant to <name>** for one that lacks it, or
+adds a new one. Research needs two rights, read access (`library.read`) and permission to
+submit proposals (`proposal.submit`); granting and adding give those two and no other.
+**Show the preview again** reads the library anew and says what changed. Nothing is queued
+until you then confirm the list, and connecting starts no program.
+
+For an assistant you added earlier whose program never connected, run `musaic-cli setup`
+again (it shows and asks for no secret), or revoke it and add it again to see the exact
+command.
+
+### Following a request
+
+| What Musaic says | What it means |
+|---|---|
+| Waiting for you to ask your assistant to start | queued, and no assistant that may take it is listening |
+| Queued | queued, and one is listening |
+| Claimed, Running | an assistant holds it, with its name, the attempt, and when the claim runs out |
+| Ready to review | a suggestion, "no match" or a question has come back |
+| Applied, Discarded | you decided |
+| Failed, Cancelled | with the reason: the claim ran out, the assistant gave it back or could not do it, the assistant was revoked, the album changed, or applying failed |
+
+**Listening** means an open event stream or a poll in the last 90 seconds. The last time an
+assistant listened is kept across restarts. Musaic never says that work will start by itself.
+Where requests wait, **Copy instructions** gives the sentence to paste into your assistant;
+if the clipboard refuses, the text is shown selected.
+
+Revoking an assistant returns the requests it holds to the queue, or fails those with no
+attempt left. A request whose album changed ends ("the album changed after this was
+asked"); **Ask again** opens a new preview for that album. Cancelling a request refuses a
+reply that arrives later, and nothing of it is kept. Nothing a result says is applied
+without your approval, in either cleanup mode.
+
 ## Skills, events and your own host
 
 Musaic also serves a work-delegation skill and a history of delegated-work events over MCP, and
@@ -129,6 +165,17 @@ says **Add an assistant**.
 
    Always use the absolute path: a host started from a launcher or the Dock does not have
    your shell's `PATH`.
+
+**Hosts observed working unattended.** A host is listed here only when somebody saw it take
+a request on its own, without being prompted again.
+
+| Host | Version | Platform | Observed on | By whom |
+|---|---|---|---|---|
+| (none) | | | | |
+
+**Unverified:** Claude Desktop on macOS, Windows and Linux; Claude Code on macOS, Windows and
+Linux; any other MCP host. The recorded connections below show that a host connected, not
+that it picks up work unattended.
 
 Tested hosts: Claude Code 2.1.330 on macOS, with both profiles (it negotiates
 2026-07-28 by default, and 2025-11-25 with `MCP_PROTOCOL_NEGOTIATION=legacy`); see

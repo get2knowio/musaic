@@ -190,3 +190,84 @@ it.each([
   for (const name of gone) expect(screen.queryByRole("button", { name })).toBeNull();
   expect(screen.queryByRole("button", { name: "Undo change" })).toBeNull();
 });
+
+const shown = (items: ResearchItem[], extra: (url: string, init?: RequestInit) => Response | undefined = () => undefined) => {
+  const sent: { url: string; body: unknown }[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") sent.push({ url, body: init.body ? JSON.parse(String(init.body)) : null });
+      const own = extra(url, init);
+      if (own) return own;
+      if (url === "/api/research/work") return Response.json([]);
+      return Response.json(items);
+    }),
+  );
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter>
+        <ResearchGroup job={job} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  return sent;
+};
+
+it("says who wrote a suggestion, its evidence and what it was unsure of", async () => {
+  shown([
+    {
+      ...metadata,
+      contributor: { name: "Claude", removed: false },
+      result: { ...metadata.result!, uncertainties: ["The year is a guess."] },
+    },
+  ]);
+  expect(await screen.findByText("From Claude.")).toBeInTheDocument();
+  expect(screen.getByText("Evidence (1)")).toBeInTheDocument();
+  expect(screen.getByText(/The year is a guess\./)).toBeInTheDocument();
+});
+
+it.each([
+  [{ name: "Claude", removed: true }, "From Claude (removed)."],
+  [null, "Made by Musaic itself, not by an assistant."],
+])("says of contributor %j: %s", async (contributor, words) => {
+  shown([{ ...metadata, contributor }]);
+  expect(await screen.findByText(words)).toBeInTheDocument();
+});
+
+it("claims no difference before the preview, and counts them after it", async () => {
+  shown([metadata], (url) =>
+    url.includes("/preview/")
+      ? Response.json({
+          digest: "p", revision: 3,
+          diff: {
+            tags: [
+              { scope: "album", field: "album_artist", before: "Old", after: "New" },
+              { scope: "album", field: "genre", before: null, after: "Jazz" },
+            ],
+            files: [],
+          },
+        })
+      : undefined,
+  );
+  await screen.findByRole("button", { name: "Preview changes" });
+  expect(screen.queryByText(/differ/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Preview changes" }));
+  expect(await screen.findByText("1 value differs from what is stored or on disk.")).toBeInTheDocument();
+  expect(screen.getByText(/genre: \(empty\)/)).toBeInTheDocument();
+});
+
+it("says a changed album in words, and asks again through a new preview, not a retry", async () => {
+  const sent = shown([{ ...metadata, state: "cancelled", digest: null, result: null, note: "stale_context" }]);
+  expect(await screen.findByText(/The album changed after this was asked/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Send to assistant again" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Ask again" }));
+  expect(await screen.findByRole("dialog", { name: "Research this album" })).toBeInTheDocument();
+  await waitFor(() => expect(sent.map((s) => s.url)).toContain("/api/research/preview"));
+  expect(sent[0]!.body).toMatchObject({ scope: { kind: "album", album_id: "album" } });
+  expect(sent.some((s) => s.url.endsWith("/decision"))).toBe(false);
+});
+
+it("gives the assistant's note as the assistant's", async () => {
+  shown([{ ...metadata, state: "failed", digest: null, result: null, note: "BUSY: nothing to read" }]);
+  expect(await screen.findByText("The assistant said: BUSY: nothing to read")).toBeInTheDocument();
+});

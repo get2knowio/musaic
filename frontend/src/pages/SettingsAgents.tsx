@@ -37,6 +37,7 @@ import {
   decisionsFor,
   outcomeText,
 } from "@/lib/agentCopy";
+import CopyInstructions from "@/components/CopyInstructions";
 import { errorText } from "@/lib/errors";
 
 function when(iso: string | null): string {
@@ -213,7 +214,6 @@ function PairingRow({ pairing, onRevoke }: { pairing: AgentPairing; onRevoke: ()
  * facts say what has happened, not what will. */
 function Diagnostics({ pairing }: { pairing: AgentPairing }) {
   const diagnostics = useAgentDiagnostics();
-  const [copied, setCopied] = useState(false);
   const [instructionsOpen, setInstructionsOpen] = useState(false);
   const d = Array.isArray(diagnostics.data) ? diagnostics.data.find((x) => x.pairingId === pairing.id) : undefined;
   if (diagnostics.isError && !diagnostics.data) {
@@ -233,14 +233,6 @@ function Diagnostics({ pairing }: { pairing: AgentPairing }) {
   const extensions = host
     ? [host.tasks && "Tasks", host.skills && "Skills", host.events && "Events"].filter(Boolean).join(", ") || "none"
     : "";
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(PROCESS_PENDING_INSTRUCTIONS);
-      setCopied(true);
-    } catch {
-      setCopied(false);
-    }
-  };
   return (
     <div className="space-y-1.5" data-diagnostics={pairing.id}>
       <dl aria-label={`What ${pairing.name} has done`} className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs">
@@ -294,9 +286,7 @@ function Diagnostics({ pairing }: { pairing: AgentPairing }) {
                 <pre className="mono text-xs bg-panel rounded border border-line px-2 py-1.5 whitespace-pre-wrap select-all">
                   {PROCESS_PENDING_INSTRUCTIONS}
                 </pre>
-                <button type="button" onClick={() => void copy()} className={BUTTON}>
-                  {copied ? "Copied" : "Copy"}
-                </button>
+                <CopyInstructions label="Copy" />
               </>
             )}
           </div>

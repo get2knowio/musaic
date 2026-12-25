@@ -65,6 +65,9 @@ pub struct PreviewRequest {
     pub limit: Option<usize>,
     /// An earlier preview's id, to say what changed since it.
     pub compare_with: Option<String>,
+    /// Albums the caller holds rows of, wherever they now are in the list.
+    /// Read only with `compare_with`.
+    pub rows_of: Vec<String>,
 }
 
 /// Albums on one side of a comparison: how many, and the first of them.
@@ -85,6 +88,8 @@ pub struct Changes {
     pub newly_listed: Listed,
     /// Old album id to present one, for albums renamed since.
     pub renamed: Vec<(String, String)>,
+    /// The present rows of the albums in `rows_of` that are still listed.
+    pub rows: Vec<PreviewRow>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -279,6 +284,7 @@ fn changes(earlier: Option<Earlier>, now: &[(String, String)]) -> Changes {
         no_longer_listed: only_in(&earlier.names, now),
         newly_listed: only_in(now, &earlier.names),
         renamed,
+        rows: Vec::new(),
     }
 }
 
@@ -417,6 +423,20 @@ impl Research<'_> {
             )
         });
 
+        let wanted: BTreeSet<&str> = match &comparing {
+            Some(earlier) => request
+                .rows_of
+                .iter()
+                .map(|id| {
+                    earlier
+                        .as_ref()
+                        .and_then(|e| e.renamed.get(id))
+                        .map_or(id.as_str(), String::as_str)
+                })
+                .collect(),
+            None => BTreeSet::new(),
+        };
+        let mut held_rows = Vec::new();
         let assistants = crate::agent::assistants(app, &conn)?;
         let may = may_take_work(&assistants);
         let mut counts = QuestionCounts::default();
@@ -438,13 +458,17 @@ impl Research<'_> {
                 questions.push((q.album_id.clone(), q.kind));
             }
             if !classified.questions.is_empty() {
+                let row = || PreviewRow {
+                    album_id: album.id.clone(),
+                    title: title_of(album),
+                    artist: artist_of(album),
+                    questions: classified.questions.clone(),
+                };
                 if albums >= request.offset && rows.len() < limit {
-                    rows.push(PreviewRow {
-                        album_id: album.id.clone(),
-                        title: title_of(album),
-                        artist: artist_of(album),
-                        questions: classified.questions.clone(),
-                    });
+                    rows.push(row());
+                }
+                if wanted.contains(album.id.as_str()) {
+                    held_rows.push(row());
                 }
                 albums += 1;
                 let (artist, title) = (artist_of(album), title_of(album));
@@ -481,7 +505,11 @@ impl Research<'_> {
         }
         let preview_id = crate::research::digest(&identity)[..32].to_owned();
         let now = crate::agent::delegation::now_ms(app);
-        let changed = comparing.map(|earlier| changes(earlier, &names));
+        drop(wanted);
+        let changed = comparing.map(|earlier| Changes {
+            rows: held_rows,
+            ..changes(earlier, &names)
+        });
         let mut kept = previews(app);
         kept.keep(Kept {
             id: preview_id.clone(),

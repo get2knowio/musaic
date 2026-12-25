@@ -6,33 +6,61 @@ import {
   previewResearch,
   researchItems,
   undoAgentChange,
+  type DelegatedWorkItem,
   type ResearchItem,
   type ResearchPreview,
 } from "@/lib/api";
+import { useDelegatedWork } from "@/hooks/useDelegatedWork";
+import { useEligibleNames } from "@/hooks/useEligibleNames";
+import { useKeptFocus } from "@/hooks/useKeptFocus";
+import { workWords } from "@/lib/workWords";
 import type { Job } from "@/lib/types";
+import ResearchAllDialog from "@/components/ResearchAllDialog";
 import { useCancelResearchGroup } from "@/hooks/useJobs";
 
 const CANCELLABLE = ["queued", "claimed", "running"];
 
 const button =
   "rounded border border-line px-2 py-1 text-sm hover:bg-bg-3 focus-visible:outline-accent disabled:opacity-50";
-const states: Record<string, string> = {
-  queued: "Waiting for an assistant",
-  claimed: "Claimed",
-  running: "In progress",
-  awaiting_review: "Ready to review",
-  applied: "Applied",
-  discarded: "Discarded",
-  failed: "Needs attention",
-  cancelled: "Cancelled",
+/** What a request's note says, when it is Musaic's own code. */
+const NOTES: Record<string, string> = {
+  legacy_result_unconverted: "Historical result. Its original evidence could not be verified.",
+  review_interrupted_check_backup_and_refresh:
+    "Musaic stopped during this edit. Check the backup and request a fresh preview for any remaining changes.",
+  review_apply_failed: "Applying the changes did not finish.",
+  stale_context: "The album changed after this was asked.",
+  lease_expired: "The claim ran out.",
+  revoked: "The assistant that held it was removed.",
 };
+
+/** A note with no result behind it is what the assistant wrote when it gave
+ * the request back or failed it; with one, it is Musaic's. */
+const noteWords = (item: ResearchItem) =>
+  NOTES[item.note!] ?? (item.result ? item.note : `The assistant said: ${item.note}`);
+
 const kinds: Record<string, string> = {
   "metadata.identify": "Identify the release",
   "metadata.correct": "Research metadata",
   "cover.research": "Find cover art",
 };
 
-function Child({ item, alone, missing }: { item: ResearchItem; alone: boolean; missing: boolean }) {
+function Child({
+  item,
+  alone,
+  missing,
+  held,
+  names,
+  onAskAgain,
+}: {
+  item: ResearchItem;
+  alone: boolean;
+  missing: boolean;
+  /** What the work list knows of it: holder, listening, attempts. */
+  held: DelegatedWorkItem | undefined;
+  names: readonly string[] | null;
+  /** Ask about the album as it is now, through a preview of its own. */
+  onAskAgain: () => void;
+}) {
   const [preview, setPreview] = useState<ResearchPreview | null>(null);
   const [message, setMessage] = useState("");
   const [confirmUndo, setConfirmUndo] = useState(false);
@@ -73,23 +101,29 @@ function Child({ item, alone, missing }: { item: ResearchItem; alone: boolean; m
     },
   });
   const result = item.result;
+  const said = workWords(
+    {
+      ...held,
+      state: item.state,
+      outcome: (result?.outcome as DelegatedWorkItem["outcome"]) ?? held?.outcome ?? null,
+      endReason: item.note === "stale_context" ? "stale_context" : (held?.endReason ?? null),
+      // The note below is the assistant's own words.
+      lastError: null,
+    },
+    names,
+  );
+  // Claimed only once the preview has compared them.
+  const differing = preview?.diff.tags.filter((t) => t.before).length ?? 0;
+  const stale = item.state === "cancelled" && item.note === "stale_context";
   const error = undo.error ?? decide.error ?? fetchPreview.error;
   const busy = fetchPreview.isPending || decide.isPending || undo.isPending;
   return (
     <section className="grid min-w-0 gap-2 border-t border-line py-2 break-words">
       <p>
-        <strong>{kinds[item.kind] ?? item.kind}</strong> ·{" "}
-        {states[item.state] ?? item.state}
+        <strong>{kinds[item.kind] ?? item.kind}</strong> · {said.words}
       </p>
-      {item.note && (
-        <p>
-          {item.note === "legacy_result_unconverted"
-            ? "Historical result. Its original evidence could not be verified."
-            : item.note === "review_interrupted_check_backup_and_refresh"
-              ? "Musaic stopped during this edit. Check the backup and request a fresh preview for any remaining changes."
-              : item.note}
-        </p>
-      )}
+      {said.detail.length > 0 && <p className="text-fg-3">{said.detail.join(" · ")}</p>}
+      {item.note && item.note !== "stale_context" && <p>{noteWords(item)}</p>}
       {item.state === "failed" && item.applyOutcome && (
         <details>
           <summary>Confirmed file results</summary>
@@ -109,6 +143,13 @@ function Child({ item, alone, missing }: { item: ResearchItem; alone: boolean; m
             {item.historicalResult}
           </pre>
         </details>
+      )}
+      {result && item.contributor !== undefined && (
+        <p>
+          {item.contributor
+            ? `From ${item.contributor.name}${item.contributor.removed ? " (removed)" : ""}.`
+            : "Made by Musaic itself, not by an assistant."}
+        </p>
       )}
       {result && (
         <>
@@ -163,6 +204,11 @@ function Child({ item, alone, missing }: { item: ResearchItem; alone: boolean; m
       )}
       {preview && (
         <div aria-label="Proposed changes">
+          {differing > 0 && (
+            <p className="text-warn">
+              {differing === 1 ? "1 value differs" : `${differing} values differ`} from what is stored or on disk.
+            </p>
+          )}
           <ul>
             {preview.diff.tags.map((t, i) => (
               <li key={i}>
@@ -248,7 +294,12 @@ function Child({ item, alone, missing }: { item: ResearchItem; alone: boolean; m
               Undo change
             </button>
           ))}
-        {!missing && (item.state === "failed" || item.state === "cancelled") && (
+        {!missing && stale && (
+          <button className={button} onClick={onAskAgain}>
+            Ask again
+          </button>
+        )}
+        {!missing && !stale && (item.state === "failed" || item.state === "cancelled") && (
           <button
             className={button}
             disabled={busy}
@@ -293,6 +344,11 @@ export function ResearchGroup({
   // (FR-036, `POST /api/ai/jobs/{id}/cancel`); a result awaiting review
   // stays. The `work` events refresh the card (rule 5).
   const cancel = useCancelResearchGroup();
+  const work = useDelegatedWork();
+  const held = new Map((Array.isArray(work.data) ? work.data : []).map((w) => [w.workId, w]));
+  const names = useEligibleNames(!!q.data?.some((i) => held.get(i.id)?.waitingForAgent));
+  const focus = useKeptFocus<HTMLDivElement>();
+  const [asking, setAsking] = useState(false);
   const cancellable = q.data?.some((item) => CANCELLABLE.includes(item.state)) ?? false;
   // The card's error is one of its requests' notes, which that request shows
   // itself and in plain words; it is said here only when none does.
@@ -300,6 +356,7 @@ export function ResearchGroup({
     job?.status === "failed" && !q.isPending && !q.data?.some((item) => item.note === job.error) ? job.error : null;
   return (
     <div
+      {...focus}
       data-job-id={groupId}
       tabIndex={-1}
       className={
@@ -323,7 +380,15 @@ export function ResearchGroup({
       {q.isPending && <p>Loading research…</p>}
       {q.error && <p role="alert">{q.error.message}</p>}
       {q.data?.map((item) => (
-        <Child key={item.id + ":" + item.digest} item={item} alone={q.data.length === 1} missing={missing} />
+        <Child
+          key={item.id + ":" + item.digest}
+          item={item}
+          alone={q.data.length === 1}
+          missing={missing}
+          held={held.get(item.id)}
+          names={names}
+          onAskAgain={() => setAsking(true)}
+        />
       ))}
       {cancellable && (
         <>
@@ -343,6 +408,12 @@ export function ResearchGroup({
       )}
       {cancel.error && <p role="alert">{cancel.error.message}</p>}
       {cancel.isSuccess && <p role="status">Cancelled.</p>}
+      {asking && (
+        <ResearchAllDialog
+          request={{ scope: { kind: "album", album_id: albumId }, title: "Research this album" }}
+          onClose={() => setAsking(false)}
+        />
+      )}
     </div>
   );
 }
