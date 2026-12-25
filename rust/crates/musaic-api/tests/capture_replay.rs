@@ -227,6 +227,10 @@ fn cut(v: &Value) -> String {
 /// `apply_deltas`; each id must be used.
 const DELTAS: &[(&str, &str)] = &[
     (
+        "scan_record",
+        "deliberate change (spec 018): a saved scan writes a record of what it found; its `done` event and `LibraryScanCompleted` name it",
+    ),
+    (
         "keyring",
         "deliberate change: settings bodies gain keyring_available, keys_pending_removal and cleanup_mode (spec 014)",
     ),
@@ -778,7 +782,16 @@ async fn api_offline_capture_replays() {
             let got = common::scan(&app).await;
             let got_ev: Vec<Value> = sse_events(&got.text())
                 .into_iter()
-                .map(|(e, d)| json!({"event": e, "data": d}))
+                .map(|(e, mut d)| {
+                    if e == "done" {
+                        let data = d.as_object_mut().unwrap();
+                        for k in ["scan_id", "new_count", "changed_count"] {
+                            assert!(data.remove(k).is_some(), "done carries {k}");
+                        }
+                        use_delta(&mut run.deltas_used, "scan_record");
+                    }
+                    json!({"event": e, "data": d})
+                })
                 .collect();
             let albums = call(&app, "GET", "/api/albums", None).await.json();
             for a in albums["albums"].as_array().unwrap() {
@@ -965,7 +978,13 @@ async fn api_offline_capture_replays() {
                 _ => true,
             }
         })
-        .map(|(e, d)| json!({"event": e, "data": d}))
+        .map(|(e, d)| {
+            let mut d = d.clone();
+            if e == "LibraryScanCompleted" {
+                assert!(d.as_object_mut().unwrap().remove("scan_id").is_some());
+            }
+            json!({"event": e, "data": d})
+        })
         .collect();
     let got = run.norm.value(&json!(got), None);
     if json!(want) != got {

@@ -200,8 +200,10 @@ fn publish_from_inside_a_sweep_terminates() {
     let w = world(reg, gaps_case());
     bus_cell.set(w.bus.clone()).ok().unwrap();
 
-    w.bus
-        .publish(&Event::LibraryScanCompleted { album_count: 2 });
+    w.bus.publish(&Event::LibraryScanCompleted {
+        album_count: 2,
+        scan_id: String::new(),
+    });
     idle(&w);
     assert_eq!(runs(&w), [("publisher".to_string(), "all".to_string())]);
 
@@ -334,8 +336,10 @@ fn album_rerun_publishes_one_finished_event_after_its_findings() {
 #[test]
 fn library_wide_and_bulk_reruns_publish_one_event_each() {
     let w = world(Registry::default(), gaps_case());
-    w.bus
-        .publish(&Event::LibraryScanCompleted { album_count: 2 });
+    w.bus.publish(&Event::LibraryScanCompleted {
+        album_count: 2,
+        scan_id: String::new(),
+    });
     idle(&w);
     let want = Event::ChecksRerunFinished {
         checks: scan_check_ids(),
@@ -372,8 +376,10 @@ fn rerun_finished_event_starts_no_rerun() {
     idle(&w);
     assert!(runs(&w).is_empty(), "{:?}", runs(&w));
 
-    w.bus
-        .publish(&Event::LibraryScanCompleted { album_count: 2 });
+    w.bus.publish(&Event::LibraryScanCompleted {
+        album_count: 2,
+        scan_id: String::new(),
+    });
     idle(&w);
     assert_eq!(runs(&w).len(), scan_check_ids().len(), "one sweep only");
     assert_eq!(
@@ -409,8 +415,10 @@ impl Check for Failing {
 #[test]
 fn failed_run_is_reported_in_failed() {
     let w = world(Registry::new(vec![Arc::new(Failing)]), gaps_case());
-    w.bus
-        .publish(&Event::LibraryScanCompleted { album_count: 2 });
+    w.bus.publish(&Event::LibraryScanCompleted {
+        album_count: 2,
+        scan_id: String::new(),
+    });
     idle(&w);
     assert_eq!(
         *w.finished.lock().unwrap(),
@@ -426,8 +434,10 @@ fn failed_run_is_reported_in_failed() {
 #[test]
 fn a_batch_without_runs_publishes_nothing() {
     let w = world(Registry::new(vec![]), gaps_case());
-    w.bus
-        .publish(&Event::LibraryScanCompleted { album_count: 2 });
+    w.bus.publish(&Event::LibraryScanCompleted {
+        album_count: 2,
+        scan_id: String::new(),
+    });
     idle(&w);
     assert!(w.finished.lock().unwrap().is_empty());
 }

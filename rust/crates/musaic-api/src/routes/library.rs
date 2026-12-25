@@ -15,10 +15,10 @@ use axum::extract::{Path as UrlPath, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use musaic_app::ops::library::{CoverImage, CoverSize};
-use musaic_app::ops::scan::{ScanFollow, ScanPoll, ScanSubscription};
+use musaic_app::ops::scan::{ScanFollow, ScanKind, ScanPoll, ScanSubscription};
 
 use crate::files;
-use crate::http::{ApiResult, blocking, ok_ordered, ok_value};
+use crate::http::{ApiError, ApiResult, blocking, ok_ordered, ok_value};
 use crate::lax::{Fields, Params, QueryParams, parse_json_body};
 use crate::render::library as render;
 use crate::sse;
@@ -157,6 +157,59 @@ pub async fn rescan(State(st): State<AppState>) -> ApiResult {
     blocking(move || {
         let started = st.ops().scan().rescan()?;
         ok_ordered(&render::rescan(started))
+    })
+    .await?
+}
+
+// ------------------------------------------------------------- scan records
+
+/// `GET /api/scan/summary`: the latest committed scan and its checks.
+pub async fn scan_summary(State(st): State<AppState>) -> ApiResult {
+    blocking(move || {
+        let summary = st.ops().scan().summary()?;
+        ok_ordered(&render::scan_summary(summary.as_ref()))
+    })
+    .await?
+}
+
+/// `GET /api/scan/records`.
+pub async fn scan_records(State(st): State<AppState>) -> ApiResult {
+    blocking(move || {
+        let records = st.ops().scan().records()?;
+        ok_ordered(&render::scan_records(&records))
+    })
+    .await?
+}
+
+/// `GET /api/scan/records/{id}/albums?kind=`: one list of a record; 400 for a
+/// missing or unknown kind.
+pub async fn scan_record_albums(
+    State(st): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    q: Q,
+) -> ApiResult {
+    let q = qp(q);
+    let Some(kind) = q.get("kind").and_then(ScanKind::parse) else {
+        return Err(ApiError::new(
+            400,
+            "kind must be 'new', 'changed', 'returned' or 'missing'",
+        ));
+    };
+    blocking(move || {
+        let detail = st.ops().scan().record(&id)?;
+        ok_ordered(&render::scan_record_albums(&detail, kind))
+    })
+    .await?
+}
+
+/// `POST /api/scan/records/{id}/retry-checks`.
+pub async fn scan_retry_checks(
+    State(st): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+) -> ApiResult {
+    blocking(move || {
+        let retry = st.ops().scan().retry_checks(&id)?;
+        ok_ordered(&render::scan_retry(&retry))
     })
     .await?
 }

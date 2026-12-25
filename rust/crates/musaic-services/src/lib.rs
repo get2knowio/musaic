@@ -97,6 +97,7 @@ pub mod research_classify;
 pub mod research_request;
 pub mod scan;
 pub mod scan_adopt;
+pub mod scan_checks;
 pub mod scan_run;
 pub mod settings_patch;
 pub mod sidecar_import;

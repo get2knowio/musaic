@@ -563,7 +563,11 @@ impl AppBuilder {
             &batch_record::batch_dir(config.dir()),
             &musaic_db::backup::iso_seconds(clock()),
         );
+        let checks_online = self
+            .sweep_network
+            .unwrap_or(!matches!(network, Network::Offline));
         let state = App(Arc::new(AppInner {
+            checks_online,
             review_revision: std::sync::Mutex::new(0),
             research_previews: std::sync::Mutex::default(),
             config,
@@ -658,14 +662,11 @@ impl AppBuilder {
         crate::agent::claude_desktop::sweep_at_start(&state);
         crate::agent::start_expiry_ticker(&state);
         if self.check_sweep {
-            let online = self
-                .sweep_network
-                .unwrap_or(!matches!(network, Network::Offline));
             state.start_check_sweep(
                 &network,
                 sweep_resolution,
                 self.sweep_settle,
-                online,
+                checks_online,
                 self.sweep_refresh_tick,
             );
         }
@@ -763,6 +764,8 @@ pub(crate) fn held(
 /// The application's parts. Fields are public so a host (musaic-api's
 /// handlers) reads them directly.
 pub struct AppInner {
+    /// The health checks may use the network (false offline).
+    pub(crate) checks_online: bool,
     /// The number of the last Review snapshot, locked while the next one's
     /// database snapshot is taken (`ops::review`).
     pub(crate) review_revision: std::sync::Mutex<u64>,

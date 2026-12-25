@@ -37,8 +37,15 @@ function setup() {
 /** queryKeys passed to a spied invalidate/removeQueries call. */
 const allKeysOf = (spy: { mock: { calls: unknown[][] } }) =>
   spy.mock.calls.map((c) => (c[0] as { queryKey: unknown[] }).queryKey);
-/** Without the Review snapshot, which has its own cases below. */
-const keysOf = (spy: { mock: { calls: unknown[][] } }) => allKeysOf(spy).filter((k) => k[0] !== "review");
+/** Without the Review snapshot and what the scans found, which have their own
+ *  cases below. */
+const keysOf = (spy: { mock: { calls: unknown[][] } }) =>
+  allKeysOf(spy).filter((k) => k[0] !== "review" && !String(k[0]).startsWith("scan-"));
+const scanKeysOf = (spy: { mock: { calls: unknown[][] } }) =>
+  allKeysOf(spy)
+    .map((k) => String(k[0]))
+    .filter((k) => k.startsWith("scan-"))
+    .sort();
 
 describe("useLibraryEventsStream", () => {
   it("subscribes to the library-events SSE channel on mount", () => {
@@ -194,7 +201,8 @@ describe("useLibraryEventsStream", () => {
     });
     expect(keysOf(invalidate)).toEqual([["findings"], ["checks"], ["check"]]);
     for (const call of invalidate.mock.calls) {
-      if ((call[0] as { queryKey: unknown[] }).queryKey[0] === "review") continue;
+      const key = String((call[0] as { queryKey: unknown[] }).queryKey[0]);
+      if (key === "review" || key.startsWith("scan-")) continue;
       expect(call[1]).toEqual({ cancelRefetch: false });
     }
   });
@@ -519,5 +527,59 @@ describe("a batch's saves, one after another", () => {
     expect(answers).toHaveLength(2);
     await act(async () => answers[1]!(1));
     await waitFor(() => expect(answers).toHaveLength(3));
+  });
+});
+
+describe("what the scans found", () => {
+  const all = ["scan-record-albums", "scan-records", "scan-summary"];
+
+  it.each<[string, object, string[]]>([
+    ["LibraryScanCompleted", { album_count: 1, scan_id: "s1" }, all],
+    ["SettingsChanged", { keys: ["library_dir"] }, all],
+    ["AgentStateChanged", { what: "work" }, all],
+    ["BulkBatchCompleted", {}, all],
+    ["open", {}, all],
+    ["AlbumRenamed", { old_album_id: "a1", new_album_id: "a2" }, ["scan-record-albums", "scan-summary"]],
+    ["AlbumDeleted", { album_id: "a1" }, ["scan-record-albums", "scan-summary"]],
+    ["AlbumMarkedMissing", { album_id: "a1" }, ["scan-summary"]],
+    ["ChecksRerunFinished", {}, ["scan-summary"]],
+    ["TrackFingerprinted", { album_id: "a1" }, []],
+    ["AlbumTagsChanged", { album_id: "a1" }, []],
+    ["LibraryScanStopped", { reason: "cancelled" }, []],
+  ])("%s refreshes %o", (name, data, want) => {
+    const { invalidate, es } = setup();
+    es.emit(name, data);
+    expect(scanKeysOf(invalidate)).toEqual(want);
+  });
+
+  it("after a reconnect the summary is the one committed meanwhile, and an older answer is not shown", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const answers: ((v: string) => void)[] = [];
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+    );
+    const { result } = renderHook(
+      () => {
+        useLibraryEventsStream();
+        return useQuery({
+          queryKey: ["scan-summary"],
+          queryFn: () => new Promise<string>((r) => answers.push(r)),
+          staleTime: Infinity,
+        });
+      },
+      { wrapper },
+    );
+    await waitFor(() => expect(answers).toHaveLength(1));
+    await act(async () => answers[0]("at first"));
+    // A read is on its way when the stream breaks; the scan commits meanwhile.
+    act(() => void qc.invalidateQueries({ queryKey: ["scan-summary"] }));
+    await waitFor(() => expect(answers).toHaveLength(2));
+    act(() => MockEventSource.last!.emit("open", {}));
+    await waitFor(() => expect(answers).toHaveLength(3));
+    await act(async () => {
+      answers[2]("after the commit");
+      answers[1]("before the commit");
+    });
+    await waitFor(() => expect(result.current.data).toBe("after the commit"));
   });
 });

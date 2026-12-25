@@ -38,6 +38,8 @@ pub struct PrepareBatch {
     pub album_ids: Vec<String>,
     /// Rows the collector set aside for now.
     pub skipped: Vec<String>,
+    /// Limit a category, page or selection to the new albums of this scan.
+    pub scan: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -307,7 +309,13 @@ impl Batches<'_> {
             filter,
             label: label.into(),
         };
-        match request.scope.as_str() {
+        if request.scan.is_some() && request.scope == "all" {
+            return Err(invalid(
+                "scope",
+                "All matching cannot be limited to a scan. Name a category.",
+            ));
+        }
+        let (asked, mut chosen) = match request.scope.as_str() {
             "all" => Ok((Asked::All, scope("all", None, "All matching"))),
             kind @ ("page" | "selection") => {
                 if request.album_ids.is_empty() {
@@ -350,7 +358,11 @@ impl Batches<'_> {
                 "scope",
                 "scope must be category, page, selection or all",
             )),
+        }?;
+        if request.scan.is_some() {
+            chosen.label = format!("{} (new albums of one scan)", chosen.label);
         }
+        Ok((asked, chosen))
     }
 
     /// Why "all matching" cannot name every album now.
@@ -379,8 +391,10 @@ impl Batches<'_> {
     }
 
     /// Prepare a batch for `request`'s scope and answer its first page.
-    /// `Refused` (`manual_mode`), `InvalidInput`, `NoLibrary`, `Conflict`
-    /// (`all` while the results are incomplete). Writes nothing.
+    /// With `scan`, only the new albums of that scan can be members.
+    /// `Refused` (`manual_mode`), `InvalidInput`, `NoLibrary`, `Gone`
+    /// (`scan_gone`), `Conflict` (`all` while the results are incomplete).
+    /// Writes nothing.
     pub fn prepare(&self, request: &PrepareBatch) -> Result<BatchPage, OpError> {
         {
             let conn = musaic_db::open_connection(self.app.db_path())?;
@@ -394,6 +408,14 @@ impl Batches<'_> {
             musaic_db::delegated_work::epoch(&musaic_db::open_connection(self.app.db_path())?)?
         };
         let library = library_ops::configured_library(self.app.library_dir())?;
+        let new = match &request.scan {
+            Some(id) => {
+                let _db = self.app.0.db_gate.read().unwrap_or_else(|e| e.into_inner());
+                let conn = musaic_db::open_connection(self.app.db_path())?;
+                Some(self.app.ops().scan().new_album_set(&conn, id)?)
+            }
+            None => None,
+        };
         let review = self.app.ops().review().snapshot()?;
         let ids: Option<Vec<String>> = match &asked {
             Asked::All => {
@@ -403,8 +425,18 @@ impl Batches<'_> {
                 }
                 None
             }
-            Asked::Category(filter) => Some(matching_albums(&review, filter)),
-            Asked::Albums => Some(request.album_ids.clone()),
+            Asked::Category(filter) => Some(matching_albums(&review, filter, new.as_ref())),
+            Asked::Albums => {
+                if let Some(new) = &new
+                    && request.album_ids.iter().any(|id| !new.contains(id))
+                {
+                    return Err(invalid(
+                        "album_ids",
+                        "Those albums are not all new in that scan.",
+                    ));
+                }
+                Some(request.album_ids.clone())
+            }
         };
 
         let (saves, _) = self.app.0.saves.list(None);

@@ -783,8 +783,11 @@ fn the_filters_match_the_albums_the_page_lists() {
             album: filter["album"].as_str().map(str::to_string),
         };
         let want: Vec<String> = list(&case["albums"]).iter().map(text).collect();
+        let new: Option<std::collections::BTreeSet<String>> = case
+            .get("newAlbums")
+            .map(|v| list(v).iter().map(text).collect());
         assert_eq!(
-            matching_albums(&snapshot, &filter),
+            matching_albums(&snapshot, &filter, new.as_ref()),
             want,
             "{}",
             case["name"]

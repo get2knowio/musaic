@@ -75,12 +75,14 @@ pub fn log_scan_end(log: &dyn HostLog, scan: &ScanService, took: Duration) {
         ("done", Some(ScanEvent { kind: ScanEventKind::Done(done), .. })) => log.info(
             t,
             &format!(
-                "scan done in {ms}ms: {} album(s) of {} found ({} cached before), {} marked missing, {} returned",
+                "scan done in {ms}ms: {} album(s) of {} found ({} cached before), {} marked missing, {} returned, {} new, {} changed",
                 s.scanned,
                 s.total,
                 s.cached_count,
                 s.removed_count,
                 done.returned_count,
+                done.new_count,
+                done.changed_count,
             ),
         ),
         ("aborted", Some(ScanEvent { kind: ScanEventKind::Aborted(a), .. })) => log.warn(

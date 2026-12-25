@@ -249,6 +249,26 @@ fn deltas() -> Vec<Delta> {
     ]
 }
 
+/// Deliberate change (spec 018): a saved scan writes a record of what it
+/// found, and the stream's `done` event ends with `scan_id`, `new_count` and
+/// `changed_count`. Checked, then left out of the response compared.
+fn drop_scan_record_fields(rec: &mut Value) -> bool {
+    let Some(sse) = rec["sse"].as_str() else {
+        return false;
+    };
+    let Some(at) = sse.find(", \"scan_id\": ") else {
+        return false;
+    };
+    let end = at + sse[at..].find('}').expect("the done event closes");
+    let added = &sse[at..end];
+    assert!(
+        added.contains("\"new_count\": ") && added.contains("\"changed_count\": "),
+        "{added}"
+    );
+    rec["sse"] = json!(format!("{}{}", &sse[..at], &sse[end..]));
+    true
+}
+
 /// A rule touching every response it matches; `count` is asserted.
 struct Rule {
     why: &'static str,
@@ -427,6 +447,8 @@ fn order_by_rust_last_seen(want: &mut Value, raw: &Value) -> Option<bool> {
 /// Number of recorded responses carrying a finding list
 /// (check detail, findings, by check, by album, include ignored).
 const FINDING_LISTS: usize = 5;
+/// The recorded `/api/scan/follow` cases that reach `done`.
+const SCAN_STREAMS: usize = 2;
 
 /// A wall clock the test moves: frozen at the start, stepped one second
 /// at chosen requests, and ticking one second per reading during another.
@@ -518,6 +540,7 @@ async fn replay(clock: Option<Arc<ScriptedClock>>) -> Vec<String> {
     let deltas = deltas();
     let mut used = vec![false; deltas.len()];
     let mut bytes_422 = 0;
+    let mut scan_records_named = 0;
     let rules = rules();
     let mut rule_hits = vec![0usize; rules.len()];
     let mut failures: Vec<String> = Vec::new();
@@ -666,6 +689,9 @@ async fn replay(clock: Option<Arc<ScriptedClock>>) -> Vec<String> {
                 rule_hits[i] += 1;
             }
         }
+        if drop_scan_record_fields(&mut rec) {
+            scan_records_named += 1;
+        }
         if rec != want {
             if let Some(d) = std::env::var_os("MUSAIC_API_DIFF_DIR") {
                 let d = std::path::PathBuf::from(d);
@@ -699,6 +725,10 @@ async fn replay(clock: Option<Arc<ScriptedClock>>) -> Vec<String> {
     for (i, d) in deltas.iter().enumerate() {
         assert!(used[i], "unused delta: {} ({})", d.0, d.2);
     }
+    assert_eq!(
+        scan_records_named, SCAN_STREAMS,
+        "scan streams with a record"
+    );
     for (i, r) in rules.iter().enumerate() {
         assert_eq!(rule_hits[i], r.count, "rule '{}' touched", r.why);
     }

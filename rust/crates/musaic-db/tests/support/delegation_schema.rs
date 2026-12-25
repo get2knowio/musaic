@@ -118,3 +118,19 @@ pub const V26_OBJECTS: &[(&str, &str, &str)] = &[
         "local_attempts",
     ),
 ];
+
+/// The v28 objects in `sqlite_master` order, after [`V26_OBJECTS`] (the added
+/// column of `check_runs` adds no row).
+#[allow(dead_code)]
+pub const V28_OBJECTS: &[(&str, &str, &str)] = &[
+    ("table", "scan_commits", "scan_commits"),
+    ("index", "sqlite_autoindex_scan_commits_1", "scan_commits"),
+    ("index", "scan_commits_library", "scan_commits"),
+    ("table", "scan_commit_albums", "scan_commit_albums"),
+    (
+        "index",
+        "sqlite_autoindex_scan_commit_albums_1",
+        "scan_commit_albums",
+    ),
+    ("index", "scan_commit_albums_album", "scan_commit_albums"),
+];

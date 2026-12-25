@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use common::{Sandbox, call, files, tables};
 use musaic_api::{AppState, Network, router};
+use musaic_events::{Subscriber, Topic};
 use musaic_net::{Request, Response, Transport, TransportError};
 use serde_json::{Value, json};
 
@@ -44,6 +45,15 @@ async fn looking_at_every_album_changes_nothing() {
         .unwrap();
     let db = st.db_path().to_path_buf();
     let gate = st.gate().clone();
+    let published = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&published);
+    st.bus().register(
+        Topic::Event,
+        Subscriber::from_fn(move |_| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }),
+    );
     let app = router(st);
     let stored = "/api/albums/0000000000000000/resolution/stored";
     assert_eq!(call(&app, "GET", stored, None).await.status, 409);
@@ -71,6 +81,9 @@ async fn looking_at_every_album_changes_nothing() {
         .collect();
     assert!(ids.len() > 2);
 
+    let summary = call(&app, "GET", "/api/scan/summary", None).await.json();
+    let scan_id = summary["scan"]["id"].as_str().unwrap().to_owned();
+    let published_before = published.load(Ordering::SeqCst);
     let tables_before = tables(&db);
     let mut files_before = BTreeMap::new();
     files(&sb.lib, &mut files_before);
@@ -99,6 +112,22 @@ async fn looking_at_every_album_changes_nothing() {
         assert_eq!(held.status, 200, "{}", held.text());
         assert_eq!(held.json(), Value::Null);
     }
+
+    // The scan record's reads.
+    for path in [
+        "/api/scan/summary".to_owned(),
+        "/api/scan/records".to_owned(),
+        format!("/api/scan/records/{scan_id}/albums?kind=new"),
+    ] {
+        let r = call(&app, "GET", &path, None).await;
+        assert_eq!(r.status, 200, "{path}: {}", r.text());
+    }
+    assert_eq!(
+        published.load(Ordering::SeqCst),
+        published_before,
+        "an event was published"
+    );
+    assert_eq!(gate.snapshot(), (0, false), "something was started");
 
     assert_eq!(
         out.0.load(Ordering::SeqCst),

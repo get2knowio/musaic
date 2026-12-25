@@ -18,6 +18,8 @@ import ResearchAllDialog, { type ResearchRequest } from "@/components/ResearchAl
 import { useAgentApprovals } from "@/hooks/useAgents";
 import { useAlbumsSnapshot } from "@/hooks/useAlbumsSnapshot";
 import { useMatchingAlbums } from "@/hooks/useMatchingAlbums";
+import { useScanAlbums, useScanAlbumsRead, useScanRecords } from "@/hooks/useScanRecords";
+import { newInScan } from "@/lib/scanSummary";
 import { useChecks, useFindings, useIgnoredFindings } from "@/hooks/useChecks";
 import { useCleanupMode } from "@/hooks/useCleanupMode";
 import { useCheckSweepStatus } from "@/hooks/useCheckSweepStatus";
@@ -43,6 +45,7 @@ import {
   researchOffer,
   reviewScope,
   selectedOffer,
+  scanLimit,
   type ReviewAddress,
   type ReviewLists,
   type StaleName,
@@ -130,18 +133,19 @@ function writeSession(key: string, value: string) {
   }
 }
 
-function viewKey(v: View, album: string | null): string {
+function viewKey(v: View, album: string | null, scan: string | null): string {
   const base =
     v.kind !== "inbox"
       ? v.kind
       : v.filter.kind === "check"
         ? `check.${v.filter.id}`
         : v.filter.kind;
-  return album && v.kind === "inbox" ? `${base}@${album}` : base;
+  const narrowed = album && v.kind === "inbox" ? `${base}@${album}` : base;
+  return scan ? `${narrowed}#${scan}` : narrowed;
 }
 
 function sameView(a: View, b: View): boolean {
-  return viewKey(a, null) === viewKey(b, null);
+  return viewKey(a, null, null) === viewKey(b, null, null);
 }
 
 const FILTER_TITLE: Record<"all" | "proposed" | "failed" | "approvals", string> = {
@@ -156,6 +160,7 @@ const STALE_WHAT: Record<StaleName, string> = {
   check: "a check that is no longer available",
   finding: "a finding that is no longer open",
   request: "a request that is no longer there",
+  scan: "a scan whose results are no longer kept",
 };
 
 const PART_NAME: Record<string, string> = {
@@ -212,6 +217,7 @@ function listRows(
   groups: readonly GroupDecision[],
   filter: Filter,
   albumId: string | null,
+  only: ReadonlySet<string> | null,
 ): Row[] {
   const wanted = researchFilterOf(filter, albumId);
   if (!wanted) return [];
@@ -219,6 +225,7 @@ function listRows(
   const rows: Row[] = [];
   for (const a of albums) {
     if (albumId && a.albumId !== albumId) continue;
+    if (only && !only.has(a.albumId)) continue;
     const found = a.items.filter(matches);
     if (found.length === 0) continue;
     const items = filter.kind === "all" ? a.items : [...found, ...a.items.filter((i) => !matches(i))];
@@ -226,6 +233,8 @@ function listRows(
   }
   for (const g of groups) {
     if (!groupMatchesFilter(g, wanted)) continue;
+    // One finding about several albums: listed whole if any of them is.
+    if (only && !g.members.some((m) => only.has(m.albumId))) continue;
     rows.push({ id: groupRowId(g.findingId), rank: g.rank, kind: "group", group: g });
   }
   return rows.sort((a, b) => a.rank - b.rank);
@@ -293,6 +302,15 @@ export default function ReviewPage() {
   const show = params.get("show");
   const kindParam = params.get("kind");
   const checkParam = params.get("check");
+  // Limited to the new albums of one scan (spec 018): none until the app has
+  // said which they are.
+  const scanId = params.get("scan") || null;
+  const scanAlbums = useScanAlbums(scanId);
+  const scanAlbumsQ = useScanAlbumsRead(scanId);
+  const only = useMemo(() => scanLimit(scanId, scanAlbums), [scanId, scanAlbums]);
+  const records = useScanRecords(scanId !== null);
+  const committedAt = records.data?.records?.find((r) => r.id === scanId)?.committedAt;
+  const scanName = scanId === null ? null : committedAt ? newInScan(committedAt) : "New albums of a scan";
   const view: View =
     show === "ignored"
       ? { kind: "ignored" }
@@ -302,7 +320,7 @@ export default function ReviewPage() {
           ? { kind: "inbox", filter: { kind: kindParam } }
           : { kind: "inbox", filter: { kind: "all" } };
   const filter: Filter = view.kind === "inbox" ? view.filter : { kind: "all" };
-  const key = viewKey(view, album);
+  const key = viewKey(view, album, scanId);
   // Dropped the moment the view differs, so it cannot come back with it.
   // Manual offers nothing that changes several albums at once (spec 014).
   const manual = useCleanupMode() === "manual";
@@ -327,8 +345,10 @@ export default function ReviewPage() {
     album,
     finding: findingParam,
     job: linkedJobId,
+    scan: scanId,
   };
   const lists: ReviewLists = {
+    scan: scanAlbums,
     checks: { state: sourceStateOf(checksQ), data: checks.map((c) => c.meta.id) },
     albums: { state: sourceStateOf(albumsQ), data: albums.map((a) => a.id) },
     findings: {
@@ -363,9 +383,10 @@ export default function ReviewPage() {
 
   // ---- what is listed ----
   const inbox = view.kind === "inbox";
-  const all = inbox ? listRows(albumDecisions, groups, filter, album) : [];
+  const all = inbox ? listRows(albumDecisions, groups, filter, album, only) : [];
+  // Permission requests are not about what a scan found.
   const requests =
-    inbox && (filter.kind === "all" || filter.kind === "approvals")
+    inbox && !scanId && (filter.kind === "all" || filter.kind === "approvals")
       ? (snapshot?.requests ?? []).filter((r) => !album || r.albumId === album)
       : [];
 
@@ -438,6 +459,7 @@ export default function ReviewPage() {
     } else {
       p.set("show", next.kind);
     }
+    if (scanId) p.set("scan", scanId);
     setParams(p, { replace: true });
   };
   // A named finding belongs to the narrowing its link made, so it goes with
@@ -454,23 +476,33 @@ export default function ReviewPage() {
     else p.set(name, value);
     setParams(p, { replace: true });
   };
-  const reset = () => setParams(new URLSearchParams(), { replace: true });
+  // A filter reset keeps the limit, unless the scan is what is gone.
+  const reset = () =>
+    setParams(scanId && scanAlbums?.state !== "gone" ? new URLSearchParams({ scan: scanId }) : new URLSearchParams(), {
+      replace: true,
+    });
+  const showEverything = () => setParam("scan", null);
 
   // Ignored findings are never counted. A check's own are listed with it
   // on request; all of them have a view of their own.
   const showIgnored = view.kind === "inbox" && view.filter.kind === "check" && params.get("ignored") === "1";
   const ignoredQ = useIgnoredFindings(showIgnored || view.kind === "ignored");
+  const ignoredFindings = (ignoredQ.data ?? []).filter((f) => !only || (!!f.album_id && only.has(f.album_id)));
 
   // ---- asking an assistant ----
   // A filter's action needs the lists that say what the address names.
   const researchFilter =
-    inbox && !stale && (scope.kind !== "loading" && scope.kind !== "unavailable" || (filter.kind === "all" && !album))
+    inbox && !stale && (!scanId || scanAlbums?.state === "ok") && (scope.kind !== "loading" && scope.kind !== "unavailable" || (filter.kind === "all" && !album))
       ? researchFilterOf(filter, album)
       : null;
-  const matchingIds = useMatchingAlbums(snapshot, researchFilter);
-  const offered = researchOffer(researchFilter, matchingIds.length);
+  const matchingIds = useMatchingAlbums(snapshot, researchFilter, only);
+  const offered = researchOffer(researchFilter, matchingIds.length, scanId);
   const selected = useSelectedAlbums();
-  const selection = useMemo(() => selectedOffer(matchingIds.filter((id) => selected.has(id))), [matchingIds, selected]);
+  const selection = useMemo(
+    () => selectedOffer(matchingIds.filter((id) => selected.has(id)), scanId),
+    [matchingIds, selected, scanId],
+  );
+  const researchTitle = (label: string) => (scanName ? `${label} · ${scanName}` : label);
   useEffect(() => clearSelection, []);
   const selectionStatus = useRef<HTMLParagraphElement>(null);
   const saySelection = (text: string) => {
@@ -564,7 +596,7 @@ export default function ReviewPage() {
   );
   // Ignored findings are rows too, though not rows of the inbox.
   const ignoredKeys =
-    showIgnored || view.kind === "ignored" ? (ignoredQ.data ?? []).map((f) => `finding:${f.id}`) : [];
+    showIgnored || view.kind === "ignored" ? ignoredFindings.map((f) => `finding:${f.id}`) : [];
   const returnedItem =
     returned?.view === key &&
     returned.item !== null &&
@@ -766,6 +798,7 @@ export default function ReviewPage() {
     { label: "the review list", state: review.state, retry: review.retry, retrying: review.retrying },
     source("findings", findingsQ),
     source("assistant requests", approvalsQ),
+    ...(scanId && scanAlbums?.state !== "gone" ? [source("this scan's albums", scanAlbumsQ)] : []),
     ...(checkParam ? [source("checks", checksQ)] : []),
     ...(album ? [source("albums", albumsQ)] : []),
     ...(linkedJobId && !jobsById.has(linkedJobId) ? [source("delegated work", workQ)] : []),
@@ -778,15 +811,16 @@ export default function ReviewPage() {
   const total = snapshot?.counts.albums ?? 0;
   const waiting = snapshot?.counts.requests ?? 0;
   const atLeastText = atLeast ? "At least " : "";
-  const filtered = inbox && (filter.kind !== "all" || !!album);
+  const filtered = inbox && (filter.kind !== "all" || !!album || !!scanId);
   const filterName = [
     filter.kind === "check" ? checkLabel(filter.id) : filter.kind !== "all" ? FILTER_TITLE[filter.kind] : null,
     album ? albumName(albumsById.get(album), album) : null,
+    scanName,
   ]
     .filter(Boolean)
     .join(" · ");
   const albumsText =
-    filtered && !stale && filter.kind !== "approvals"
+    filtered && !stale && (!only || scanAlbums?.state === "ok") && filter.kind !== "approvals"
       ? `${atLeastText}${rows.length} of ${count(total, "album")} · ${filterName}`
       : total > 0
         ? `${atLeastText}${count(total, "album")} ${total === 1 && !atLeast ? "needs" : "need"} you`
@@ -814,7 +848,9 @@ export default function ReviewPage() {
     if (same) same.push(f);
     else siblings.set(f.check_id, [f]);
   }
-  const waitingWork = work.filter((w) => w.waitingForAgent && (!album || w.albumId === album));
+  const waitingWork = work.filter(
+    (w) => w.waitingForAgent && (!album || w.albumId === album) && (!only || only.has(w.albumId)),
+  );
   const ctx: RowContext = {
     work: new Map(work.map((w) => [w.workId, w])),
     eligible,
@@ -940,7 +976,9 @@ export default function ReviewPage() {
     sweep: sweepQ.data?.status ?? (sweepQ.isPending ? "waiting" : null),
     checkRunning: checksQ.data ? checks.some((c) => c.last_run?.status === "running") : checksQ.isPending || null,
   };
-  const withheld = allWithheld({ snapshot, incomplete: review.incomplete, running });
+  const withheld = scanId
+    ? "the view is limited to one scan"
+    : allWithheld({ snapshot, incomplete: review.incomplete, running });
   const albumRows = rows.filter((r) => r.kind === "album").map((r) => r.id);
   const category = () => {
     if (!researchFilter || album || view.kind !== "inbox") return null;
@@ -967,6 +1005,7 @@ export default function ReviewPage() {
       onScreen: onScreenIds,
       selected: ticked,
       skipped: of?.skippedIds ?? [],
+      scan: scanId && scanName ? { id: scanId, name: scanName } : null,
     });
   };
   const batchScopes = () => {
@@ -990,6 +1029,11 @@ export default function ReviewPage() {
   }
 
   // ---- the selected view ----
+  const everythingButton = (
+    <button type="button" className={QUIET_BUTTON} onClick={showEverything}>
+      Show everything
+    </button>
+  );
   const emptyState = () => {
     const state = reviewState({
       snapshot,
@@ -999,6 +1043,10 @@ export default function ReviewPage() {
       shown: filter.kind === "approvals" ? shownRequests.length : rows.length,
       skipped: skippedHere,
     });
+    // Nothing of this scan's is left, whatever else waits.
+    if (scanId && filter.kind === "all" && !album && (state === "filtered" || state === "clear")) {
+      return <Empty title="No new album from this scan needs you.">{everythingButton}</Empty>;
+    }
     switch (state) {
       case "rows":
         return null;
@@ -1055,14 +1103,33 @@ export default function ReviewPage() {
     }
   };
 
+  // Where nothing can be listed: the address names something gone, or what it
+  // needs is not known.
+  let unlisted: React.ReactNode = null;
+  if (stale) {
+    unlisted = (
+      <div role="status" className="rounded-md border border-warn/40 bg-warn-soft px-4 py-4 text-sm">
+        <p className="text-fg-2">This link points to {scope.stale.map((n) => STALE_WHAT[n]).join(" and ")}.</p>
+        <button type="button" onClick={reset} className={`mt-3 ${QUIET_BUTTON} bg-panel`}>
+          Reset filters
+        </button>
+      </div>
+    );
+  } else if (scope.kind === "loading") {
+    unlisted = <Quiet>Loading…</Quiet>;
+  } else if (scanAlbums?.state === "unavailable") {
+    unlisted = <Empty title="Which albums this scan added isn't known.">{everythingButton}</Empty>;
+  }
+
   const inboxDetail = () => {
     const check = filter.kind === "check" ? checksById.get(filter.id) : undefined;
     const title = filter.kind === "check" ? checkLabel(filter.id) : FILTER_TITLE[filter.kind];
     const ignored =
       filter.kind === "check" && showIgnored
-        ? (ignoredQ.data ?? []).filter((f) => f.check_id === filter.id && (!album || f.album_id === album))
+        ? ignoredFindings.filter((f) => f.check_id === filter.id && (!album || f.album_id === album))
         : [];
-    const clearFailed = filter.kind === "failed" && !album && !scope.job && !stale ? clearableFailed : 0;
+    const clearFailed =
+      filter.kind === "failed" && !album && !scanId && !scope.job && !stale ? clearableFailed : 0;
     const offer = bulkOffer(scope, {
       openCount: check?.open_count,
       label: check?.meta.bulk_action_label,
@@ -1078,19 +1145,8 @@ export default function ReviewPage() {
           : 0,
     });
 
-    let body: React.ReactNode;
-    if (stale) {
-      body = (
-        <div role="status" className="rounded-md border border-warn/40 bg-warn-soft px-4 py-4 text-sm">
-          <p className="text-fg-2">This link points to {scope.stale.map((n) => STALE_WHAT[n]).join(" and ")}.</p>
-          <button type="button" onClick={reset} className={`mt-3 ${QUIET_BUTTON} bg-panel`}>
-            Reset filters
-          </button>
-        </div>
-      );
-    } else if (scope.kind === "loading") {
-      body = <Quiet>Loading…</Quiet>;
-    } else {
+    let body: React.ReactNode = unlisted;
+    if (!body) {
       body = (
         <>
           {skippedHere > 0 && (
@@ -1111,7 +1167,7 @@ export default function ReviewPage() {
                   <button
                     type="button"
                     className={`${QUIET_BUTTON} h-auto min-h-7 py-1`}
-                    onClick={() => openResearch({ scope: selection.scope, title: selection.label })}
+                    onClick={() => openResearch({ scope: selection.scope, title: researchTitle(selection.label) })}
                   >
                     {selection.label}
                   </button>
@@ -1149,7 +1205,7 @@ export default function ReviewPage() {
                 <button
                   type="button"
                   className={`${QUIET_BUTTON} h-auto min-h-7 py-1`}
-                  onClick={() => openResearch({ scope: offered.scope, title: offered.label })}
+                  onClick={() => openResearch({ scope: offered.scope, title: researchTitle(offered.label) })}
                 >
                   <Sparkles className="w-3 h-3 shrink-0" />
                   <span>{offered.label}</span>
@@ -1199,11 +1255,11 @@ export default function ReviewPage() {
               : null
           }
         />
-        {withheld && !manual && !stale && (
+        {withheld && !manual && !stale && !scanId && (
           <p className="-mt-2 mb-3 text-xs text-fg-3">All matching albums aren't offered: {withheld}.</p>
         )}
         {body}
-        {showIgnored && !stale && (
+        {showIgnored && !stale && (!only || scanAlbums?.state === "ok") && (
           <div className="mt-4">
             <h3 className="text-xs text-fg-3 mb-1.5">Ignored ({ignoredQ.isLoading ? "…" : ignored.length})</h3>
             {ignoredQ.isLoading ? (
@@ -1226,7 +1282,7 @@ export default function ReviewPage() {
 
     // Ignored findings.
     const byCheck = new Map<string, Finding[]>();
-    for (const f of ignoredQ.data ?? []) {
+    for (const f of ignoredFindings) {
       const same = byCheck.get(f.check_id);
       if (same) same.push(f);
       else byCheck.set(f.check_id, [f]);
@@ -1235,13 +1291,15 @@ export default function ReviewPage() {
       <section aria-labelledby="review-detail-heading">
         <DetailHead
           title="Ignored findings"
-          count={ignoredQ.data?.length}
+          count={ignoredQ.data && !unlisted ? ignoredFindings.length : undefined}
           description="Findings you chose to ignore. They are not counted anywhere and stay ignored until you restore them."
         />
-        {ignoredQ.isLoading ? (
+        {unlisted ? (
+          unlisted
+        ) : ignoredQ.isLoading ? (
           <Quiet>Loading…</Quiet>
         ) : byCheck.size === 0 ? (
-          <Quiet>Nothing is ignored.</Quiet>
+          <Quiet>{scanId ? "Nothing is ignored on this scan's new albums." : "Nothing is ignored."}</Quiet>
         ) : (
           <div className="space-y-4">
             {[...byCheck.entries()].map(([checkId, list]) => (
@@ -1285,6 +1343,12 @@ export default function ReviewPage() {
         <span className="text-fg-3 tabular-nums" aria-live="polite" data-review-summary>
           {summary}
         </span>
+        {scanId && !stale && (
+          <span className="inline-flex flex-wrap items-center gap-2 text-xs text-fg-2" data-review-scan>
+            <span className="font-medium">{scanName}</span>
+            {everythingButton}
+          </span>
+        )}
         {album && view.kind === "inbox" && (
           <span className="inline-flex items-center gap-1 h-6 pl-2 pr-1 rounded-full border border-line text-xs text-fg-2 max-w-[22rem]">
             <span className="truncate">Album: {albumName(albumsById.get(album), album)}</span>
@@ -1317,6 +1381,7 @@ export default function ReviewPage() {
           aria-label="Filters"
           className="shrink-0 max-h-[40%] @2xl:max-h-none @2xl:w-[200px] @4xl:w-[248px] overflow-y-auto border-b @2xl:border-b-0 @2xl:border-r border-line bg-panel-2 px-2 py-3"
         >
+          {scanId && <p className="px-2 pb-2 text-xs text-fg-4">These numbers are for all albums.</p>}
           <RailRow
             label="All open"
             count={snapshot ? total : undefined}

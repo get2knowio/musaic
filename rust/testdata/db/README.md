@@ -49,3 +49,10 @@ made-up library path, three pairings (both research rights; only
 `library.read`; revoked), a research request in every state with its attempts and
 a result, and one batch of each origin. Made from `v16-empty.db` by the ignored
 generator `make_v26_pairings_fixture`. Frozen: the v27 upgrade tests copy it.
+
+`v27-scans.db` is a synthetic database at schema v27: four albums under the
+made-up library path (one Missing), an open finding, a completed and a failed
+check run and a queued research request. Made from `v16-empty.db` by the ignored
+generator `make_v27_scans_fixture` in
+`crates/musaic-db/tests/make_job_fixtures.rs` while the build's schema was v27.
+Frozen: the v28 upgrade tests copy it.

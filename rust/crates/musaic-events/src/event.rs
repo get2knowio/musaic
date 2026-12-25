@@ -135,6 +135,8 @@ pub enum Event {
     },
     LibraryScanCompleted {
         album_count: i64,
+        /// The scan's record (spec 018); empty when the event names none.
+        scan_id: String,
     },
     BulkBatchCompleted,
     LibraryScanStopped {
@@ -435,8 +437,15 @@ impl Event {
                 ("album_id", Str(album_id)),
                 ("missing_since", Str(missing_since)),
             ],
-            Event::LibraryScanCompleted { album_count } => {
-                vec![("album_count", Int(*album_count))]
+            Event::LibraryScanCompleted {
+                album_count,
+                scan_id,
+            } => {
+                let mut fields = vec![("album_count", Int(*album_count))];
+                if !scan_id.is_empty() {
+                    fields.push(("scan_id", Str(scan_id)));
+                }
+                fields
             }
             Event::BulkBatchCompleted => vec![],
             Event::LibraryScanStopped {
@@ -558,7 +567,10 @@ impl Event {
                 missing_since: s_or("missing_since", take("missing_since"))?,
             },
             EventKind::LibraryScanCompleted => match take("album_count") {
-                Some(ArgValue::Int(n)) => Event::LibraryScanCompleted { album_count: n },
+                Some(ArgValue::Int(n)) => Event::LibraryScanCompleted {
+                    album_count: n,
+                    scan_id: s_or("scan_id", take("scan_id"))?,
+                },
                 None => return Err(FromFieldsError::Missing("album_count")),
                 Some(_) => return Err(FromFieldsError::WrongType("album_count")),
             },

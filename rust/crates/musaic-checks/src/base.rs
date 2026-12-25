@@ -370,6 +370,12 @@ pub trait Check: Send + Sync {
     fn uses_network(&self) -> bool {
         false
     }
+    /// The check reads the files' fingerprints, which are computed after a
+    /// scan ends: a run made before an album's were ready has not looked at
+    /// it yet.
+    fn reads_fingerprints(&self) -> bool {
+        false
+    }
     /// Inputs outside the album rows that change this check's results
     /// (settings, the resolver's configuration), as text folded into its
     /// inputs digest. Never a secret value.

@@ -1,12 +1,14 @@
 //! Persistence layer.
 //!
 //! Opens the SQLite database the Python app wrote (schema v16), takes a
-//! backup, and migrates it one way to v24 (v17: `fingerprint_impl`; v18:
+//! backup, and migrates it one way to v28 (v17: `fingerprint_impl`; v18:
 //! the AcoustID lookup outcome and rejected files; v19: `check_inputs`,
 //! what each health check last ran against; v20: each album's per-file disc
 //! numbers and tag disc total; v21: agent bridge; v22: durable delegation;
 //! v23: delegation event history; v24: one store for research, the old job
-//! table folded into `research_history`, and work batches); or creates a fresh
+//! table folded into `research_history`, and work batches; v25 to v27: the
+//! approved match, what each lookup found and when a pairing last listened;
+//! v28: the record of each committed scan); or creates a fresh
 //! database ([`Db::open_or_create`]) with the Python app's v16 statements
 //! followed by the same migrations, so a fresh file and a migrated one have
 //! identical schemas.
@@ -32,6 +34,7 @@ pub mod research_history;
 pub mod research_jobs;
 pub mod research_scope;
 pub mod review;
+pub mod scan_commits;
 mod schema_migrations;
 mod schema_v16;
 pub mod settings;
@@ -50,7 +53,7 @@ pub use musaic_core::album_id;
 pub use python_chain::OLDEST_SCHEMA_VERSION;
 
 /// Schema version this build reads and writes.
-pub const SCHEMA_VERSION: i64 = 27;
+pub const SCHEMA_VERSION: i64 = 28;
 /// Last schema version written by the Python app.
 pub const PYTHON_SCHEMA_VERSION: i64 = 16;
 

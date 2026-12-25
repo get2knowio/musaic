@@ -40,13 +40,22 @@ fn dump(c: &Connection) -> Vec<String> {
     for t in rows(
         c,
         "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' \
-         AND name NOT IN ('schema_version', 'local_attempts') ORDER BY name",
+         AND name NOT IN ('schema_version', 'local_attempts', 'scan_commits', \
+         'scan_commit_albums') ORDER BY name",
     ) {
         let t = t.trim_matches('\'');
         let columns = rows(c, &format!("SELECT name FROM pragma_table_info('{t}')"))
             .into_iter()
             .map(|n| n.trim_matches('\'').to_string())
-            .filter(|n| !["mb_anchor_chosen", "origin", "attempt_digest"].contains(&n.as_str()))
+            .filter(|n| {
+                ![
+                    "mb_anchor_chosen",
+                    "origin",
+                    "attempt_digest",
+                    "unevaluated_json",
+                ]
+                .contains(&n.as_str())
+            })
             .collect::<Vec<_>>()
             .join(", ");
         let mut r = rows(c, &format!("SELECT {columns} FROM \"{t}\""));

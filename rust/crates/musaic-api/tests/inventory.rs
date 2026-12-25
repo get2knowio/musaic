@@ -182,6 +182,12 @@ fn the_extra_route_list_is_exactly_this() {
             // Deliberate addition (spec 009): starting a scan without
             // subscribing to it.
             "POST /api/scan/start",
+            // Deliberate addition (spec 018): what each scan found, and the
+            // retry of its checks.
+            "GET /api/scan/summary",
+            "GET /api/scan/records",
+            "GET /api/scan/records/{id}/albums",
+            "POST /api/scan/records/{id}/retry-checks",
             // Deliberate addition (spec 009): the held resolution, so opening
             // an album looks nothing up.
             "GET /api/albums/{album_id}/resolution/stored",

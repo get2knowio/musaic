@@ -419,6 +419,7 @@ fn a_research_all_batch_has_no_check_and_cancelling_it_keeps_the_answers() {
             limit: None,
             compare_with: None,
             rows_of: Vec::new(),
+            scan: None,
         })
         .unwrap();
     let mut running = Vec::new();

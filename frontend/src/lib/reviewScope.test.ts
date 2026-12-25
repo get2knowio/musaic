@@ -7,7 +7,7 @@
 import { describe, expect, it } from "vitest";
 
 import filterCases from "../../../rust/testdata/review-filter-cases.json";
-import { matchingAlbums, researchOffer } from "@/lib/reviewScope";
+import { matchingAlbums, researchOffer, scanLimit, selectedOffer } from "@/lib/reviewScope";
 import type { ReviewSnapshot } from "@/lib/reviewSnapshot";
 import type { ResearchFilter } from "@/lib/types";
 
@@ -233,11 +233,12 @@ describe("over the snapshot's rows", () => {
 describe("the albums a filter matches", () => {
   const file = filterCases as unknown as {
     snapshot: Pick<ReviewSnapshot, "albums" | "groups">;
-    cases: { name: string; filter: ResearchFilter; albums: string[] }[];
+    cases: { name: string; filter: ResearchFilter; newAlbums?: string[]; albums: string[] }[];
   };
 
-  it.each(file.cases)("$name", ({ filter, albums }) => {
-    expect(matchingAlbums(file.snapshot.albums, file.snapshot.groups, filter)).toEqual(albums);
+  it.each(file.cases)("$name", ({ filter, newAlbums, albums }) => {
+    const only = newAlbums ? new Set(newAlbums) : null;
+    expect(matchingAlbums(file.snapshot.albums, file.snapshot.groups, filter, only)).toEqual(albums);
   });
 });
 
@@ -259,5 +260,56 @@ describe("the research offer", () => {
     expect(researchOffer(filter, 0)).toBeNull();
     expect(researchOffer({ kind: "all", album: "a" }, 1)?.label).toBe("Research the 1 matching album");
     expect(researchOffer(null, 5)).toBeNull();
+  });
+});
+
+describe("a view limited to a scan", () => {
+  const limited = (
+    a: Partial<ReviewAddress>,
+    scan: ReviewLists["scan"],
+    l: Partial<ReviewLists> = {},
+  ) => reviewScope(address({ scan: "s1", ...a }), lists({ ...l, scan }));
+
+  const listed = { state: "ok" as const, ids: ["present"] };
+
+  it("is narrowed, so a whole-check action is never offered", () => {
+    expect(limited({}, listed).kind).toBe("narrowed");
+    expect(limited({ check: "covers" }, listed).kind).toBe("narrowed");
+    expect(limited({ kind: "failed" }, listed).kind).toBe("narrowed");
+  });
+
+  it("keeps the scan with a check, an album and a finding", () => {
+    expect(limited({ check: "covers", album: "present", finding: "1" }, listed)).toMatchObject({
+      kind: "narrowed",
+      scan: "s1",
+    });
+  });
+
+  it("says so while its albums load", () => {
+    expect(limited({}, { state: "loading", ids: [] }).kind).toBe("loading");
+  });
+
+  it("is stale when the scan is gone, and unavailable when it cannot be read", () => {
+    expect(limited({}, { state: "gone", ids: [] })).toMatchObject({ kind: "stale", stale: ["scan"] });
+    expect(limited({}, { state: "unavailable", ids: [] }).kind).toBe("unavailable");
+  });
+
+  it("never lists the whole set in any of those states", () => {
+    const file = filterCases as unknown as { snapshot: Pick<ReviewSnapshot, "albums" | "groups"> };
+    for (const state of ["loading", "gone", "unavailable"] as const) {
+      const only = scanLimit("s1", { state, ids: ["tin-roof"] });
+      expect(matchingAlbums(file.snapshot.albums, file.snapshot.groups, { kind: "all" }, only)).toEqual([]);
+    }
+    expect(scanLimit(null, undefined)).toBeNull();
+    expect([...scanLimit("s1", listed)!]).toEqual(["present"]);
+  });
+
+  it("offers research for the listed albums, carrying the scan, never for everything", () => {
+    expect(researchOffer({ kind: "all" }, 2, "s1")).toEqual({
+      label: "Research the 2 matching albums",
+      scope: { kind: "matching", filter: { kind: "all" }, scan: "s1" },
+    });
+    expect(researchOffer({ kind: "all" }, 0, "s1")).toBeNull();
+    expect(selectedOffer(["a"], "s1")?.scope).toEqual({ kind: "selected", album_ids: ["a"], scan: "s1" });
   });
 });

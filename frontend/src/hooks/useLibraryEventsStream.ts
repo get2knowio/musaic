@@ -92,6 +92,14 @@
  *                                       TrackFingerprinted or
  *                                       AlbumCoverChanged, whose findings
  *                                       follow with ChecksRerunFinished.
+ *   what the scans found              → ["scan-summary"], ["scan-records"] and
+ *                                       ["scan-record-albums"] on
+ *                                       LibraryScanCompleted, BulkBatchCompleted,
+ *                                       SettingsChanged and AgentStateChanged
+ *                                       of work; summary and albums on
+ *                                       AlbumRenamed and AlbumDeleted; the
+ *                                       summary on AlbumMarkedMissing and
+ *                                       ChecksRerunFinished
  *   AlbumSaveChanged(save, album)     → ["album-saves"] only (a report:
  *                                       the save's writes publish their own)
  *   AlbumBatchChanged(batch)          → ["album-batches"] only (a report,
@@ -142,6 +150,7 @@ import { ALBUM_SAVES_KEY } from "./useAlbumSaves";
 import { ALBUM_BATCHES_KEY } from "./useAlbumBatches";
 import { forgetReviewRevision, refreshReview } from "./useReviewSnapshot";
 import { refreshSteadily } from "@/lib/refreshSteadily";
+import { SCAN_ALBUMS_KEY, SCAN_RECORDS_KEY, SCAN_SUMMARY_KEY } from "./useScanRecords";
 
 type EventPayload = {
   album_id?: string;
@@ -161,6 +170,18 @@ export function useLibraryEventsStream() {
 
     const onReviewChanged = () => {
       refreshReview(qc);
+    };
+
+    // What the scans found (spec 018): the records change with a scan and
+    // with the library they belong to, their albums with renames and removals.
+    const onScanRecordsChanged = () => {
+      again(SCAN_SUMMARY_KEY);
+      again(SCAN_RECORDS_KEY);
+      again(SCAN_ALBUMS_KEY);
+    };
+    const onScanAlbumsChanged = () => {
+      again(SCAN_SUMMARY_KEY);
+      again(SCAN_ALBUMS_KEY);
     };
 
     // Whether an assistant's change can be undone is derived from the
@@ -198,6 +219,7 @@ export function useLibraryEventsStream() {
     const onAlbumRenamed = (old_id: string, new_id: string) => {
       onAlbumFilesChanged();
       onReviewChanged();
+      onScanAlbumsChanged();
       // A row of Review follows its album (skipped, focused, selected).
       noteRename(old_id, new_id);
       noteSelectionRename(old_id, new_id);
@@ -228,12 +250,14 @@ export function useLibraryEventsStream() {
 
     const onAlbumDeleted = (album_id: string) => {
       onReviewChanged();
+      onScanAlbumsChanged();
       again(["albums-snapshot"]);
       qc.removeQueries({ queryKey: ["tracks", album_id] });
       qc.removeQueries({ queryKey: ["album-resolution", album_id] });
     };
 
     const onLibraryWide = () => {
+      onScanRecordsChanged();
       onAlbumFilesChanged();
       onReviewChanged();
       again(["albums-snapshot"]);
@@ -260,6 +284,7 @@ export function useLibraryEventsStream() {
       // the user opens a Missing tile.
       onAlbumFilesChanged();
       onReviewChanged();
+      again(SCAN_SUMMARY_KEY);
       again(["albums-snapshot"]);
       // No-op album_id reference; consumers read it from the snapshot.
       void album_id;
@@ -335,6 +360,7 @@ export function useLibraryEventsStream() {
       qc.invalidateQueries({ queryKey: CHECKS_QUERY_KEY }, reuse);
       qc.invalidateQueries({ queryKey: ["check"] }, reuse);
       onReviewChanged();
+      again(SCAN_SUMMARY_KEY);
     });
     es.addEventListener("SettingsChanged", () => {
       // Another window saved a setting, a key or a UI preference.
@@ -342,6 +368,8 @@ export function useLibraryEventsStream() {
       again(SETTINGS_QUERY_KEY);
       again(UI_PREFS_QUERY_KEY);
       onReviewChanged();
+      // The library folder may be another one.
+      onScanRecordsChanged();
     });
     es.addEventListener("AgentStateChanged", (ev) => {
       // A pairing, an approval, an activity record or a change record
@@ -350,6 +378,8 @@ export function useLibraryEventsStream() {
       const what = parse(ev as MessageEvent)?.what;
       if (what === "work") {
         onReviewChanged();
+        // A restored snapshot says so here: its records are another epoch's.
+        onScanRecordsChanged();
         again(["research"]);
         again(["jobs"]);
         again(AGENT_DIAGNOSTICS_QUERY_KEY);
@@ -421,4 +451,7 @@ function resyncAllBusCaches(qc: QueryClient): void {
   qc.invalidateQueries({ queryKey: AGENT_QUERY_KEY });
   qc.invalidateQueries({ queryKey: ALBUM_SAVES_KEY });
   qc.invalidateQueries({ queryKey: ALBUM_BATCHES_KEY });
+  qc.invalidateQueries({ queryKey: SCAN_SUMMARY_KEY });
+  qc.invalidateQueries({ queryKey: SCAN_RECORDS_KEY });
+  qc.invalidateQueries({ queryKey: SCAN_ALBUMS_KEY });
 }

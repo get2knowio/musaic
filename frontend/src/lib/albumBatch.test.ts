@@ -104,3 +104,21 @@ describe("announcements", () => {
     expect(nextAnnouncement(null, batchRun({ state: "finished" }), 0).say).toBeNull();
   });
 });
+
+describe("a view limited to a scan", () => {
+  it("never offers all, and sends and names the scan with every other scope", () => {
+    const options = batchOptions({
+      withheld: null,
+      filter: { filter: "all_open", name: "All open", albums: 2 },
+      onScreen: ["a"],
+      selected: ["a"],
+      skipped: [],
+      scan: { id: "s1", name: "New in the scan of 3 May" },
+    });
+    expect(options.map((o) => o.key)).toEqual(["category", "page", "selection"]);
+    for (const o of options) {
+      expect(o.request.scan).toBe("s1");
+      expect(o.name).toContain("new in the scan of 3 May");
+    }
+  });
+});

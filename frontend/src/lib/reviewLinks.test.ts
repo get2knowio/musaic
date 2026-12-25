@@ -38,3 +38,17 @@ describe("Review's addresses of an album", () => {
     expect(reviewViewName("?kind=proposed", (id) => id)).toBe("Suggestions");
   });
 });
+
+describe("addresses limited to a scan", () => {
+  it("keeps the scan beside a check, a kind and an album", () => {
+    expect(reviewUrl({ scan: "s1" })).toBe("/review?scan=s1");
+    expect(reviewUrl({ scan: "s1", check: "covers", album: "a" })).toBe("/review?check=covers&album=a&scan=s1");
+    expect(reviewUrl({ scan: "s1", kind: "failed" })).toBe("/review?kind=failed&scan=s1");
+  });
+
+  it("names the way back after the scan", () => {
+    const search = reviewUrl({ scan: "s1", check: "covers" }).slice("/review".length);
+    expect(reviewViewName(search, (id) => id, () => "3 May")).toBe("New in the scan of 3 May");
+    expect(reviewViewName(search, (id) => id)).toBe("New albums of a scan");
+  });
+});

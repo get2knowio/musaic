@@ -1,5 +1,5 @@
 {
-  "about": "Which albums each Review filter matches. The Rust preview (ops::review::matching_albums) and the Review page both read it. Rows are in the order of GET /api/review.",
+  "about": "Which albums each Review filter matches. A case with `newAlbums` is limited to the new albums of one scan: nothing outside that set is matched. The Rust preview (ops::review::matching_albums) and the Review page both read it. Rows are in the order of GET /api/review.",
   "snapshot": {
     "albums": [
       {
@@ -96,6 +96,61 @@
     { "name": "suggestions, an album without one", "filter": { "kind": "suggestions", "album": "tin-roof" }, "albums": [] },
     { "name": "failed research", "filter": { "kind": "failed" }, "albums": ["tin-roof"] },
     { "name": "failed research, one album", "filter": { "kind": "failed", "album": "tin-roof" }, "albums": ["tin-roof"] },
-    { "name": "failed research, an album without it", "filter": { "kind": "failed", "album": "night-drive" }, "albums": [] }
+    { "name": "failed research, an album without it", "filter": { "kind": "failed", "album": "night-drive" }, "albums": [] },
+    {
+      "name": "new albums, all",
+      "filter": { "kind": "all" },
+      "newAlbums": ["night-drive", "paper-kite", "unlisted"],
+      "albums": ["night-drive", "paper-kite"]
+    },
+    {
+      "name": "new albums, a group with one new and one old member gives the new one",
+      "filter": { "kind": "all" },
+      "newAlbums": ["harbor-a"],
+      "albums": ["harbor-a"]
+    },
+    {
+      "name": "new albums, a member that also has its own row",
+      "filter": { "kind": "all" },
+      "newAlbums": ["low-tide"],
+      "albums": ["low-tide"]
+    },
+    {
+      "name": "new albums, a check",
+      "filter": { "kind": "check", "check": "tags-out-of-sync" },
+      "newAlbums": ["low-tide", "paper-kite"],
+      "albums": ["low-tide"]
+    },
+    {
+      "name": "new albums, a check of groups",
+      "filter": { "kind": "check", "check": "multi-disc-layout" },
+      "newAlbums": ["box-two"],
+      "albums": ["box-two"]
+    },
+    {
+      "name": "new albums, a check and a new album",
+      "filter": { "kind": "check", "check": "duplicate-tracks", "album": "harbor-a" },
+      "newAlbums": ["harbor-a"],
+      "albums": ["harbor-a"]
+    },
+    {
+      "name": "new albums, an old album asked for",
+      "filter": { "kind": "all", "album": "paper-kite" },
+      "newAlbums": ["night-drive"],
+      "albums": []
+    },
+    {
+      "name": "new albums, suggestions",
+      "filter": { "kind": "suggestions" },
+      "newAlbums": ["night-drive", "tin-roof"],
+      "albums": ["night-drive"]
+    },
+    {
+      "name": "new albums, failed research of none of them",
+      "filter": { "kind": "failed" },
+      "newAlbums": ["night-drive"],
+      "albums": []
+    },
+    { "name": "new albums, none", "filter": { "kind": "all" }, "newAlbums": [], "albums": [] }
   ]
 }

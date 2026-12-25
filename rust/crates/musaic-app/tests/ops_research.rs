@@ -158,6 +158,7 @@ impl World {
                 limit: None,
                 compare_with: None,
                 rows_of: Vec::new(),
+                scan: None,
             })
             .unwrap()
     }
@@ -169,6 +170,7 @@ impl World {
             limit: None,
             compare_with: Some(with.into()),
             rows_of: Vec::new(),
+            scan: None,
         })
     }
 
@@ -261,6 +263,126 @@ fn is_conflict(e: &OpError, details: &Details) -> bool {
     matches!(e, OpError::Conflict { details: Some(d), .. } if d == details)
 }
 
+// ---------- limited to a scan ----------
+
+impl World {
+    /// A current scan record listing `new`.
+    fn scan_record(&self, id: &str, new: &[&str]) {
+        let c = self.conn();
+        let library = musaic_scan::py_resolve(std::path::Path::new(&self.lib))
+            .to_string_lossy()
+            .into_owned();
+        let epoch = musaic_db::delegated_work::epoch(&c).unwrap();
+        c.execute(
+            "INSERT INTO scan_commits (id, library_path, library_epoch, committed_at, first_scan, \
+             album_count, new_count, changed_count, returned_count, missing_count, \
+             last_check_run_id) VALUES (?1, ?2, ?3, 't', 0, ?4, ?4, 0, 0, 0, 0)",
+            params![id, library, epoch, new.len() as i64],
+        )
+        .unwrap();
+        for album in new {
+            c.execute(
+                "INSERT INTO scan_commit_albums (scan_id, album_id, kind) VALUES (?1, ?2, 'new')",
+                [id, album],
+            )
+            .unwrap();
+        }
+    }
+
+    fn limited(&self, scope: Scope, scan: &str) -> Result<Preview, OpError> {
+        self.app.ops().research().preview(&PreviewRequest {
+            scope,
+            offset: 0,
+            limit: None,
+            compare_with: None,
+            rows_of: Vec::new(),
+            scan: Some(scan.into()),
+        })
+    }
+}
+
+fn all_of(check: &str) -> Scope {
+    Scope::Matching(Filter {
+        kind: FilterKind::Check,
+        check: Some(check.into()),
+        album: None,
+    })
+}
+
+fn is_scan_gone(r: &Result<Preview, OpError>) -> bool {
+    matches!(
+        r,
+        Err(OpError::Gone {
+            code: Some("scan_gone"),
+            ..
+        })
+    )
+}
+
+#[test]
+fn research_limited_to_a_scan_asks_only_about_its_new_albums() {
+    let (w, _) = World::with_albums(5);
+    for a in ["a000", "a001", "a002"] {
+        w.finding("no-cover-art", a);
+    }
+    w.scan_record("s1", &["a001", "a002", "a004"]);
+
+    let p = w.limited(all_of("no-cover-art"), "s1").unwrap();
+    assert_eq!(row_ids(&p), ["a001", "a002"]);
+    let selected = Scope::Selected(vec!["a004".into(), "a001".into()]);
+    assert_eq!(
+        row_ids(&w.limited(selected, "s1").unwrap()),
+        ["a001", "a004"]
+    );
+    let outside = w.limited(Scope::Selected(vec!["a000".into(), "a001".into()]), "s1");
+    assert!(
+        matches!(outside, Err(OpError::InvalidInput { .. })),
+        "{outside:?}"
+    );
+    for scope in [Scope::All, Scope::Album("a001".into())] {
+        let refused = w.limited(scope, "s1");
+        assert!(
+            matches!(refused, Err(OpError::InvalidInput { .. })),
+            "{refused:?}"
+        );
+    }
+    let empty = w.limited(all_of("no-cover-art"), "");
+    assert!(matches!(empty, Err(OpError::InvalidInput { .. })));
+    assert!(is_scan_gone(&w.limited(all_of("no-cover-art"), "nope")));
+    w.scan_record("s0", &[]);
+    assert_eq!(w.limited(all_of("no-cover-art"), "s0").unwrap().albums, 0);
+    assert!(w.requests().is_empty(), "a preview queues nothing");
+
+    let p = w.limited(all_of("no-cover-art"), "s1").unwrap();
+    let done = w.confirm(&p);
+    assert!(done.queued > 0);
+    assert_eq!(
+        w.albums_asked(),
+        BTreeSet::from(["a001".to_string(), "a002".to_string()])
+    );
+}
+
+#[test]
+fn a_confirmation_checks_the_scan_again() {
+    let (w, _) = World::with_albums(2);
+    w.finding("no-cover-art", "a000");
+    w.scan_record("s1", &["a000"]);
+    let p = w.limited(all_of("no-cover-art"), "s1").unwrap();
+    w.sql("DELETE FROM scan_commits WHERE id = 's1'");
+    let refused = w.refused(&p.preview_id);
+    assert!(
+        matches!(
+            refused,
+            OpError::Gone {
+                code: Some("scan_gone"),
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
+    assert!(w.requests().is_empty());
+}
+
 // ---------- preview ----------
 
 #[test]
@@ -309,6 +431,7 @@ fn a_preview_counts_lists_and_says_what_is_left_out() {
             limit: Some(3),
             compare_with: None,
             rows_of: Vec::new(),
+            scan: None,
         })
         .unwrap();
     assert_eq!(row_ids(&window), &row_ids(&p)[2..5]);
@@ -341,6 +464,7 @@ fn each_scope_asks_about_its_albums_only() {
             limit: None,
             compare_with: None,
             rows_of: Vec::new(),
+            scan: None,
         })
     };
     for scope in [
@@ -359,6 +483,7 @@ fn each_scope_asks_about_its_albums_only() {
             limit: None,
             compare_with: None,
             rows_of: Vec::new(),
+            scan: None,
         })
         .unwrap_err();
     assert!(matches!(e, OpError::NoLibrary { .. }), "{e:?}");
@@ -873,6 +998,7 @@ fn a_selection_never_grows_and_a_removed_album_is_reported_only_when_comparing()
             limit: None,
             compare_with: None,
             rows_of: Vec::new(),
+            scan: None,
         })
         .unwrap_err();
     assert!(
@@ -954,6 +1080,7 @@ fn a_comparison_gives_the_present_questions_of_the_albums_named() {
             limit: Some(1),
             compare_with: Some(first.preview_id.clone()),
             rows_of: vec!["a000".into(), "a001".into(), "gone".into()],
+            scan: None,
         })
         .unwrap();
     let held = next.changes.unwrap().rows;

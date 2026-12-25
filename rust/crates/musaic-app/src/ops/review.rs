@@ -157,7 +157,14 @@ pub enum FilterKind {
 
 /// The albums of the rows `filter` lists, each once, in the page's order: the
 /// album rows and the member albums of the group rows.
-pub fn matching_albums(snapshot: &ReviewSnapshot, filter: &Filter) -> Vec<String> {
+///
+/// `new` limits them to the new albums of one scan: a group row is then listed
+/// when a member is new, and only its new members count.
+pub fn matching_albums(
+    snapshot: &ReviewSnapshot,
+    filter: &Filter,
+    new: Option<&BTreeSet<String>>,
+) -> Vec<String> {
     let wanted = |item: &Item| match (filter.kind, item) {
         (FilterKind::All, _) => true,
         (FilterKind::Check, Item::Finding { check_id, .. }) => {
@@ -168,10 +175,15 @@ pub fn matching_albums(snapshot: &ReviewSnapshot, filter: &Filter) -> Vec<String
         _ => false,
     };
     let about = filter.album.as_deref();
+    let within = |id: &str| new.is_none_or(|n| n.contains(id));
     let albums = snapshot
         .albums
         .iter()
-        .filter(|a| about.is_none_or(|id| a.album_id == id) && a.items.iter().any(wanted))
+        .filter(|a| {
+            within(&a.album_id)
+                && about.is_none_or(|id| a.album_id == id)
+                && a.items.iter().any(wanted)
+        })
         .map(|a| (a.rank, vec![a.album_id.clone()]));
     let groups = snapshot
         .groups
@@ -187,7 +199,12 @@ pub fn matching_albums(snapshot: &ReviewSnapshot, filter: &Filter) -> Vec<String
             }
         })
         .map(|g| {
-            let members = g.members.iter().map(|m| m.album_id.clone()).collect();
+            let members = g
+                .members
+                .iter()
+                .filter(|m| within(&m.album_id))
+                .map(|m| m.album_id.clone())
+                .collect();
             (g.rank, members)
         });
     let mut rows: Vec<(u8, Vec<String>)> = albums.chain(groups).collect();

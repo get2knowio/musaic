@@ -88,8 +88,9 @@ fn differ(at: &str, a: &Value, b: &Value) -> Option<String> {
     }
 }
 
-/// Table name to rows, reduced to a row count and a digest per table, with the
-/// library epoch (random in every catalog) left out. Empty tables are dropped.
+/// Table name to rows, reduced to a row count and a digest per table, with what
+/// is random in every catalog (the library epoch, the id of a scan's record)
+/// left out. Empty tables are dropped.
 pub fn summarize(tables: Vec<(String, Vec<Value>)>, epoch: &str) -> Value {
     let mut out = serde_json::Map::new();
     for (name, rows) in tables {
@@ -101,6 +102,13 @@ pub fn summarize(tables: Vec<(String, Vec<Value>)>, epoch: &str) -> Value {
             .into_iter()
             .map(|mut row| {
                 if let Value::Object(map) = &mut row {
+                    let id = match name.as_str() {
+                        "scan_commits" => "id",
+                        _ => "scan_id",
+                    };
+                    if let Some(value) = map.get_mut(id) {
+                        *value = Value::from("<scan>");
+                    }
                     for value in map.values_mut() {
                         // Also inside stored JSON, as a saved replay holds it.
                         if let Some(held) = value.as_str()

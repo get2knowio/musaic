@@ -212,6 +212,10 @@ export type ScanEvent =
       marked_missing_count: number;
       scanned_at: string;
       skipped_non_utf8_count?: number;
+      // The record this scan's save wrote (spec 018), and what it lists.
+      scan_id?: string;
+      new_count?: number;
+      changed_count?: number;
     }
   // A cancel was accepted (POST /api/scan/cancel); the scan ends with
   // `cancelled` at its next album.
@@ -1082,8 +1086,8 @@ export interface ResearchFilter {
 /** Which albums to ask about. */
 export type ResearchScope =
   | { kind: "all" }
-  | { kind: "matching"; filter: ResearchFilter }
-  | { kind: "selected"; album_ids: string[] }
+  | { kind: "matching"; filter: ResearchFilter; scan?: string }
+  | { kind: "selected"; album_ids: string[]; scan?: string }
   | { kind: "album"; album_id: string };
 
 export type ResearchQuestionKind = "identification" | "metadata" | "artwork";
@@ -1178,6 +1182,8 @@ export interface PrepareBatch {
   filter?: string;
   album_ids?: string[];
   skipped?: string[];
+  /** Limit a category, page or selection to the new albums of this scan. */
+  scan?: string;
 }
 
 export interface BatchScope {
@@ -1285,4 +1291,42 @@ export interface AlbumBatchDetail extends AlbumBatch {
   members: BatchResult[];
   excluded: string[];
   left_out: BatchLeft[];
+}
+
+// --- What a scan found (spec 018) ---
+
+export interface ScanCounts {
+  new: number;
+  changed: number;
+  returned: number;
+  missing: number;
+}
+
+/** The record a committed scan left. */
+export interface ScanRecordInfo {
+  id: string;
+  committedAt: string;
+  firstScan: boolean;
+  albumCount: number;
+  counts: ScanCounts;
+}
+
+export interface ListedScanRecord extends ScanRecordInfo {
+  /** False after a restore or a change of library folder. */
+  current: boolean;
+}
+
+export type ScanCheckState = "final" | "running" | "incomplete";
+
+export interface ScanChecksInfo {
+  state: ScanCheckState;
+  incomplete: { check: string; reason: "failed" | "not_evaluated" | "needs_network" }[];
+}
+
+export interface ScanSummaryResponse {
+  /** The latest scan that found something (else the latest one). */
+  scan: ScanRecordInfo | null;
+  checks: ScanChecksInfo | null;
+  /** The newest scan, which may have found nothing. */
+  latest: { id: string; committedAt: string } | null;
 }

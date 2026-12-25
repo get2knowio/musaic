@@ -172,6 +172,34 @@ impl World {
         svc
     }
 
+    /// A Rescan: the stored snapshot's times are dropped, then every album
+    /// is read afresh.
+    fn rescan(&self) -> ScanService {
+        musaic_db::albums::drop_snapshot(&mut self.conn(), &self.lib_s()).unwrap();
+        let svc = ScanService::new();
+        let StartScan::Started(_, job) = svc.start_scan(&self.lib_s(), true, self.deps(None))
+        else {
+            panic!("a scan was already running")
+        };
+        job.run();
+        svc
+    }
+
+    /// `(kind, album id)` of the newest scan record.
+    fn recorded(&self) -> Vec<(String, String)> {
+        let c = self.conn();
+        let mut st = c
+            .prepare(
+                "SELECT kind, album_id FROM scan_commit_albums WHERE scan_id = \
+                 (SELECT id FROM scan_commits ORDER BY seq DESC LIMIT 1) ORDER BY 1, 2",
+            )
+            .unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
     fn take_events(&self) -> Vec<Value> {
         let mut l = self.events.lock().unwrap();
         let out = l.iter().map(common::event_json).collect();
@@ -466,6 +494,93 @@ fn a_respelled_folder_keeps_its_row_and_everything_on_it() {
     assert!(!names(&again).contains(&"adopted"));
     assert_eq!(types(&w.take_events()), ["LibraryScanCompleted"]);
     assert_eq!(w.id_at(&new_path).as_deref(), Some(new_id.as_str()));
+}
+
+/// A Rescan reads every album afresh and adopts as a normal scan does: the
+/// respelled folder is neither new nor missing (spec 018).
+#[test]
+fn a_forced_rescan_adopts_a_respelled_folder() {
+    let w = World::new(4);
+    w.scan(None);
+    let old_id = w.id_at(&w.path_of(&dir_name(0))).unwrap();
+    add_dependents(&w.conn(), &old_id, &w.path_of(&dir_name(0)));
+    if !respell(&w.lib, &dir_name(0), &respelled(0)) {
+        return;
+    }
+    let new_id = musaic_core::album_id(&w.path_of(&respelled(0)));
+    w.take_events();
+
+    let svc = w.rescan();
+    assert_eq!(svc.state().status.as_str(), "done");
+    assert_eq!(svc.state().removed_count, 0);
+    assert_eq!(names(&svc).iter().filter(|n| **n == "adopted").count(), 1);
+    assert_eq!(
+        types(&w.take_events()),
+        ["AlbumRenamed", "LibraryScanCompleted"]
+    );
+    assert_eq!(w.album_count(), 4);
+    assert_eq!(w.missing_since(&new_id), None);
+    assert_eq!(dependents(&w.conn(), &new_id), all_dependents());
+    assert_eq!(w.recorded(), []);
+}
+
+/// Two vanished rows that are both the folder found: neither is adopted on a
+/// Rescan either.
+#[test]
+fn a_forced_rescan_does_not_adopt_an_ambiguous_match() {
+    let w = World::new(4);
+    w.scan(None);
+    let old_id = w.id_at(&w.path_of(&dir_name(0))).unwrap();
+    if !respell(&w.lib, &dir_name(0), &respelled(0)) {
+        return;
+    }
+    // A second row whose stored spelling opens the same folder.
+    let other = dir_name(0).to_uppercase();
+    #[cfg(target_os = "linux")]
+    std::os::unix::fs::symlink(respelled(0), w.lib.join(&other)).unwrap();
+    w.conn()
+        .execute(
+            "INSERT INTO albums (id, library_path, path, dir_name) VALUES ('other', ?1, ?2, ?3)",
+            [w.lib_s(), w.path_of(&other), other.clone()],
+        )
+        .unwrap();
+    w.take_events();
+    let svc = w.rescan();
+    assert!(!names(&svc).contains(&"adopted"));
+    assert!(w.missing_since(&old_id).is_some());
+    assert!(w.missing_since("other").is_some());
+    let new_id = musaic_core::album_id(&w.path_of(&respelled(0)));
+    assert!(w.recorded().contains(&("new".to_string(), new_id)));
+}
+
+/// The old folder is still there beside a copy under another spelling: two
+/// folders, so the copy is new and nothing is adopted.
+#[test]
+fn a_forced_rescan_does_not_adopt_over_a_folder_that_still_exists() {
+    let w = World::new(3);
+    w.scan(None);
+    let copy = respelled(0);
+    if w.lib.join(&copy).exists() {
+        eprintln!("skipped: this volume does not tell the two spellings apart");
+        return;
+    }
+    build_named(&w.lib, &copy, ALBUMS[0].0, ALBUMS[0].1);
+    w.take_events();
+    let svc = w.rescan();
+    assert!(!names(&svc).contains(&"adopted"));
+    assert_eq!(
+        w.recorded(),
+        [("new".to_string(), musaic_core::album_id(&w.path_of(&copy)))]
+    );
+}
+
+#[test]
+fn a_forced_rescan_of_an_unchanged_library_records_nothing() {
+    let w = World::new(4);
+    w.scan(None);
+    let svc = w.rescan();
+    assert_eq!(svc.state().status.as_str(), "done");
+    assert_eq!(w.recorded(), []);
 }
 
 /// The adoption's `AlbumRenamed` is published with `in_bulk_run` set, so

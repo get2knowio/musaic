@@ -374,6 +374,8 @@ describe("what opening an album requests", () => {
     /^\/api\/(research|agent)\/.*$/,
     /^\/api\/checks(\/(findings|sweep))?(\?.*)?$/,
     /^\/api\/review$/,
+    // What the scans found (spec 018): the status above the list.
+    /^\/api\/scan\/summary$/,
   ];
   let requests: { method: string; url: string }[];
   let sources: FakeSource[];

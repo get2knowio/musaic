@@ -40,6 +40,8 @@ export interface ScanActivity {
   markedMissing: number;
   /** Items the saved scan left out: their names cannot be stored. */
   skipped: number;
+  /** The record the saved scan wrote; null while none has ended. */
+  scanId: string | null;
   /** The scan's own words for how it ended (or why it stopped). */
   message: string | null;
   startedAt: number | null;
@@ -57,6 +59,7 @@ export const IDLE_SCAN: ScanActivity = {
   fresh: 0,
   markedMissing: 0,
   skipped: 0,
+  scanId: null,
   message: null,
   startedAt: null,
   endedAt: null,
@@ -84,6 +87,7 @@ export function reduceScan(prev: ScanActivity, ev: ScanEvent, now: number): Scan
         fresh: 0,
         markedMissing: 0,
         skipped: 0,
+        scanId: null,
         message: null,
         startedAt: isScanActive(prev.phase) && prev.startedAt ? prev.startedAt : now,
         endedAt: null,
@@ -109,11 +113,20 @@ export function reduceScan(prev: ScanActivity, ev: ScanEvent, now: number): Scan
     case "aborted":
       return { ...prev, ...at, phase: "aborted", message: ev.detail, endedAt: now };
     case "done": {
-      const changed =
-        prev.fresh === 0 && ev.marked_missing_count === 0
-          ? "Library up to date"
-          : `${prev.fresh} new or updated` +
-            (ev.marked_missing_count ? `, ${ev.marked_missing_count} missing` : "");
+      // The record's counts when the event carries them; the events seen
+      // count albums read again, and miss what was read before attaching.
+      const found =
+        ev.new_count !== undefined
+          ? [
+              ev.new_count ? `${ev.new_count} new` : null,
+              ev.changed_count ? `${ev.changed_count} changed` : null,
+              ev.marked_missing_count ? `${ev.marked_missing_count} missing` : null,
+            ]
+          : [
+              prev.fresh ? `${prev.fresh} new or updated` : null,
+              ev.marked_missing_count ? `${ev.marked_missing_count} missing` : null,
+            ];
+      const changed = found.filter(Boolean).join(", ") || "Library up to date";
       return {
         ...prev,
         ...at,
@@ -122,6 +135,7 @@ export function reduceScan(prev: ScanActivity, ev: ScanEvent, now: number): Scan
         scanned: Math.max(prev.scanned, ev.count),
         markedMissing: ev.marked_missing_count,
         skipped: ev.skipped_non_utf8_count ?? 0,
+        scanId: ev.scan_id ?? null,
         message: changed,
         endedAt: now,
       };

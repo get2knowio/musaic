@@ -318,7 +318,15 @@ pub fn run_check_cancellable(
         );
     }
     match outcome {
-        Ok(()) => findings::complete_run(conn, run_id, &completed_at, issue_count, duration_ms)?,
+        Ok(()) => {
+            // Before the run reads as completed, so no reader takes an album
+            // it could not look at for one it did.
+            if !unevaluated.is_empty() {
+                let ids: Vec<&str> = unevaluated.iter().map(String::as_str).collect();
+                findings::set_unevaluated(conn, run_id, &ids)?;
+            }
+            findings::complete_run(conn, run_id, &completed_at, issue_count, duration_ms)?;
+        }
         Err(e) => findings::fail_run(
             conn,
             run_id,

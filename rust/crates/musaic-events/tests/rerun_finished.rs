@@ -79,7 +79,10 @@ fn a_finished_rerun_starts_nothing_and_still_reaches_the_relay() {
     assert!(conn.try_recv().is_none(), "relayed once");
 
     // The same catalog does wake the sweep for any other event.
-    bus.publish(&Event::LibraryScanCompleted { album_count: 1 });
+    bus.publish(&Event::LibraryScanCompleted {
+        album_count: 1,
+        scan_id: String::new(),
+    });
     assert!(bus.wait_background_idle(Duration::from_secs(60)));
     assert_eq!(fx.wakes.load(Ordering::SeqCst), 1);
 }

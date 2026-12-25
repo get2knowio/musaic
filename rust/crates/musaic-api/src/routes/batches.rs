@@ -26,18 +26,29 @@ pub const RUN_ROUTE: &str = "/api/album-batches/{batch_id}";
 pub const STOP_ROUTE: &str = "/api/album-batches/{batch_id}/stop";
 pub const DISMISS_ROUTE: &str = "/api/album-batches/{batch_id}/dismiss";
 
+/// `scan` names a scan or is absent: an empty one never widens what is asked.
+pub(crate) fn refuse_empty_scan(scan: Option<&str>) -> Result<(), ApiError> {
+    if scan == Some("") {
+        return Err(ApiError::new(400, "scan must name a scan"));
+    }
+    Ok(())
+}
+
 pub async fn prepare(State(st): State<AppState>, body: Bytes) -> ApiResult {
     let mut f = Fields::required(parse_json_body(&body)?)?;
     let scope = f.opt_str("scope");
     let filter = f.opt_str("filter");
     let album_ids = f.opt_str_list("album_ids");
     let skipped = f.opt_str_list("skipped");
+    let scan = f.opt_str("scan");
     f.finish()?;
+    refuse_empty_scan(scan.as_deref())?;
     let request = PrepareBatch {
         scope: scope.ok_or_else(|| missing("scope"))?,
         filter,
         album_ids: album_ids.unwrap_or_default(),
         skipped: skipped.unwrap_or_default(),
+        scan,
     };
     blocking(move || {
         let page = st.ops().batches().prepare(&request)?;

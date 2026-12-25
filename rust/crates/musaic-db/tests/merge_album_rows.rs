@@ -569,6 +569,7 @@ fn folds_every_table_and_deletes_the_emptied_rows() {
             local_attempts: 3,
             agent_proposals: 1,
             agent_changes: 1,
+            scan_albums: 0,
             release_group: None,
             release: None,
             release_cleared: false,

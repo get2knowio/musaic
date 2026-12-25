@@ -16,7 +16,7 @@ import ScanStatus, { useScanStatus } from "@/components/ScanStatus";
 import { noteChecksFinished, noteScanEvent, resetScanActivity } from "@/lib/scanActivity";
 import { resetScanSession } from "@/lib/scanSession";
 import { installScanServer, scanPosts, starts, type ScanServer } from "@/test/scanServer";
-import type { ScanEvent } from "@/lib/types";
+import type { ScanEvent, ScanRecordInfo, ScanSummaryResponse } from "@/lib/types";
 import type { ReviewSnapshot } from "@/lib/reviewSnapshot";
 import { albumRow, findingItem, snapshot } from "@/test/reviewSnapshot";
 
@@ -76,6 +76,7 @@ const done = (skipped?: number): ScanEvent => ({
   scanned_at: "x",
   skipped_non_utf8_count: skipped,
 });
+const doneAs = (scan_id: string): ScanEvent => ({ type: "done", count: 2, marked_missing_count: 0, scanned_at: "x", scan_id });
 const cancelled: ScanEvent = {
   type: "cancelled",
   reason: "cancelled",
@@ -265,7 +266,7 @@ describe("ScanStatus", () => {
     note(start);
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await waitFor(() =>
-      expect(server.requests.filter((r) => r.includes("/api/scan/"))).toEqual(["POST /api/scan/cancel"]),
+      expect(server.requests.filter((r) => r.startsWith("POST"))).toEqual(["POST /api/scan/cancel"]),
     );
     expect(region()).toHaveTextContent("Cancelling…");
   });
@@ -288,3 +289,171 @@ function mountWithFinding() {
   );
   return { ...view, client: qc };
 }
+
+const record: ScanRecordInfo = {
+  id: "s1",
+  committedAt: "2026-05-03T10:00:00Z",
+  firstScan: false,
+  albumCount: 2,
+  counts: { new: 2, changed: 1, returned: 0, missing: 0 },
+};
+const summaryOf = (over: Partial<ScanSummaryResponse> = {}): ScanSummaryResponse => ({
+  scan: record,
+  checks: { state: "final", incomplete: [] },
+  latest: { id: record.id, committedAt: record.committedAt },
+  ...over,
+});
+
+/** The scan server, with the record's routes. */
+function serveRecords(answer: () => ScanSummaryResponse, retry: () => Response = () => Response.json({ ran: [] })) {
+  const base = fetch;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      const u = String(url);
+      if (u.startsWith("/api/scan/summary") || u.startsWith("/api/scan/records")) {
+        server.requests.push(`${init?.method ?? "GET"} ${u}`);
+        if (u.endsWith("/retry-checks")) return retry();
+        if (u === "/api/scan/summary") return Response.json(answer());
+        return Response.json({ scanId: "s1", kind: "new", albumIds: ["a0", "a1"] });
+      }
+      if (u === "/api/review") return Response.json(withAlbums(1));
+      return base(url, init);
+    }),
+  );
+}
+
+describe("ScanStatus with the scan's record", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("shows the record after a restart, with a link to its new albums and to everything", async () => {
+    serveRecords(() => summaryOf());
+    mountWithFinding();
+    await waitFor(() => expect(region()).toHaveTextContent("2 new albums · 1 needs review · 1 changed"));
+    expect(screen.getByRole("link", { name: "Review 1 new album" })).toHaveAttribute("href", "/review?scan=s1");
+    expect(screen.getByRole("link", { name: "Review everything" })).toHaveAttribute("href", "/review");
+  });
+
+  it("Retry sends one request and reports a refusal", async () => {
+    serveRecords(
+      () => summaryOf({ checks: { state: "incomplete", incomplete: [{ check: "track-gaps", reason: "failed" }] } }),
+      () => Response.json({ detail: "A scan is running." }, { status: 409 }),
+    );
+    mountWithFinding();
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith("Couldn't retry the checks", { description: "A scan is running." }),
+    );
+    expect(server.requests.filter((r) => r.startsWith("POST"))).toEqual(["POST /api/scan/records/s1/retry-checks"]);
+  });
+
+  it("Dismiss hides that scan only, sends nothing, and holds after a remount and in another window", async () => {
+    let answer = summaryOf();
+    serveRecords(() => answer);
+    const first = mountWithFinding();
+    await screen.findByRole("link", { name: "Review 1 new album" });
+    const before = server.requests.length;
+    fireEvent.click(dismiss()!);
+    expect(region()).toHaveTextContent("");
+    expect(server.requests.length).toBe(before);
+    first.unmount();
+
+    const again = mountWithFinding();
+    await act(() => new Promise<void>((r) => setTimeout(r, 20)));
+    expect(region()).toHaveTextContent("");
+    again.unmount();
+
+    answer = summaryOf({ scan: { ...record, id: "s2" }, latest: { id: "s2", committedAt: record.committedAt } });
+    const third = mountWithFinding();
+    await screen.findByRole("link", { name: "Review 1 new album" });
+    // Dismissed in another window.
+    act(() => {
+      localStorage.setItem("mm.library.dismissedScans", JSON.stringify(["s1", "s2"]));
+      window.dispatchEvent(new StorageEvent("storage", { key: "mm.library.dismissedScans" }));
+    });
+    expect(region()).toHaveTextContent("");
+    third.unmount();
+  });
+
+  it("Dismiss after a later empty scan stays dismissed", async () => {
+    serveRecords(() => summaryOf({ latest: { id: "s2", committedAt: record.committedAt } }));
+    const first = mountWithFinding();
+    await screen.findByRole("link", { name: "Review 1 new album" });
+    fireEvent.click(dismiss()!);
+    first.unmount();
+    mountWithFinding();
+    await act(() => new Promise<void>((r) => setTimeout(r, 20)));
+    expect(region()).toHaveTextContent("");
+  });
+
+  it("works when storage throws", async () => {
+    serveRecords(() => summaryOf());
+    const set = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("full");
+    });
+    mountWithFinding();
+    await screen.findByRole("link", { name: "Review 1 new album" });
+    fireEvent.click(dismiss()!);
+    expect(region()).toHaveTextContent("");
+    set.mockRestore();
+  });
+
+  it("waits for the record of the scan that just ended, and announces it once", async () => {
+    let answer = summaryOf({ scan: { ...record, id: "old" }, latest: { id: "old", committedAt: record.committedAt } });
+    serveRecords(() => answer);
+    const view = mountWithFinding();
+    await screen.findByRole("link", { name: "Review 1 new album" });
+    note(start);
+    answer = summaryOf({ scan: { ...record, id: "s2" }, latest: { id: "s2", committedAt: record.committedAt } });
+    note(doneAs("s2"));
+    // The held record is the older one: not shown as this scan's.
+    expect(region()).not.toHaveTextContent("new albums");
+    await act(() => view.client.invalidateQueries({ queryKey: ["scan-summary"] }));
+    await waitFor(() => expect(region()).toHaveTextContent("2 new albums"));
+    await waitFor(() => expect(announcer()).toHaveTextContent("2 new albums · 1 needs review · 1 changed"));
+    const heard: string[] = [];
+    const observer = new MutationObserver((ms) => {
+      for (const m of ms) heard.push(m.target.textContent ?? "");
+    });
+    observer.observe(announcer(), { childList: true, characterData: true, subtree: true });
+    note(doneAs("s2"));
+    await act(() => view.client.invalidateQueries({ queryKey: ["scan-summary"] }));
+    expect(heard).toEqual([]);
+    observer.disconnect();
+  });
+
+  it("is final only once Review has been read after the checks ended", async () => {
+    let answer = summaryOf({ checks: { state: "running", incomplete: [] } });
+    let held: ReviewSnapshot = snapshot();
+    let release: () => void = () => {};
+    let gate: Promise<void> = Promise.resolve();
+    serveRecords(() => answer);
+    const scan = fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (String(url) !== "/api/review") return scan(url, init);
+        await gate;
+        return Response.json(held);
+      }),
+    );
+    const view = mountWithFinding();
+    act(() => void view.client.setQueryData(["review"], snapshot()));
+    await waitFor(() => expect(region()).toHaveTextContent("none needs review so far"));
+
+    // The checks end, and what they found is not in the Review held.
+    gate = new Promise((r) => (release = r));
+    held = { ...withAlbums(1), revision: 1_000 };
+    answer = summaryOf();
+    await act(() => view.client.invalidateQueries({ queryKey: ["scan-summary"] }));
+    await act(() => new Promise<void>((r) => setTimeout(r, 20)));
+    expect(region()).toHaveTextContent("none needs review so far");
+    expect(announcer()).not.toHaveTextContent(/none needs review(?! so far)/);
+
+    await act(async () => release());
+    await waitFor(() => expect(region()).toHaveTextContent("2 new albums · 1 needs review · 1 changed"));
+    await waitFor(() => expect(announcer()).toHaveTextContent("1 needs review · 1 changed"));
+  });
+});
