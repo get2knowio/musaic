@@ -54,10 +54,12 @@ cargo run -p musaic-cli -- catalog --check
 
 ### Settled (T002)
 
-- **N1: OPEN.** Whether the dispatcher itself looks up new albums in the public catalogs
-  before asking is the owner's decision and has not been made. The spec is unchanged for
-  it, and Phases 1 to 4 assume neither answer: the `waiting_reason` values both need exist
-  in the schema. T040, T041, T062 and the lookup sentence of T067 wait for it.
+- **N1: settled by the collector (2026-12-25): look up first.** Once the collector has
+  opted in, the dispatcher looks up the scan's new albums that have no attempt for their
+  present inputs, through the background transport, paced, one at a time, before it
+  classifies; the opt-in confirmation says that catalog requests are then made without a
+  button press. The note's recommended resolution applies in full (waiting reasons
+  `looking_up` and `lookups_incomplete`, three tries, then not askable).
 - **N2 to N5**: taken. `spec.md` now says what the research inputs are, that a changed
   input asks nothing by itself (FR-010, US2.7), that a cleared request is not remembered
   (FR-009, SC-002), and what SC-006 counts from.

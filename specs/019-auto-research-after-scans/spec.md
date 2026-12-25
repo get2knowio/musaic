@@ -43,6 +43,11 @@ The collector was not available; each question took the most defensible option.
   failed). Only a change in those inputs, or the collector's own retry, asks again. A
   timestamp alone is never an input. A request the collector has since cleared or removed
   from the lists no longer exists and is not remembered.
+- Q: A new album Musaic has not yet looked up in the public catalogs cannot be asked
+  about. Does the feature look it up itself? → A (the collector, 2026-12-25): Yes. Once
+  opted in, Musaic looks up a scan's new albums in MusicBrainz and AcoustID, paced and in
+  the background, before deciding what to send; the confirmation says that these catalog
+  requests are made without a button press. Offline, the scan waits.
 - Q: Is there a limit on how much one scan may send? → A: No separate limit; the
   collector is told the number sent in Activity and can cancel those requests there in
   one action.
