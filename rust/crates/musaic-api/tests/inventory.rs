@@ -229,6 +229,7 @@ fn the_extra_route_list_is_exactly_this() {
             "GET /api/research/after-scan",
             "POST /api/research/after-scan/enable",
             "POST /api/research/after-scan/disable",
+            "POST /api/research/after-scan/cancel-waiting",
             // Deliberate addition (spec 006, FR-036): Cancel on a research
             // request's card cancels the request behind it.
             "POST /api/ai/jobs/{job_id}/cancel",

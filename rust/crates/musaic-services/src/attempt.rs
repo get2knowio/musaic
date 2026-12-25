@@ -40,6 +40,46 @@ pub fn attempt_digest(conn: &Connection, album_id: &str) -> musaic_db::Result<Op
         .map(digest_of))
 }
 
+/// What a question is asked from: the attempt's inputs and the stored match
+/// (release group, release, and whether the collector chose it). No time.
+pub fn question_of(
+    attempt_digest: &str,
+    release_group: Option<&str>,
+    release: Option<&str>,
+    chosen: bool,
+) -> String {
+    let facts = serde_json::json!([
+        attempt_digest,
+        release_group.unwrap_or(""),
+        release.unwrap_or(""),
+        chosen,
+    ]);
+    Sha256::digest(facts.to_string().as_bytes())
+        .iter()
+        .take(16)
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// [`question_of`] for the album as it is now; `None` when there is no such
+/// album.
+pub fn question_digest(conn: &Connection, album_id: &str) -> musaic_db::Result<Option<String>> {
+    let Some(attempt) = attempt_digest(conn, album_id)? else {
+        return Ok(None);
+    };
+    let (group, release, chosen): (Option<String>, Option<String>, Option<i64>) = conn.query_row(
+        "SELECT mb_release_group_mbid, mb_release_mbid, mb_anchor_chosen FROM albums WHERE id = ?1",
+        [album_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    Ok(Some(question_of(
+        &attempt,
+        group.as_deref(),
+        release.as_deref(),
+        chosen.unwrap_or(0) != 0,
+    )))
+}
+
 /// The digests of the albums named in `ids_json` (a JSON array), or of all.
 pub fn attempt_digests(
     conn: &Connection,

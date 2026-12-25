@@ -63,8 +63,10 @@ pub struct BatchSummary {
     pub batch_id: String,
     /// What made it.
     pub origin: BatchOrigin,
-    /// The check whose Fix all made it; `None` for a research-all batch.
+    /// The check whose Fix all made it; `None` for any other batch.
     pub check_id: Option<String>,
+    /// The scan of an after-scan batch.
+    pub scan_id: Option<String>,
     /// When the run started, ms since the epoch.
     pub started_at: i64,
     /// When the run reached its end, ms; `None` for a run stopped part-way
@@ -172,6 +174,7 @@ fn batch_summary(
         batch_id: b.id.clone(),
         origin: b.origin,
         check_id: b.check_id.clone(),
+        scan_id: b.scan_id.clone(),
         started_at: b.started_at,
         finished_at: b.finished_at,
         unfinished: b.finished_at.is_none() && !held,

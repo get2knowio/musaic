@@ -579,6 +579,7 @@ pub fn enqueue_new(
     batch: &NewBatch<'_>,
     expected_epoch: &str,
     attempt_digest: Option<&str>,
+    question_digest: Option<&str>,
     now: i64,
 ) -> Result<Inserted> {
     let tx = immediate(conn)?;
@@ -599,6 +600,9 @@ pub fn enqueue_new(
     }
     insert_batch(&tx, &epoch, batch)?;
     insert_queued(&tx, &epoch, item, batch.id, attempt_digest, now)?;
+    if let Some(digest) = question_digest {
+        set_question_digest(&tx, item.id, digest)?;
+    }
     tx.commit()?;
     Ok(Inserted::Queued)
 }
@@ -688,10 +692,7 @@ pub fn enqueue_once(
     }
     insert_batch(&tx, &epoch, batch)?;
     insert_queued(&tx, &epoch, item, batch.id, digests.attempt, now)?;
-    tx.execute(
-        "UPDATE delegated_work SET question_digest=?2 WHERE id=?1",
-        params![item.id, digests.question],
-    )?;
+    set_question_digest(&tx, item.id, digests.question)?;
     let at = crate::backup::iso_seconds(
         std::time::UNIX_EPOCH + std::time::Duration::from_millis(now.max(0) as u64),
     );
@@ -756,6 +757,22 @@ pub fn cancel_waiting_after_scan(
     let cancelled = cancel_rows_in(&tx, &rows, now)?;
     tx.commit()?;
     Ok(cancelled)
+}
+
+/// Stores the digest of the facts and stored match a request was made from.
+pub fn set_question_digest(tx: &Connection, work_id: &str, digest: &str) -> Result<()> {
+    tx.execute(
+        "UPDATE delegated_work SET question_digest=?2 WHERE id=?1",
+        params![work_id, digest],
+    )?;
+    Ok(())
+}
+
+/// The albums and kinds a batch has asked about, in any state.
+pub fn asked_in_batch(conn: &Connection, batch_id: &str) -> Result<Vec<(String, String)>> {
+    let mut stmt = conn.prepare("SELECT album_id, kind FROM delegated_work WHERE batch_id=?1")?;
+    let rows = stmt.query_map([batch_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Stores the digest of the facts a request was made against.

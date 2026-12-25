@@ -29,6 +29,7 @@ pub const CONFIRM_ROUTE: &str = "/api/research/confirm";
 pub const AFTER_SCAN_ROUTE: &str = "/api/research/after-scan";
 pub const AFTER_SCAN_ENABLE_ROUTE: &str = "/api/research/after-scan/enable";
 pub const AFTER_SCAN_DISABLE_ROUTE: &str = "/api/research/after-scan/disable";
+pub const AFTER_SCAN_CANCEL_ROUTE: &str = "/api/research/after-scan/cancel-waiting";
 
 fn wrong(ty: &str, loc: &[&str], message: &str) -> ApiError {
     let loc = std::iter::once("body")
@@ -292,6 +293,29 @@ pub async fn after_scan_disable(State(st): State<AppState>) -> ApiResult {
     blocking(move || {
         let status = st.ops().research().after_scan_disable()?;
         ok_value(render::after_scan(&status))
+    })
+    .await?
+}
+
+/// `POST /api/research/after-scan/cancel-waiting`: `{scanId?}`; no body is
+/// every scan's.
+pub async fn after_scan_cancel_waiting(State(st): State<AppState>, body: Bytes) -> ApiResult {
+    let scan_id = if body.is_empty() {
+        None
+    } else {
+        let body = parse_json_body(&body)?;
+        let map = object(body.as_ref(), &[], &["scanId"])?;
+        match map.get("scanId") {
+            None | Some(Value::Null) => None,
+            Some(_) => Some(required_text(map, &[], "scanId")?),
+        }
+    };
+    blocking(move || {
+        let cancelled = st
+            .ops()
+            .research()
+            .after_scan_cancel_waiting(scan_id.as_deref())?;
+        ok_value(json!({"cancelled": cancelled}))
     })
     .await?
 }

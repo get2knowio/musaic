@@ -17,7 +17,9 @@ use musaic_db::delegated_work::{self as db, BatchOrigin, Inserted};
 use musaic_db::research_scope::{self, ScopeAlbum};
 use musaic_events::{EventKind, Subscriber, Topic};
 use musaic_services::library_ops::configured_library;
-use musaic_services::research_classify::{Classified, Question, QuestionKind, Reason, classify};
+use musaic_services::research_classify::{
+    Classified, Equivalence, Question, QuestionKind, Reason, classify_by,
+};
 pub use musaic_services::research_consent::PausedReason;
 use musaic_services::research_consent::{State as ConsentState, Stored};
 
@@ -378,9 +380,37 @@ struct Excluded<'a> {
 }
 
 /// What one read says about the albums in question, in the order shown.
-struct Read {
-    epoch: String,
-    albums: Vec<(ScopeAlbum, Classified)>,
+pub(crate) struct Read {
+    pub(crate) epoch: String,
+    pub(crate) albums: Vec<(ScopeAlbum, Classified)>,
+}
+
+/// The albums of `ids` (or all) classified from one consistent read: what the
+/// preview, the confirmation and the research after a scan each ask from.
+pub(crate) fn read(
+    app: &App,
+    conn: &rusqlite::Connection,
+    library: &str,
+    ids: Option<&[String]>,
+    by: Equivalence,
+) -> Result<Read, OpError> {
+    let ids = ids.map(|ids| crate::agent::to_json_text(&ids));
+    let held = crate::app::held(
+        &musaic_services::multi_disc_convert::log_dir(app.config_dir()),
+        &app.0.saves,
+        Some(library),
+    );
+    let tx = musaic_db::review::begin(conn)?;
+    let epoch = db::epoch(&tx)?;
+    let scope = research_scope::read(&tx, library, ids.as_deref())?;
+    let classified: Vec<Classified> = musaic_services::research_classify::facts_of(&scope, &held)
+        .iter()
+        .map(|facts| classify_by(facts, by))
+        .collect();
+    Ok(Read {
+        epoch,
+        albums: scope.albums.into_iter().zip(classified).collect(),
+    })
 }
 
 fn may_take_work(assistants: &[Assistant]) -> BTreeSet<String> {
@@ -490,6 +520,21 @@ impl Research<'_> {
         self.after_scan_status()
     }
 
+    /// Cancel the requests made after a scan (of `scan_id`, or of any) that
+    /// still wait to be picked up; returns how many. Ones an assistant holds
+    /// or has answered, and every other request, are left.
+    pub fn after_scan_cancel_waiting(&self, scan_id: Option<&str>) -> Result<usize, OpError> {
+        let _guard = self.app.gate().begin_work()?;
+        let conn = musaic_db::open_connection(self.app.db_path())?;
+        let cancelled = db::cancel_waiting_after_scan(
+            &conn,
+            scan_id,
+            crate::agent::delegation::now_ms(self.app),
+        )?;
+        crate::agent::delegation::publish_pending(self.app, &conn);
+        Ok(cancelled)
+    }
+
     /// With `compare_with`, the answer also says what changed since that
     /// preview, and a chosen album that has gone since is not refused.
     ///
@@ -557,7 +602,7 @@ impl Research<'_> {
             }
             (ids, ..) => ids,
         };
-        let mut read = self.read(&conn, &library, ids.as_deref())?;
+        let mut read = read(app, &conn, &library, ids.as_deref(), Equivalence::Facts)?;
         if comparing.is_none() && matches!(request.scope, Scope::Selected(_) | Scope::Album(_)) {
             let known: BTreeSet<&str> = read.albums.iter().map(|(a, _)| a.id.as_str()).collect();
             if let Some(unknown) = ids.iter().flatten().find(|id| !known.contains(id.as_str())) {
@@ -706,33 +751,6 @@ impl Research<'_> {
         })
     }
 
-    fn read(
-        &self,
-        conn: &rusqlite::Connection,
-        library: &str,
-        ids: Option<&[String]>,
-    ) -> Result<Read, OpError> {
-        let app = self.app;
-        let ids = ids.map(|ids| crate::agent::to_json_text(&ids));
-        let held = crate::app::held(
-            &musaic_services::multi_disc_convert::log_dir(app.config_dir()),
-            &app.0.saves,
-            Some(library),
-        );
-        let tx = musaic_db::review::begin(conn)?;
-        let epoch = db::epoch(&tx)?;
-        let scope = research_scope::read(&tx, library, ids.as_deref())?;
-        let classified: Vec<Classified> =
-            musaic_services::research_classify::facts_of(&scope, &held)
-                .iter()
-                .map(classify)
-                .collect();
-        Ok(Read {
-            epoch,
-            albums: scope.albums.into_iter().zip(classified).collect(),
-        })
-    }
-
     /// Queues what is still to ask of the preview's questions, streaming to
     /// `sink`; `None` when the sink went away (what was queued stays, and
     /// confirming again completes it).
@@ -800,7 +818,7 @@ impl Research<'_> {
             .collect();
         let ids: BTreeSet<String> = listed.iter().map(|(a, _)| a.clone()).collect();
         let ids: Vec<String> = ids.into_iter().collect();
-        let read = self.read(&conn, &library, Some(&ids))?;
+        let read = read(app, &conn, &library, Some(&ids), Equivalence::Facts)?;
         let present_facts: HashMap<&str, &Classified> = read
             .albums
             .iter()
@@ -811,6 +829,7 @@ impl Research<'_> {
             id: crate::agent::delegation::uuid(),
             origin: BatchOrigin::ResearchAll,
             check_id: None,
+            scan_id: None,
             started_at: now,
         };
         let _held = HeldBatch::new(app, &batch.id);

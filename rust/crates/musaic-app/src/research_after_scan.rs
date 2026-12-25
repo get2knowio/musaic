@@ -17,6 +17,11 @@ use musaic_services::research_consent::{
 };
 use sha2::{Digest, Sha256};
 
+mod dispatch;
+
+pub use dispatch::{DispatchHook, DispatchPoint, DispatchTiming};
+pub(crate) use dispatch::{Dispatcher, subscribe};
+
 use crate::App;
 use crate::agent::Assistant;
 use crate::ops::OpError;

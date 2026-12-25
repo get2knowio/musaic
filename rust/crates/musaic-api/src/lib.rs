@@ -220,6 +220,11 @@ pub const EXTRA_ROUTES: &[(&str, &str, &str)] = &[
     ),
     (
         "POST",
+        routes::research::AFTER_SCAN_CANCEL_ROUTE,
+        "cancel the requests made after a scan that still wait to be picked up (spec 019); not a route of the Python app",
+    ),
+    (
+        "POST",
         RESEARCH_GROUP_CANCEL_ROUTE,
         "cancel the research behind one job card: its waiting or held requests, leaving those awaiting review (spec 006); not a route of the Python app",
     ),
@@ -888,6 +893,10 @@ fn routes() -> (Router<AppState>, Vec<RouteRow>) {
         .route(
             routes::research::AFTER_SCAN_DISABLE_ROUTE,
             post(research::after_scan_disable),
+        )
+        .route(
+            routes::research::AFTER_SCAN_CANCEL_ROUTE,
+            post(research::after_scan_cancel_waiting),
         )
         .route(
             RESEARCH_GROUP_CANCEL_ROUTE,

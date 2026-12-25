@@ -65,3 +65,38 @@ Seen failing before the code:
 
 Checkpoint: 2511 passed, 17 failed (the baseline 17); clippy, fmt and catalog clean. No
 file under `frontend/` changed, so its gate was not run again.
+
+## Slice 4: the dispatcher (T039 to T066)
+
+Seen failing on an assertion before the code:
+
+- `research_dispatch`: the first 18 tests, with the dispatcher built but never started
+  (each timed out on a dispatch that did not happen). Four tests added afterwards (held or
+  removed albums, absent library folder, the drop of a sleeping dispatcher, commit order)
+  were not run against a stub.
+- `ops_scan_records`, `ops_research_after_scan`: the new test of each, with the record
+  lookup and the cancel stubbed out.
+- `scan_records_http`, `research_after_scan_http`, `research_jobs_http`: the new cases,
+  with the rendering and the route stubbed out.
+
+Not seen failing: `scan_research_changed` (written after the event), the new cases in
+`research_classify` and `ops_research` (they state behaviour that must not change; the
+`ops_research` one was not run before the read was factored out of the confirmation).
+
+Where the tests differ from the list:
+
+- "A newer scan is sent while an older one waits" holds the older one with a running
+  writer, not with unfinished checks: the newer scan's library-wide check runs also cover
+  the older albums, so a failed check is healed by them.
+- "Every classifier reason lands in exactly one count" is held by a match without a
+  catch-all arm in the dispatcher, not by a test.
+- A merge between commit and dispatch is not exercised; a rename is.
+
+`research_dispatch`: 22 tests, twenty runs in a row, no failure.
+
+Checkpoint: 2541 passed, 17 failed (the baseline 17; `unwritable_config_dir_exits_1`
+skipped); clippy, fmt and catalog clean. No file under `frontend/` changed.
+
+The build folder shared between worktrees once served `musaic-testdata` as built from
+another worktree (its data path then pointed there); touching this worktree's sources
+before the gate fixed it.

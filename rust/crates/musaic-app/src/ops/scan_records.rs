@@ -13,6 +13,10 @@ use std::collections::BTreeSet;
 
 use musaic_db::scan_commits;
 pub use musaic_db::scan_commits::{Counts as ScanCounts, Kind as ScanKind, ScanRecord};
+use musaic_db::scan_dispatches;
+pub use musaic_db::scan_dispatches::{
+    Dispatch as ScanResearch, LeftOut, SkipReason, State as ResearchState, Waiting,
+};
 use musaic_services::scan_checks::{self, Conditions};
 pub use musaic_services::scan_checks::{CheckReason, CheckState, IncompleteCheck, ScanChecks};
 use rusqlite::Connection;
@@ -28,6 +32,9 @@ pub struct ScanSummary {
     /// album.
     pub latest: ScanRecord,
     pub checks: ScanChecks,
+    /// What became of the research after `record`'s scan; `None` when it
+    /// lists no new album or is older than the feature.
+    pub research: Option<ScanResearch>,
 }
 
 /// One record of the list.
@@ -35,6 +42,8 @@ pub struct ScanSummary {
 pub struct ListedScan {
     pub record: ScanRecord,
     pub current: bool,
+    /// As [`ScanSummary::research`].
+    pub research: Option<ScanResearch>,
 }
 
 /// A current record with the albums it lists, each list in library order. An
@@ -42,6 +51,8 @@ pub struct ListedScan {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScanDetail {
     pub record: ScanRecord,
+    /// As [`ScanSummary::research`].
+    pub research: Option<ScanResearch>,
     pub new: Vec<String>,
     pub changed: Vec<String>,
     pub returned: Vec<String>,
@@ -120,7 +131,7 @@ impl Scan<'_> {
 
     /// How far the checks on the record's Present new albums are, and those
     /// albums.
-    fn checks_of(
+    pub(crate) fn checks_of(
         &self,
         conn: &Connection,
         record: &ScanRecord,
@@ -156,6 +167,7 @@ impl Scan<'_> {
             .unwrap_or_else(|| latest.clone());
         let (checks, _) = self.checks_of(&conn, &record)?;
         Ok(Some(ScanSummary {
+            research: scan_dispatches::get(&conn, &record.id)?,
             record,
             latest,
             checks,
@@ -173,7 +185,11 @@ impl Scan<'_> {
                     Some(l) => scan_commits::is_current(&conn, &record, l)?,
                     None => false,
                 };
-                Ok(ListedScan { record, current })
+                Ok(ListedScan {
+                    research: scan_dispatches::get(&conn, &record.id)?,
+                    record,
+                    current,
+                })
             })
             .collect()
     }
@@ -184,6 +200,7 @@ impl Scan<'_> {
         let record = self.current(&conn, id)?;
         let list = |kind| scan_commits::albums(&conn, id, kind);
         Ok(ScanDetail {
+            research: scan_dispatches::get(&conn, &record.id)?,
             new: list(ScanKind::New)?,
             changed: list(ScanKind::Changed)?,
             returned: list(ScanKind::Returned)?,

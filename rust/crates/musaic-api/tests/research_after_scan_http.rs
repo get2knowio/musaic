@@ -205,3 +205,50 @@ async fn the_launch_gate_and_the_host_check_cover_the_three_routes() {
     }
     assert_eq!(w.status().await["state"], "off");
 }
+
+#[tokio::test]
+async fn cancel_waiting_answers_how_many_it_cancelled() {
+    const CANCEL: &str = "/api/research/after-scan/cancel-waiting";
+    let w = world();
+    let conn = musaic_db::open_connection(w.st.db_path()).unwrap();
+    let epoch = musaic_db::delegated_work::epoch(&conn).unwrap();
+    for (n, scan) in ["s1", "s2", "s3"].iter().enumerate() {
+        let id = format!("request-{n}");
+        let batch = musaic_db::delegated_work::NewBatch {
+            id: scan,
+            origin: musaic_db::delegated_work::BatchOrigin::AfterScan,
+            check_id: None,
+            scan_id: Some(scan),
+            started_at: 1,
+        };
+        let work = musaic_db::delegated_work::NewWork {
+            id: &id,
+            group_id: &id,
+            kind: "metadata.identify",
+            album_id: &id,
+            base_revision: "r",
+            input_json: "{}",
+            input_digest: "d",
+            max_attempts: 3,
+        };
+        musaic_db::delegated_work::enqueue_new(&conn, &work, &batch, &epoch, None, None, 1)
+            .unwrap();
+    }
+    let cancel = |body: Option<Value>| {
+        let app = w.app.clone();
+        async move {
+            let r = call(&app, "POST", CANCEL, body.as_ref()).await;
+            (r.status, r.json())
+        }
+    };
+    assert_eq!(
+        cancel(Some(json!({"scanId": "s2"}))).await,
+        (200, json!({"cancelled": 1}))
+    );
+    assert_eq!(
+        cancel(Some(json!({}))).await,
+        (200, json!({"cancelled": 2}))
+    );
+    assert_eq!(cancel(None).await, (200, json!({"cancelled": 0})));
+    assert_eq!(cancel(Some(json!({"scanId": 3}))).await.0, 422);
+}

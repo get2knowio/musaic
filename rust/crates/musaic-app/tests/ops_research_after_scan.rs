@@ -11,7 +11,8 @@ use musaic_app::ops::OpError;
 use musaic_app::ops::error::Details;
 use musaic_app::ops::research::{AfterScanState, AfterScanStatus, PausedReason};
 use musaic_commands::{Decision, PermissionKind};
-use musaic_events::{Event, EventKind, Subscriber, Topic};
+use musaic_db::delegated_work::BatchOrigin;
+use musaic_events::{AgentWhat, Event, EventKind, Subscriber, Topic};
 use musaic_secrets::MemoryStore;
 use serde_json::Value;
 
@@ -510,4 +511,104 @@ fn reading_the_status_writes_nothing() {
     );
     assert_eq!(std::fs::read(w.file()).unwrap(), file);
     assert_eq!(version(), before);
+}
+
+/// Three batches: two made after scans, one by a bulk fix.
+fn batches(w: &World) {
+    let conn = w.conn();
+    let epoch = musaic_db::delegated_work::epoch(&conn).unwrap();
+    for (batch, scan) in [("first", Some("s1")), ("second", Some("s2")), ("fix", None)] {
+        for (state, n) in [("queued", 1), ("claimed", 2), ("awaiting_review", 3)] {
+            let id = format!("{batch}-{n}");
+            let new = musaic_db::delegated_work::NewBatch {
+                id: batch,
+                origin: match scan {
+                    Some(_) => BatchOrigin::AfterScan,
+                    None => BatchOrigin::FixAll,
+                },
+                check_id: None,
+                scan_id: scan,
+                started_at: 1,
+            };
+            let work = musaic_db::delegated_work::NewWork {
+                id: &id,
+                group_id: &id,
+                kind: "metadata.identify",
+                album_id: &id,
+                base_revision: "r",
+                input_json: "{}",
+                input_digest: "d",
+                max_attempts: 3,
+            };
+            musaic_db::delegated_work::enqueue_new(&conn, &work, &new, &epoch, None, None, 1)
+                .unwrap();
+            let lease = match state {
+                "claimed" => {
+                    ", principal_id = (SELECT id FROM agent_pairings), \
+                       lease_token_hash = 'h', lease_expires_at = 9999999999999"
+                }
+                _ => "",
+            };
+            conn.execute(
+                &format!("UPDATE delegated_work SET state = '{state}'{lease} WHERE id = '{id}'"),
+                [],
+            )
+            .unwrap();
+        }
+    }
+}
+
+fn states(w: &World) -> Vec<(String, String)> {
+    let conn = w.conn();
+    let mut stmt = conn
+        .prepare("SELECT id, state FROM delegated_work ORDER BY id")
+        .unwrap();
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+#[test]
+fn cancel_waiting_takes_only_what_was_not_picked_up_after_a_scan() {
+    let w = world();
+    w.pair("Helper", RESEARCH);
+    batches(&w);
+    let events = Arc::new(Mutex::new(0));
+    let into = events.clone();
+    w.app.bus().register(
+        Topic::Kind(EventKind::AgentStateChanged),
+        Subscriber::from_fn(move |event| {
+            if let Event::AgentStateChanged {
+                what: AgentWhat::Work,
+                ..
+            } = event
+            {
+                *into.lock().unwrap() += 1;
+            }
+            Ok(())
+        }),
+    );
+    let cancel = |scan| w.app.ops().research().after_scan_cancel_waiting(scan);
+    let mut expected = states(&w);
+    let mut set = |id: &str| {
+        expected.iter_mut().find(|r| r.0 == id).unwrap().1 = "cancelled".into();
+        expected.clone()
+    };
+
+    // One scan's group.
+    assert_eq!(cancel(Some("s2")).unwrap(), 1);
+    assert_eq!(states(&w), set("second-1"));
+    assert_eq!(*events.lock().unwrap(), 1);
+    // All of them.
+    assert_eq!(cancel(None).unwrap(), 1);
+    assert_eq!(states(&w), set("first-1"));
+    assert_eq!(*events.lock().unwrap(), 2);
+    assert_eq!(cancel(None).unwrap(), 0);
+    assert_eq!(*events.lock().unwrap(), 2, "nothing changed");
+
+    // Refused while a restore runs, as other work is.
+    let restore = w.app.gate().begin_restore().expect("nothing running");
+    assert!(matches!(cancel(None), Err(OpError::Busy { .. })));
+    drop(restore);
 }

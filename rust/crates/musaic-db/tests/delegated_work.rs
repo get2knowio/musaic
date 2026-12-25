@@ -1150,7 +1150,7 @@ fn the_insert_only_enqueue_reuses_an_unresolved_request_of_the_album_and_kind() 
         ..item("w1")
     };
     assert_eq!(
-        queue::enqueue_new(c, &first, &research(BATCH), &e, Some("digest"), NOW).unwrap(),
+        queue::enqueue_new(c, &first, &research(BATCH), &e, Some("digest"), None, NOW).unwrap(),
         queue::Inserted::Queued
     );
     // Another hint, batch and group: the same album and kind is one request.
@@ -1167,6 +1167,7 @@ fn the_insert_only_enqueue_reuses_an_unresolved_request_of_the_album_and_kind() 
             &research(OTHER_BATCH),
             &e,
             Some("digest"),
+            None,
             NOW + 1
         )
         .unwrap(),
@@ -1189,7 +1190,7 @@ fn the_insert_only_enqueue_reuses_an_unresolved_request_of_the_album_and_kind() 
         ..item("w3")
     };
     assert_eq!(
-        queue::enqueue_new(c, &cover, &research(BATCH), &e, None, NOW + 2).unwrap(),
+        queue::enqueue_new(c, &cover, &research(BATCH), &e, None, None, NOW + 2).unwrap(),
         queue::Inserted::Queued
     );
     assert_eq!(count(c, "delegated_work"), 2);
@@ -1209,7 +1210,7 @@ fn the_insert_only_enqueue_refuses_another_epoch_and_writes_nothing() {
     let (_dir, db) = db();
     let c = db.connection();
     assert_eq!(
-        queue::enqueue_new(c, &item("w"), &research(BATCH), "another", None, NOW).unwrap(),
+        queue::enqueue_new(c, &item("w"), &research(BATCH), "another", None, None, NOW).unwrap(),
         queue::Inserted::OtherEpoch
     );
     for table in [
@@ -1247,7 +1248,8 @@ fn two_connections_leave_one_unresolved_request_per_album_and_kind() {
                         };
                         let batch_id = format!("batch-{id}");
                         barrier.wait();
-                        queue::enqueue_new(&c, &work, &research(&batch_id), e, None, NOW).unwrap()
+                        queue::enqueue_new(&c, &work, &research(&batch_id), e, None, None, NOW)
+                            .unwrap()
                     })
                 })
                 .collect();
@@ -1280,7 +1282,7 @@ fn a_batch_read_has_its_origin_and_cancel_leaves_finished_and_reused_items() {
         ..new_work(&reused, "metadata.identify")
     };
     assert_eq!(
-        queue::enqueue_new(c, &again, &research(BATCH), &e, None, NOW).unwrap(),
+        queue::enqueue_new(c, &again, &research(BATCH), &e, None, None, NOW).unwrap(),
         queue::Inserted::AlreadyRequested
     );
     let made: Vec<Owned> = (0..3).map(|n| owned(&format!("new-{n}"))).collect();
@@ -1290,6 +1292,7 @@ fn a_batch_read_has_its_origin_and_cancel_leaves_finished_and_reused_items() {
             &new_work(o, "metadata.identify"),
             &research(BATCH),
             &e,
+            None,
             None,
             NOW,
         )

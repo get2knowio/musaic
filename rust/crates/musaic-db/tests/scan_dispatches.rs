@@ -293,15 +293,15 @@ fn owed_rows_of_the_current_library_come_back_in_commit_order() {
     };
     assert_eq!(owed(&t), ["z-first", "a-second"]);
     // What another library or an earlier epoch left owed is gone.
-    assert_eq!(dispatches::skip_gone(t.c(), LIB, AT).unwrap(), 1);
+    assert_eq!(dispatches::skip_gone(t.c(), LIB, AT).unwrap().len(), 1);
     assert_eq!(
         t.get("elsewhere").unwrap().reason,
         Some(SkipReason::ScanGone)
     );
     queue::rotate_epoch(t.c(), Some(LIB), NOW).unwrap();
     assert!(owed(&t).is_empty());
-    assert_eq!(dispatches::skip_gone(t.c(), LIB, AT).unwrap(), 2);
-    assert_eq!(dispatches::skip_gone(t.c(), LIB, AT).unwrap(), 0);
+    assert_eq!(dispatches::skip_gone(t.c(), LIB, AT).unwrap().len(), 2);
+    assert_eq!(dispatches::skip_gone(t.c(), LIB, AT).unwrap().len(), 0);
     let read = dispatches::for_scans(t.c(), &["z-first", "done", "unknown"]).unwrap();
     assert_eq!(read.len(), 2);
 }

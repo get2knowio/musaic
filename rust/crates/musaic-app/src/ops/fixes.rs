@@ -177,6 +177,7 @@ impl Fixes<'_> {
         let batch = research.then(|| crate::desktop_research::BatchRef {
             id: crate::agent::delegation::uuid(),
             origin: musaic_db::delegated_work::BatchOrigin::FixAll,
+            scan_id: None,
             check_id: Some(check_id.to_string()),
             started_at: crate::agent::delegation::now_ms(self.app),
         });

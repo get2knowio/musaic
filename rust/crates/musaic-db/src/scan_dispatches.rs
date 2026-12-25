@@ -189,16 +189,24 @@ pub fn owed(conn: &Connection, library_path: &str) -> Result<Vec<Dispatch>> {
 }
 
 /// End as `scan_gone` the owed rows that another library or an earlier
-/// database left; returns how many.
-pub fn skip_gone(conn: &Connection, library_path: &str, at: &str) -> Result<usize> {
-    Ok(conn.execute(
-        &format!(
-            "UPDATE scan_dispatches SET state = 'skipped', reason = 'scan_gone',
-                 waiting_reason = NULL, updated_at = ?2
-             WHERE state = 'owed' AND scan_id NOT IN
-                 (SELECT c.id FROM scan_commits c WHERE {CURRENT})"
-        ),
-        params![library_path, at],
+/// database left; returns their scans.
+pub fn skip_gone(conn: &Connection, library_path: &str, at: &str) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(&format!(
+        "UPDATE scan_dispatches SET state = 'skipped', reason = 'scan_gone',
+             waiting_reason = NULL, updated_at = ?2
+         WHERE state = 'owed' AND scan_id NOT IN
+             (SELECT c.id FROM scan_commits c WHERE {CURRENT}) RETURNING scan_id"
+    ))?;
+    let rows = stmt.query_map(params![library_path, at], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Whether any scan is owed research.
+pub fn any_owed(conn: &Connection) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM scan_dispatches WHERE state = 'owed')",
+        [],
+        |r| r.get(0),
     )?)
 }
 

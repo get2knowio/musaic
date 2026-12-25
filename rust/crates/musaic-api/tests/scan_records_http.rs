@@ -64,7 +64,10 @@ async fn the_routes_answer_the_record_and_no_path() {
     let r = call(&app, "GET", "/api/scan/summary", None).await;
     assert_eq!(
         (r.status, r.json()),
-        (200, json!({"scan": null, "checks": null, "latest": null}))
+        (
+            200,
+            json!({"scan": null, "checks": null, "latest": null, "research": null})
+        )
     );
     let r = call(&app, "GET", "/api/scan/records", None).await;
     assert_eq!((r.status, r.json()), (200, json!({"records": []})));
@@ -85,7 +88,12 @@ async fn the_routes_answer_the_record_and_no_path() {
     assert_eq!(summary.status, 200, "{}", summary.text());
     no_path(&summary.text());
     let summary = summary.json();
-    assert_eq!(keys(&summary), ["checks", "latest", "scan"]);
+    assert_eq!(keys(&summary), ["checks", "latest", "research", "scan"]);
+    // Committed while research after scans was off.
+    let off = json!({"state": "skipped", "reason": "off", "queued": 0, "leftOut": {
+        "alreadyAsked": 0, "settled": 0, "missing": 0, "held": 0, "notAskable": 0
+    }});
+    assert_eq!(summary["research"], off);
     let record = &summary["scan"];
     assert_eq!(
         keys(record),
@@ -124,6 +132,7 @@ async fn the_routes_answer_the_record_and_no_path() {
     assert_eq!(listed[0]["id"], id.as_str());
     assert_eq!(listed[0]["current"], true);
     assert_eq!(listed[0]["counts"], record["counts"]);
+    assert_eq!(listed[0]["research"], off);
 
     let albums = format!("/api/scan/records/{id}/albums");
     let r = call(&app, "GET", &format!("{albums}?kind=new"), None).await;

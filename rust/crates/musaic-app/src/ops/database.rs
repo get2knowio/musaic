@@ -77,6 +77,9 @@ impl Database<'_> {
         // Neither the fingerprint pool nor the check sweep holds the gate; a
         // restore stops the one and suspends the other before the file is
         // swapped.
+        // Nor the research after scans, which reads and writes between its
+        // guarded steps.
+        let _dispatch = app.0.dispatcher.suspend();
         db_admin::restore_with(
             BackgroundWork {
                 pool: &app.0.pool,

@@ -247,6 +247,12 @@ impl WorkGate {
         })
     }
 
+    /// Whether one of `ids` has a writer now.
+    pub fn has_writer(&self, ids: &[&str]) -> bool {
+        let s = self.lock();
+        ids.iter().any(|id| s.albums.contains(*id))
+    }
+
     /// The writer's place for every one of `ids`, or for none of them when
     /// one already has a writer.
     pub fn album_slot(self: &Arc<Self>, ids: &[&str]) -> Option<AlbumSlot> {

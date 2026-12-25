@@ -8,7 +8,7 @@ use musaic_app::ops::library::{
 use musaic_app::ops::record::{AlbumRecord, TrackRecord};
 use musaic_app::ops::scan::{
     AlbumSource, CancelOutcome, CheckReason, CheckRetry, CheckState, ListedScan, RescanStarted,
-    ScanChecks, ScanDetail, ScanEvent, ScanKind, ScanRecord, ScanState, ScanSummary,
+    ScanChecks, ScanDetail, ScanEvent, ScanKind, ScanRecord, ScanResearch, ScanState, ScanSummary,
 };
 use musaic_services::Json;
 use musaic_services::scan::{ABORT_REASON, CANCEL_REASON};
@@ -306,6 +306,37 @@ fn scan_checks(c: &ScanChecks) -> Json {
     ])
 }
 
+/// What became of the research after a scan.
+fn scan_research(r: Option<&ScanResearch>) -> Json {
+    let Some(r) = r else {
+        return Json::obj([("state", Json::from("none"))]);
+    };
+    let mut out = vec![("state", Json::from(r.state.as_str()))];
+    if let Some(waiting) = r.waiting {
+        out.push(("waitingReason", Json::from(waiting.as_str())));
+    }
+    if let Some(reason) = r.reason {
+        out.push(("reason", Json::from(reason.as_str())));
+    }
+    out.push(("queued", Json::from(r.queued)));
+    let left = &r.left_out;
+    out.push((
+        "leftOut",
+        Json::obj([
+            ("alreadyAsked", Json::from(left.already_asked)),
+            ("settled", Json::from(left.settled)),
+            ("missing", Json::from(left.missing)),
+            ("held", Json::from(left.held)),
+            ("notAskable", Json::from(left.not_askable)),
+        ]),
+    ));
+    // A batch with no request does not exist.
+    if let Some(batch) = r.batch_id.as_deref().filter(|_| r.queued > 0) {
+        out.push(("batchId", Json::from(batch)));
+    }
+    Json::obj(out)
+}
+
 /// `GET /api/scan/summary`.
 pub fn scan_summary(s: Option<&ScanSummary>) -> Json {
     Json::obj([
@@ -314,6 +345,10 @@ pub fn scan_summary(s: Option<&ScanSummary>) -> Json {
             s.map_or(Json::Null, |s| Json::obj(record_fields(&s.record))),
         ),
         ("checks", s.map_or(Json::Null, |s| scan_checks(&s.checks))),
+        (
+            "research",
+            s.map_or(Json::Null, |s| scan_research(s.research.as_ref())),
+        ),
         (
             "latest",
             s.map_or(Json::Null, |s| {
@@ -333,6 +368,7 @@ pub fn scan_records(records: &[ListedScan]) -> Json {
         .map(|l| {
             let mut fields = record_fields(&l.record);
             fields.push(("current", Json::Bool(l.current)));
+            fields.push(("research", scan_research(l.research.as_ref())));
             Json::obj(fields)
         })
         .collect::<Vec<_>>();

@@ -19,7 +19,8 @@
 //!        ├─ ChecksRerunFinished(checks, failed, album_ids)   (not in the Python app)
 //!        ├─ AgentStateChanged(what, ids)                (not in the Python app)
 //!        ├─ AlbumSaveChanged(save_id, album_id)         (not in the Python app)
-//!        └─ AlbumBatchChanged(batch_id)                 (not in the Python app)
+//!        ├─ AlbumBatchChanged(batch_id)                 (not in the Python app)
+//!        └─ ScanResearchChanged(scan_id)                (not in the Python app)
 //! ```
 //!
 //! `LibraryScanStopped` is new (deliberate change): a scan that ended
@@ -165,6 +166,11 @@ pub enum Event {
     AlbumBatchChanged {
         batch_id: String,
     },
+    /// What became of a scan's research changed (spec 019): a report, the id
+    /// only.
+    ScanResearchChanged {
+        scan_id: String,
+    },
 }
 
 /// The concrete event class, without its data.
@@ -185,6 +191,7 @@ pub enum EventKind {
     AgentStateChanged,
     AlbumSaveChanged,
     AlbumBatchChanged,
+    ScanResearchChanged,
 }
 
 /// What a subscriber registers for: one concrete class, or one of the two
@@ -198,7 +205,7 @@ pub enum Topic {
 }
 
 impl EventKind {
-    pub const ALL: [EventKind; 15] = [
+    pub const ALL: [EventKind; 16] = [
         EventKind::AlbumTagsChanged,
         EventKind::AlbumCoverChanged,
         EventKind::AlbumRenamed,
@@ -214,6 +221,7 @@ impl EventKind {
         EventKind::AgentStateChanged,
         EventKind::AlbumSaveChanged,
         EventKind::AlbumBatchChanged,
+        EventKind::ScanResearchChanged,
     ];
 
     /// The Python class name: the SSE `event:` name.
@@ -234,6 +242,7 @@ impl EventKind {
             EventKind::AgentStateChanged => "AgentStateChanged",
             EventKind::AlbumSaveChanged => "AlbumSaveChanged",
             EventKind::AlbumBatchChanged => "AlbumBatchChanged",
+            EventKind::ScanResearchChanged => "ScanResearchChanged",
         }
     }
 
@@ -254,6 +263,7 @@ impl EventKind {
                 | EventKind::AgentStateChanged
                 | EventKind::AlbumSaveChanged
                 | EventKind::AlbumBatchChanged
+                | EventKind::ScanResearchChanged
         )
     }
 
@@ -287,6 +297,7 @@ impl EventKind {
             EventKind::AgentStateChanged => plain!(AgentStateChanged),
             EventKind::AlbumSaveChanged => plain!(AlbumSaveChanged),
             EventKind::AlbumBatchChanged => plain!(AlbumBatchChanged),
+            EventKind::ScanResearchChanged => plain!(ScanResearchChanged),
         }
     }
 }
@@ -382,6 +393,7 @@ impl Event {
             Event::AgentStateChanged { .. } => EventKind::AgentStateChanged,
             Event::AlbumSaveChanged { .. } => EventKind::AlbumSaveChanged,
             Event::AlbumBatchChanged { .. } => EventKind::AlbumBatchChanged,
+            Event::ScanResearchChanged { .. } => EventKind::ScanResearchChanged,
         }
     }
 
@@ -469,6 +481,7 @@ impl Event {
                 vec![("save_id", Str(save_id)), ("album_id", Str(album_id))]
             }
             Event::AlbumBatchChanged { batch_id } => vec![("batch_id", Str(batch_id))],
+            Event::ScanResearchChanged { scan_id } => vec![("scan_id", Str(scan_id))],
         }
     }
 
@@ -607,6 +620,9 @@ impl Event {
             },
             EventKind::AlbumBatchChanged => Event::AlbumBatchChanged {
                 batch_id: s("batch_id", take("batch_id"))?,
+            },
+            EventKind::ScanResearchChanged => Event::ScanResearchChanged {
+                scan_id: s("scan_id", take("scan_id"))?,
             },
         };
         if let Some((k, _)) = args.first() {
