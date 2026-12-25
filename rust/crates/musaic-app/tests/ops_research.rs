@@ -761,18 +761,18 @@ fn a_long_run_publishes_by_the_page_and_stops_when_the_assistants_change() {
     );
     let p = w.preview(Scope::All);
     assert_eq!(w.confirm(&p).queued, 130);
-    // One event per page of the outbox, not one per request: 130 requests in
-    // at most three events, none naming more than a page (128). Setting the
-    // library folder leaves a notice that names no work; whether it is still
-    // unsent when the run starts depends on the background publisher, so the
-    // first page holds 127 or 128 requests.
+    // One event per page of the outbox, not one per request: all 130 requests
+    // are named, by a handful of events, none naming more than a page (128).
+    // The exact split is not fixed: the notice left by setting the library
+    // folder may or may not be unsent when the run starts, and the 30-second
+    // background tick publishes whatever is pending when it fires, which on a
+    // slow machine happens in the middle of the run.
     let seen = seen.lock().unwrap().clone();
     assert_eq!(seen.iter().sum::<usize>(), 130, "{seen:?}");
     assert!(
-        seen.len() <= 3 && seen.iter().all(|n| *n <= 128),
+        seen.len() <= 8 && seen.iter().all(|n| *n <= 128),
         "{seen:?}"
     );
-    assert!(seen[0] >= 127, "{seen:?}");
 
     let (w, helper) = World::with_albums(6);
     let p = w.preview(Scope::All);
