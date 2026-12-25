@@ -80,6 +80,42 @@ pub fn forget_check(conn: &Connection, check_id: &str) -> Result<usize> {
     Ok(conn.execute("DELETE FROM check_inputs WHERE check_id = ?1", [check_id])?)
 }
 
+/// Forget the rows of `check_id` for `album_ids` ([`LIBRARY_ROW`] for the
+/// whole-library one): what they record is no longer how those albums are.
+pub fn forget_albums(
+    conn: &Connection,
+    check_id: &str,
+    library_path: &str,
+    album_ids: &[String],
+) -> Result<usize> {
+    Ok(conn.execute(
+        "DELETE FROM check_inputs WHERE check_id = ?1 AND library_path = ?2 \
+         AND album_id IN (SELECT value FROM json_each(?3))",
+        params![
+            check_id,
+            library_path,
+            serde_json::Value::from(album_ids.to_vec()).to_string()
+        ],
+    )?)
+}
+
+/// The Present albums of `library_path` that `check_id` has no row for: neither
+/// their own nor a whole-library one.
+pub fn albums_without_row(
+    conn: &Connection,
+    check_id: &str,
+    library_path: &str,
+) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT a.id FROM albums a WHERE a.library_path = ?2 \
+           AND (a.missing_since IS NULL OR a.missing_since = '') \
+           AND NOT EXISTS (SELECT 1 FROM check_inputs i WHERE i.check_id = ?1 \
+             AND i.library_path = ?2 AND i.album_id IN (a.id, ''))",
+    )?;
+    let ids = stmt.query_map([check_id, library_path], |r| r.get(0))?;
+    Ok(ids.collect::<rusqlite::Result<_>>()?)
+}
+
 /// A save found `album_ids` new in `library_path`: nothing recorded about them
 /// stands. A row can survive the removal of its album until the sweep prunes
 /// it, and the same folder coming back has the same id and digest, so the

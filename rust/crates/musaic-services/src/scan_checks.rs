@@ -28,7 +28,7 @@ pub enum CheckState {
 pub enum CheckReason {
     Failed,
     NotEvaluated,
-    /// It asks MusicBrainz and the app is offline.
+    /// It asks MusicBrainz about one of the albums and the app is offline.
     NeedsNetwork,
 }
 
@@ -153,6 +153,16 @@ pub fn state(
         let Some(check) = registry.get(meta.id) else {
             continue;
         };
+        // Offline, only these wait for a run; the others need the network.
+        let judged = if check.uses_network() && !at.online {
+            Some(musaic_checks::offline::judged(
+                check.as_ref(),
+                conn,
+                at.library_path,
+            )?)
+        } else {
+            None
+        };
         let newest = newest_covering(&runs, meta.id, check.sees_whole_library(), albums);
         let mut reason = None;
         for (album, newest) in albums.iter().zip(newest) {
@@ -177,7 +187,7 @@ pub fn state(
                     continue;
                 }
             };
-            if check.uses_network() && !at.online {
+            if judged.as_ref().is_some_and(|j| !j.contains(album)) {
                 reason = Some(CheckReason::NeedsNetwork);
                 continue;
             }

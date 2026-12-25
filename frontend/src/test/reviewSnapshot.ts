@@ -98,6 +98,7 @@ export function snapshot(over: Partial<ReviewSnapshot> = {}): ReviewSnapshot {
     revision: ++revision,
     incomplete: [],
     checksFailed: [],
+    needsNetwork: [],
     working: albums.some((a) => a.inProgress > 0),
     ...over,
     albums,

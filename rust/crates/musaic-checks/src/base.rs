@@ -370,6 +370,18 @@ pub trait Check: Send + Sync {
     fn uses_network(&self) -> bool {
         false
     }
+    /// Of a check that uses the network and tracks its inputs per album: the
+    /// Present albums of `library_path` it can judge without a request, as the
+    /// rows stand. While the app is offline the background sweep runs it for
+    /// these only and Review says how many others were not checked
+    /// ([`crate::offline`]). The default is none.
+    fn judged_without_network(
+        &self,
+        _conn: &Connection,
+        _library_path: &str,
+    ) -> Result<BTreeSet<String>, musaic_db::Error> {
+        Ok(BTreeSet::new())
+    }
     /// The check reads the files' fingerprints, which are computed after a
     /// scan ends: a run made before an album's were ready has not looked at
     /// it yet.

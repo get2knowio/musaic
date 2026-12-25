@@ -765,6 +765,7 @@ fn the_filters_match_the_albums_the_page_lists() {
         counts: Default::default(),
         incomplete: Vec::new(),
         checks_failed: Vec::new(),
+        needs_network: Vec::new(),
         working: false,
     };
     let cases = list(&file["cases"]);

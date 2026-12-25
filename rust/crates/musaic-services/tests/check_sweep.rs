@@ -5,6 +5,7 @@
 //! suspension (a restore) interrupts a network wait without recording
 //! anything from it, and that shutdown is prompt.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -95,6 +96,8 @@ impl Check for Recording {
 /// does, and refuses to record anything once the resolver was stopped.
 struct Network {
     seen: Seen,
+    /// The albums it can judge without the network.
+    local: Vec<&'static str>,
 }
 
 impl Check for Network {
@@ -103,6 +106,13 @@ impl Check for Network {
     }
     fn uses_network(&self) -> bool {
         true
+    }
+    fn judged_without_network(
+        &self,
+        _: &Connection,
+        _: &str,
+    ) -> Result<BTreeSet<String>, musaic_db::Error> {
+        Ok(self.local.iter().map(|a| a.to_string()).collect())
     }
     fn run(
         &self,
@@ -194,6 +204,8 @@ struct Opts {
     refresh: Option<Duration>,
     /// The resolver in place of [`Gate`].
     resolver: Option<Arc<dyn ResolutionSource>>,
+    /// The albums the network check can judge offline.
+    local: Vec<&'static str>,
 }
 
 impl Default for Opts {
@@ -203,6 +215,7 @@ impl Default for Opts {
             refresh_tick: Duration::from_secs(3600),
             refresh: None,
             resolver: None,
+            local: Vec::new(),
         }
     }
 }
@@ -280,7 +293,10 @@ fn rig_with(o: Opts) -> Rig {
     let waiting = Arc::new(AtomicBool::new(false));
     let registry = Registry::new(vec![
         // Registry order puts the network check first; the sweep runs it last.
-        Arc::new(Network { seen: seen.clone() }),
+        Arc::new(Network {
+            seen: seen.clone(),
+            local: o.local.clone(),
+        }),
         Arc::new(Recording {
             meta: &PER_ALBUM,
             granularity: Granularity::Album,
@@ -657,6 +673,76 @@ fn offline_plans_no_network_check() {
     let checks: Vec<&str> = r.seen.lock().unwrap().iter().map(|(c, _)| *c).collect();
     assert_eq!(checks, ["filename-mismatch", "whole-library"]);
     assert!(!inputs(&r).iter().any(|(c, _)| c == "tags-out-of-sync"));
+    stop(&r);
+}
+
+// Offline, a network check runs for the albums it can judge without the
+// network and for no other: nothing is recorded for those, the progress counts
+// only what runs, and later passes do not come back to them.
+#[test]
+fn offline_a_network_check_runs_only_for_the_albums_it_can_judge() {
+    let r = rig_with(Opts {
+        network: false,
+        local: vec!["a2"],
+        ..Opts::default()
+    });
+    settle(&r);
+    assert_eq!(
+        r.seen.lock().unwrap().last(),
+        Some(&("tags-out-of-sync", ids(&["a2"])))
+    );
+    let net = |r: &Rig| -> Vec<String> {
+        inputs(r)
+            .into_iter()
+            .filter(|(c, _)| c == "tags-out-of-sync")
+            .map(|(_, a)| a)
+            .collect()
+    };
+    assert_eq!(net(&r), ids(&["a2"]));
+    let st = r.sweeper.state();
+    assert_eq!((st.total, st.completed), (5, 5));
+
+    let (n, events) = (runs(&r).len(), r.finished.lock().unwrap().len());
+    for _ in 0..3 {
+        r.sweeper.wake();
+        settle(&r);
+    }
+    assert_eq!(runs(&r).len(), n, "a pass came back to what it cannot run");
+    assert_eq!(r.finished.lock().unwrap().len(), events);
+    assert_eq!(r.sweeper.state(), st, "progress for work that never runs");
+    stop(&r);
+}
+
+// What was recorded about an album before it changed is dropped when the
+// change cannot be checked offline, so "never looked at" can be read from the
+// records alone; what still stands is kept.
+#[test]
+fn offline_an_outdated_record_is_dropped() {
+    let r = rig_with(Opts {
+        network: false,
+        ..Opts::default()
+    });
+    settle(&r);
+    let c = conn(&r.db);
+    let env = CheckEnv {
+        registry: Registry::new(vec![Arc::new(Network {
+            seen: Seen::default(),
+            local: Vec::new(),
+        })]),
+        ..CheckEnv::new(Arc::new(musaic_checks::NoResolver))
+    };
+    let all = musaic_checks::ScopeKind::All;
+    musaic_checks::run_check(&c, &env, "tags-out-of-sync", &r.lib, all, None).unwrap();
+    c.execute("UPDATE albums SET title = 'New' WHERE id = 'a1'", [])
+        .unwrap();
+    r.sweeper.wake();
+    settle(&r);
+    let left: Vec<String> = inputs(&r)
+        .into_iter()
+        .filter(|(c, _)| c == "tags-out-of-sync")
+        .map(|(_, a)| a)
+        .collect();
+    assert_eq!(left, ids(&["a2", "a3"]));
     stop(&r);
 }
 

@@ -805,6 +805,19 @@ export default function ReviewPage() {
   ];
   const unread = (snapshot?.incomplete ?? []).map((p) => PART_NAME[p] ?? p);
   const unfinished = (snapshot?.checksFailed ?? []).map(checkLabel);
+  // Offline: what a check has not looked at. The number is the library's in
+  // every view, as the sentence says.
+  const offline = (snapshot?.needsNetwork ?? []).map((n) => ({
+    id: n.checkId,
+    text: `Musaic is offline: “${checkLabel(n.checkId)}” has not been checked for ${count(n.albums, "album")} in your library. It needs MusicBrainz.`,
+  }));
+  // Said once, when it appears: the number changes with every album edited.
+  const offlineStatus = useRef<HTMLParagraphElement>(null);
+  const offlineText = checksQ.isPending ? "" : offline.map((o) => o.text).join(" ");
+  useEffect(() => {
+    const said = offlineStatus.current;
+    if (said && (!offlineText || !said.textContent)) said.textContent = offlineText;
+  }, [offlineText]);
 
   // ---- the header ----
   const atLeast = review.incomplete.length > 0;
@@ -1371,6 +1384,18 @@ export default function ReviewPage() {
           {unfinished.length > 0 && (
             <p>Not finished on this library: {unfinished.join(", ")}. This list may be incomplete.</p>
           )}
+        </div>
+      )}
+
+      <p ref={offlineStatus} aria-live="polite" data-offline-announcement className="sr-only" />
+      {offline.length > 0 && (
+        <div
+          data-review-offline
+          className="mx-4 mt-3 mb-1 rounded-md border border-line bg-panel-2 px-3 py-2 text-sm text-fg-2"
+        >
+          {offline.map((o) => (
+            <p key={o.id}>{o.text}</p>
+          ))}
         </div>
       )}
 

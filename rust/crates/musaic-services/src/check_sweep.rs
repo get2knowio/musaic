@@ -28,8 +28,11 @@
 //! disappears, so an absent library never reads as a clean one; checks
 //! report albums they could not read as not evaluated (musaic-checks'
 //! `CheckCtx::could_not_evaluate`), which keeps their findings and leaves
-//! them stale. Without a network ([`SweepDeps::network`] false) it does not
-//! plan checks that use it. Before each batch it checks again that the
+//! them stale. Without a network ([`SweepDeps::network`] false) it runs a
+//! check that uses it only for the albums that check can judge without
+//! ([`musaic_checks::offline`]): the others are not planned, so no pass comes
+//! back to them, and nothing is recorded for them but that an outdated record
+//! is dropped. Before each batch it checks again that the
 //! batch is still stale (a post-scan rerun may have done it meanwhile).
 //!
 //! **Yielding.** Before each batch the sweep waits while
@@ -62,7 +65,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use musaic_checks::inputs::{StaleWork, plan_stale};
-use musaic_checks::{CheckEnv, Granularity, RerunReport, ScopeKind};
+use musaic_checks::{CheckEnv, CheckError, Granularity, RerunReport, ScopeKind};
 use musaic_events::Event;
 use rusqlite::Connection;
 
@@ -175,8 +178,8 @@ pub struct SweepDeps {
     pub log: Arc<dyn HostLog>,
     /// See [`SETTLE`] (tests shorten it).
     pub settle: Duration,
-    /// Whether checks that use the network may run (false when the app is
-    /// offline: their results would be failures, not answers).
+    /// Whether checks may use the network (false when the app is offline: for
+    /// an album that needs it their results would be failures, not answers).
     pub network: bool,
     /// How long the sweep sleeps without an event before it looks again
     /// (see [`REFRESH_TICK`]; tests shorten it).
@@ -569,6 +572,24 @@ impl Drop for PassFinished<'_> {
     }
 }
 
+/// What is stale and can be run now. Offline, a record that an album's change
+/// made outdated and that cannot be renewed is dropped here, so the album
+/// reads as not checked; whoever shows that is told, since no run may follow.
+fn plan(conn: &Connection, deps: &SweepDeps, lib: &str) -> Result<Vec<StaleWork>, CheckError> {
+    let plan = plan_stale(conn, &deps.env, lib, (deps.now)())?;
+    if deps.network {
+        return Ok(plan);
+    }
+    let offline = musaic_checks::offline::limit(conn, &deps.env, lib, plan)?;
+    for (check_id, albums) in &offline.outdated {
+        musaic_db::check_inputs::forget_albums(conn, check_id, lib, albums)?;
+    }
+    if !offline.outdated.is_empty() {
+        (deps.env.notify)();
+    }
+    Ok(offline.runnable)
+}
+
 fn pass(inner: &Inner, deps: &SweepDeps) -> Result<(), Halt> {
     let Some(lib) = (deps.library_dir)().filter(|l| !l.is_empty()) else {
         return Ok(());
@@ -605,11 +626,8 @@ fn pass(inner: &Inner, deps: &SweepDeps) -> Result<(), Halt> {
             &format!("check sweep: cannot prune old input rows: {e}"),
         );
     }
-    let mut plan: Vec<StaleWork> = match plan_stale(conn, &deps.env, &lib, (deps.now)()) {
-        Ok(p) => p
-            .into_iter()
-            .filter(|w| deps.network || !w.uses_network)
-            .collect(),
+    let mut plan: Vec<StaleWork> = match plan(conn, deps, &lib) {
+        Ok(p) => p,
         Err(e) => {
             deps.log
                 .error(SWEEP_TARGET, &format!("check sweep: cannot plan: {e}"));
