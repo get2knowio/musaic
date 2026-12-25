@@ -92,7 +92,8 @@ async fn the_routes_answer_the_record_and_no_path() {
     assert_eq!(keys(&summary), ["checks", "latest", "research", "scan"]);
     // Committed while research after scans was off.
     let off = json!({"state": "skipped", "reason": "off", "queued": 0, "leftOut": {
-        "alreadyAsked": 0, "settled": 0, "missing": 0, "held": 0, "notAskable": 0
+        "alreadyAsked": 0, "awaitingApproval": 0, "settled": 0, "missing": 0, "held": 0,
+        "notAskable": 0
     }});
     assert_eq!(summary["research"], off);
     let record = &summary["scan"];

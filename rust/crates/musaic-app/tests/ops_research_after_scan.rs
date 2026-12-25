@@ -574,6 +574,14 @@ fn cancel_waiting_takes_only_what_was_not_picked_up_after_a_scan() {
     let w = world();
     w.pair("Helper", RESEARCH);
     batches(&w);
+    // Publish what making them left in the outbox, which the background tick
+    // could otherwise do between two cancellations.
+    let none = w
+        .app
+        .ops()
+        .research()
+        .after_scan_cancel_waiting(Some("none"));
+    assert_eq!(none.unwrap(), 0);
     let events = Arc::new(Mutex::new(0));
     let into = events.clone();
     w.app.bus().register(

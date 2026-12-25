@@ -20,7 +20,7 @@ off, and reported in the status.
 - `scan_commits.origin TEXT NOT NULL DEFAULT 'desktop'` (`desktop` | `assistant`).
 - `scan_dispatches`: `scan_id` (primary key, references `scan_commits`, removed with it),
   `state` (`owed` | `done` | `skipped`), `consent_id` (null for a row skipped at commit),
-  `batch_id` (null until started), `queued` (requests), `left_out_already_asked`,
+  `batch_id` (null until started), `queued` (requests), `left_out_already_asked`, `left_out_awaiting`,
   `left_out_settled`, `left_out_missing`, `left_out_held`, `left_out_not_askable` (albums),
   `reason` (only when `skipped`: `off`, `paused`, `assistant_scan`, `scan_gone`,
   `consent_lapsed`), `waiting_reason` (only when `owed`: `checks_incomplete`,

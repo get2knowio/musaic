@@ -96,6 +96,9 @@ pub enum Research {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LeftOut {
     pub already_asked: usize,
+    /// A match, tags, a cover or an answer is there for the collector to
+    /// accept.
+    pub awaiting_approval: usize,
     pub settled: usize,
     pub missing: usize,
     pub held: usize,
@@ -117,8 +120,8 @@ pub struct Dispatch {
 }
 
 const COLUMNS: &str = "d.scan_id, d.state, d.consent_id, d.batch_id, d.queued, \
-     d.left_out_already_asked, d.left_out_settled, d.left_out_missing, d.left_out_held, \
-     d.left_out_not_askable, d.reason, d.waiting_reason, d.updated_at";
+     d.left_out_already_asked, d.left_out_awaiting, d.left_out_settled, d.left_out_missing, \
+     d.left_out_held, d.left_out_not_askable, d.reason, d.waiting_reason, d.updated_at";
 
 fn dispatch(r: &Row<'_>) -> rusqlite::Result<Dispatch> {
     let count = |i: usize| r.get::<_, i64>(i).map(|n| n.max(0) as usize);
@@ -130,14 +133,15 @@ fn dispatch(r: &Row<'_>) -> rusqlite::Result<Dispatch> {
         queued: count(4)?,
         left_out: LeftOut {
             already_asked: count(5)?,
-            settled: count(6)?,
-            missing: count(7)?,
-            held: count(8)?,
-            not_askable: count(9)?,
+            awaiting_approval: count(6)?,
+            settled: count(7)?,
+            missing: count(8)?,
+            held: count(9)?,
+            not_askable: count(10)?,
         },
-        reason: r.get(10)?,
-        waiting: r.get(11)?,
-        updated_at: r.get(12)?,
+        reason: r.get(11)?,
+        waiting: r.get(12)?,
+        updated_at: r.get(13)?,
     })
 }
 
@@ -291,7 +295,8 @@ pub fn finish(conn: &Connection, scan_id: &str, left_out: &LeftOut, at: &str) ->
     Ok(conn.execute(
         "UPDATE scan_dispatches SET state = 'done', waiting_reason = NULL,
              left_out_already_asked = ?2, left_out_settled = ?3, left_out_missing = ?4,
-             left_out_held = ?5, left_out_not_askable = ?6, updated_at = ?7
+             left_out_held = ?5, left_out_not_askable = ?6, left_out_awaiting = ?7,
+             updated_at = ?8
          WHERE scan_id = ?1 AND state = 'owed'",
         params![
             scan_id,
@@ -300,6 +305,7 @@ pub fn finish(conn: &Connection, scan_id: &str, left_out: &LeftOut, at: &str) ->
             left_out.missing as i64,
             left_out.held as i64,
             left_out.not_askable as i64,
+            left_out.awaiting_approval as i64,
             at
         ],
     )? != 0)

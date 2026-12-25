@@ -14,7 +14,7 @@ export const afterScanStatus = (over: Partial<AfterScanStatus> = {}): AfterScanS
 export const research = (over: Partial<ScanResearch> = {}): ScanResearch => ({
   state: "done",
   queued: 2,
-  leftOut: { alreadyAsked: 0, settled: 0, missing: 0, held: 0, notAskable: 0 },
+  leftOut: { alreadyAsked: 0, awaitingApproval: 0, settled: 0, missing: 0, held: 0, notAskable: 0 },
   batchId: "after1",
   ...over,
 });

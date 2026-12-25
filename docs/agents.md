@@ -94,7 +94,8 @@ library folder changes or a backup is restored. Scans saved while it was off or 
 never sent later. A database file put back outside the app is not noticed. Turning it off
 leaves queued requests; they can be cancelled separately.
 
-An assistant sees these requests as any others, with `batchOrigin` `after_scan`. No tool
+An assistant sees these requests as any others, with the `batchId` of the scan's group; that
+they follow a scan (`batchOrigin` `after_scan`) is said only in the app. No tool
 reads or changes the preference.
 
 ### Set up an assistant from the preview

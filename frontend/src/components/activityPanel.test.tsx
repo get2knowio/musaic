@@ -1099,7 +1099,7 @@ describe("research after a scan, in Activity (spec 019)", () => {
     current: true,
     research,
   });
-  const none = { alreadyAsked: 0, settled: 0, missing: 0, held: 0, notAskable: 0 };
+  const none = { alreadyAsked: 0, awaitingApproval: 0, settled: 0, missing: 0, held: 0, notAskable: 0 };
   const batch = (id: string, queued: number): BatchSummary => ({
     batchId: id,
     origin: "after_scan",
@@ -1137,7 +1137,7 @@ describe("research after a scan, in Activity (spec 019)", () => {
           state: "done",
           queued: 2,
           batchId: "after1",
-          leftOut: { alreadyAsked: 1, settled: 1, missing: 1, held: 1, notAskable: 2 },
+          leftOut: { alreadyAsked: 1, awaitingApproval: 3, settled: 1, missing: 1, held: 1, notAskable: 2 },
         },
       ],
       [batch("after1", 2)],
@@ -1145,7 +1145,8 @@ describe("research after a scan, in Activity (spec 019)", () => {
     const spy = vi.spyOn(qc, "invalidateQueries");
     expect(entry(0)).toHaveTextContent("2 sent to research after this scan");
     for (const words of [
-      "1 already asked or waiting for your approval",
+      "1 already asked,",
+      "3 waiting for your approval",
       "1 settled",
       "1 missing, removed or merged",
       "1 held by an unfinished save or conversion",

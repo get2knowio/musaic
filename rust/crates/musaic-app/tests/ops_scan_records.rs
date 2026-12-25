@@ -795,7 +795,7 @@ fn the_summary_and_the_records_carry_the_research_after_each_scan() {
     set(
         "state = 'done', waiting_reason = NULL, batch_id = 'b', queued = 3, \
          left_out_already_asked = 1, left_out_settled = 2, left_out_missing = 3, \
-         left_out_held = 4, left_out_not_askable = 5",
+         left_out_held = 4, left_out_not_askable = 5, left_out_awaiting = 6",
     );
     let done = summary(&app).research.unwrap();
     assert_eq!(
@@ -806,6 +806,7 @@ fn the_summary_and_the_records_carry_the_research_after_each_scan() {
         done.left_out,
         LeftOut {
             already_asked: 1,
+            awaiting_approval: 6,
             settled: 2,
             missing: 3,
             held: 4,

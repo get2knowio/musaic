@@ -792,7 +792,11 @@ fn a_question_is_not_asked_again_whatever_became_of_it() {
             "{state}: {row:?}"
         );
         let left = row.left_out;
-        assert_eq!(left.already_asked + left.settled, 1, "{state}: {row:?}");
+        assert_eq!(
+            left.already_asked + left.awaiting_approval + left.settled,
+            1,
+            "{state}: {row:?}"
+        );
         assert_eq!(w.requests().len(), 1, "{state}");
     }
 }
@@ -1047,6 +1051,171 @@ fn an_album_under_a_new_id_is_asked_about_once_under_it() {
         .query_row("SELECT album_id FROM delegated_work", [], |r| r.get(0))
         .unwrap();
     assert_eq!(id, "renamed");
+}
+
+/// Move an album's row to the id `new` and say so, as a rename of its folder
+/// does.
+fn rename(app: &App, old: &str, new: &str) {
+    let mut conn = musaic_db::open_connection(app.db_path()).unwrap();
+    let (path, name): (String, String) = conn
+        .query_row(
+            "SELECT path, dir_name FROM albums WHERE id = ?1",
+            [old],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    musaic_db::renames::rename_album_directory(&mut conn, old, new, &path, &name).unwrap();
+    app.bus().publish(&Event::AlbumRenamed {
+        old_album_id: old.into(),
+        new_album_id: new.into(),
+    });
+}
+
+/// The lookups are paced, so there is time for much else during them.
+#[test]
+fn an_album_renamed_during_the_lookups_is_still_asked_about() {
+    let w = World::on();
+    w.add(&[ONE, TWO]);
+    let app = w.app.clone();
+    let first = Arc::new(Mutex::new(None::<String>));
+    w.steps.then(move |p| {
+        if let DispatchPoint::Lookup(album) = p {
+            let mut first = first.lock().unwrap();
+            match first.as_deref() {
+                None => *first = Some(album.clone()),
+                Some("renamed") => {}
+                Some(earlier) => {
+                    rename(&app, earlier, "renamed");
+                    *first = Some("renamed".into());
+                }
+            }
+        }
+        true
+    });
+    let scan = w.scan();
+    let row = w.ended(&scan);
+    assert_eq!((row.queued, row.left_out.missing), (2, 0), "{row:?}");
+    assert_eq!(w.asked(), [ONE, TWO]);
+    assert_eq!(
+        w.count("SELECT COUNT(*) FROM delegated_work WHERE album_id='renamed'"),
+        1
+    );
+    w.steps.then(|_| true);
+}
+
+#[test]
+fn an_album_renamed_while_requests_are_made_is_still_asked_about() {
+    let w = World::on();
+    w.add(&[ONE, TWO]);
+    let app = w.app.clone();
+    w.steps.then(move |p| {
+        if *p == DispatchPoint::Queued(1) {
+            let other: Option<String> = musaic_db::open_connection(app.db_path())
+                .unwrap()
+                .query_row(
+                    "SELECT id FROM albums WHERE id <> 'renamed'
+                       AND id NOT IN (SELECT album_id FROM delegated_work)",
+                    [],
+                    |r| r.get(0),
+                )
+                .ok();
+            if let Some(other) = other {
+                rename(&app, &other, "renamed");
+            }
+        }
+        true
+    });
+    let scan = w.scan();
+    let row = w.ended(&scan);
+    assert_eq!((row.queued, row.left_out.missing), (2, 0), "{row:?}");
+    assert_eq!(w.asked(), [ONE, TWO]);
+    assert_eq!(w.batches(), 1);
+    w.steps.then(|_| true);
+}
+
+#[test]
+fn a_writer_that_starts_during_the_lookups_delays_it() {
+    let w = World::on();
+    w.add(&[ONE, TWO]);
+    let slot = Arc::new(Mutex::new(None));
+    let first = Arc::new(Mutex::new(None::<String>));
+    let (gate, held) = (w.app.gate().clone(), slot.clone());
+    w.steps.then(move |p| {
+        if let DispatchPoint::Lookup(album) = p {
+            let earlier = first.lock().unwrap().replace(album.clone());
+            if let Some(earlier) = earlier {
+                *held.lock().unwrap() = gate.album_slot(&[&earlier]);
+            }
+        }
+        true
+    });
+    let scan = w.scan();
+    until("the writer", || {
+        slot.lock().unwrap().is_some().then_some(())
+    });
+    w.passes();
+    assert_eq!(w.row(&scan).unwrap().state, State::Owed);
+    assert!(w.asked().is_empty());
+    slot.lock().unwrap().take();
+    assert_eq!(w.ended(&scan).queued, 2);
+}
+
+#[test]
+fn a_lapse_found_after_a_restart_ends_the_batch_too() {
+    let mut w = World::on();
+    w.add(&[ONE, TWO]);
+    let stopped = Arc::new(AtomicBool::new(false));
+    let flag = stopped.clone();
+    w.steps.then(move |p| {
+        let here = *p == DispatchPoint::Queued(1);
+        if here {
+            flag.store(true, Ordering::SeqCst);
+        }
+        !here
+    });
+    let scan = w.scan();
+    until("the stop", || stopped.load(Ordering::SeqCst).then_some(()));
+    w.disable();
+    w.restart();
+    let row = w.ended(&scan);
+    assert_eq!(
+        (row.reason, row.queued),
+        (Some(SkipReason::ConsentLapsed), 1)
+    );
+    // Else Activity would call the run unfinished for good.
+    until("the end of the batch", || {
+        (w.count("SELECT COUNT(*) FROM work_batches WHERE finished_at IS NOT NULL") == 1)
+            .then_some(())
+    });
+}
+
+/// An album that was asked about was not left out, whatever else about it
+/// has to wait.
+#[test]
+fn an_album_asked_about_is_not_counted_as_left_out() {
+    let w = World::on();
+    // One has a further finding, which waits until the album is identified.
+    w.add(&[ONE, TWO]);
+    let scan = w.scan();
+    let row = w.ended(&scan);
+    assert_eq!(row.queued, 2, "{row:?}");
+    assert_eq!(row.left_out, Default::default(), "{row:?}");
+}
+
+/// Nothing was asked before about an album its first lookup identified: the
+/// match waits for the collector.
+#[test]
+fn a_match_waiting_for_approval_is_not_called_already_asked() {
+    let w = World::on();
+    w.add(&[ONE]);
+    let scan = w.scan_then(|w| {
+        w.looked_up(ONE);
+        w.sql("UPDATE local_attempts SET outcome = 'matched'");
+    });
+    let row = w.ended(&scan);
+    assert_eq!((row.state, row.queued), (State::Done, 0), "{row:?}");
+    assert_eq!(row.left_out.already_asked, 0, "{row:?}");
+    assert_eq!(row.left_out.awaiting_approval, 1, "{row:?}");
 }
 
 #[test]

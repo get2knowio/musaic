@@ -110,7 +110,7 @@ describe("research after scans in Settings", () => {
       enable: () => {
         if (!first) return Response.json(afterScanStatus({ state: "on" }));
         first = false;
-        return new Response(JSON.stringify({ detail: { reason: "assistants_changed" } }), {
+        return new Response(JSON.stringify({ detail: "The assistants changed", reason: "assistants_changed" }), {
           status: 409,
           headers: { "content-type": "application/json" },
         });
@@ -122,6 +122,27 @@ describe("research after scans in Settings", () => {
     await within(dialog).findByText(/Other/);
     fireEvent.click(within(dialog).getByRole("button", { name: "Turn on" }));
     await waitFor(() => expect(sent.filter((s) => s.method === "POST").at(-1)!.body).toEqual({ assistantsFingerprint: "f2" }));
+  });
+
+  it("does not blame the assistants for another refusal", async () => {
+    setup({
+      status: [afterScanStatus()],
+      enable: () =>
+        new Response(JSON.stringify({ detail: "A restore is running" }), {
+          status: 409,
+          headers: { "content-type": "application/json" },
+        }),
+    });
+    const dialog = await open();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Turn on" }));
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent("It was not turned on: A restore is running");
+  });
+
+  it("asks for a library folder when only that is lacking", async () => {
+    setup({ status: [afterScanStatus({ canEnable: false })] });
+    await within(block()).findByText(/choose a library folder first/i);
+    expect(within(block()).queryByRole("button")).toBeNull();
   });
 
   it("turns off at once and points to cancelling what waits", async () => {

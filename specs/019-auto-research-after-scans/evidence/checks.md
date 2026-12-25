@@ -119,9 +119,9 @@ all. No test of its own covers that line.
 - **`leftOut.missing`** also counts removed and merged albums. The wire key stays; screen
   and contract say "missing, removed or merged".
 - **Only albums with no completed lookup** of their present inputs are looked up.
-- **`leftOut.alreadyAsked`** also counts a suggestion awaiting approval (seen in the real
-  app, where nothing had been asked before); the screen says "already asked or waiting for
-  your approval".
+- **`leftOut.alreadyAsked`** counted a suggestion awaiting approval too (seen in the real
+  app, where nothing had been asked before). Changed in review: that is a count of its own,
+  `leftOut.awaitingApproval`.
 
 Seen failing before the fix: `told_to_stay_offline_it_waits_without_trying`,
 `a_failing_service_is_not_given_new_tries_by_a_restart`. Passed from the start:

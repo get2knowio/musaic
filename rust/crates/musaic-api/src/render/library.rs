@@ -324,6 +324,7 @@ fn scan_research(r: Option<&ScanResearch>) -> Json {
         "leftOut",
         Json::obj([
             ("alreadyAsked", Json::from(left.already_asked)),
+            ("awaitingApproval", Json::from(left.awaiting_approval)),
             ("settled", Json::from(left.settled)),
             ("missing", Json::from(left.missing)),
             ("held", Json::from(left.held)),

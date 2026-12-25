@@ -157,10 +157,12 @@ impl AppStateBuilder {
         self.with(|b| b.on_restore(hook))
     }
 
-    /// [`AppBuilder::on_scan_album`].
+    /// [`AppBuilder::dispatch_hook`].
     pub fn dispatch_hook(self, hook: musaic_app::app::DispatchHook) -> Self {
         self.with(|b| b.dispatch_hook(hook))
     }
+
+    /// [`AppBuilder::on_scan_album`].
     pub fn on_scan_album(self, hook: musaic_services::scan::AlbumHook) -> Self {
         self.with(|b| b.on_scan_album(hook))
     }

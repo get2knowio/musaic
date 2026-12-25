@@ -30,7 +30,8 @@ function leftOutText(left: ScanResearch["leftOut"]): string {
   if (!left) return "";
   const parts = (
     [
-      [left.alreadyAsked, "already asked or waiting for your approval"],
+      [left.alreadyAsked, "already asked"],
+      [left.awaitingApproval, "waiting for your approval"],
       [left.settled, "settled"],
       [left.missing, "missing, removed or merged"],
       [left.held, "held by an unfinished save or conversion"],
@@ -69,20 +70,22 @@ export function scanResearchText(r: ScanResearch | undefined | null): string | n
  *  the requests are still queued. */
 export function scanResearchSentence(r: ScanResearch | undefined | null, waiting = 0): string | null {
   if (!r) return null;
+  const queued = r.queued ?? 0;
+  if (queued > 0 && (r.state === "done" || r.state === "skipped")) {
+    return waiting > 0
+      ? `${counted(waiting, "research request")} ${waiting === 1 ? "is" : "are"} waiting for an assistant.`
+      : `${counted(queued, "research request")} ${queued === 1 ? "was" : "were"} sent after this scan.`;
+  }
   switch (r.state) {
     case "owed":
       return "The new albums are waiting to be sent to research.";
-    case "done": {
-      const queued = r.queued ?? 0;
-      if (queued === 0) return "No new album needed to be sent to research.";
-      if (waiting > 0) {
-        return `${counted(waiting, "research request")} ${waiting === 1 ? "is" : "are"} waiting for an assistant.`;
-      }
-      return `${counted(queued, "research request")} ${queued === 1 ? "was" : "were"} sent after this scan.`;
-    }
+    case "done":
+      return Object.values(r.leftOut ?? {}).some((n) => n > 0)
+        ? "No new album was sent to research."
+        : "No new album needed to be sent to research.";
     case "skipped":
       return r.reason === "paused" || r.reason === "consent_lapsed"
-        ? "Research after scans is off or paused, so nothing was sent."
+        ? "Research after scans was turned off or paused, so nothing was sent."
         : null;
     case "none":
       return null;

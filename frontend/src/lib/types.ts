@@ -1325,8 +1325,16 @@ export interface ScanResearch {
   reason?: "off" | "paused" | "assistant_scan" | "scan_gone" | "consent_lapsed";
   /** Requests made. */
   queued?: number;
-  /** Albums left out, by why. `missing`: Missing, removed or merged. */
-  leftOut?: { alreadyAsked: number; settled: number; missing: number; held: number; notAskable: number };
+  /** Albums nothing was asked about, each under one reason. `missing`: Missing,
+   *  removed or merged. */
+  leftOut?: {
+    alreadyAsked: number;
+    awaitingApproval: number;
+    settled: number;
+    missing: number;
+    held: number;
+    notAskable: number;
+  };
   batchId?: string;
 }
 

@@ -56,8 +56,10 @@ function Body({ onClose }: { onClose: () => void }) {
     enable.mutate(status.assistantsFingerprint, {
       onSuccess: onClose,
       onError: (err) => {
-        // What was shown no longer holds: read it anew and ask again.
-        if (err instanceof ApiError && err.status === 409) {
+        // What was shown no longer holds: read it anew and ask again. Any other
+        // refusal (a restore running, no library folder) says so itself.
+        const reason = err instanceof ApiError ? (err.body as { reason?: unknown } | null)?.reason : null;
+        if (reason === "assistants_changed" || reason === "no_assistant") {
           setChanged(true);
           void query.refetch();
         }

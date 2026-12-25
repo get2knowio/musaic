@@ -18,7 +18,7 @@
 //! music file and approves nothing. A restore [suspends](Dispatcher::suspend)
 //! it; shutdown [stops](Dispatcher::stop_within) it.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
@@ -304,6 +304,33 @@ enum Looked {
     Stopped,
 }
 
+/// What the lookup step came to.
+enum Lookups {
+    /// Every album was looked up before, or used up its tries.
+    NoneNeeded,
+    /// Some were made, over as long as their pacing took.
+    Made,
+    Ended(Looked),
+}
+
+/// Why an album was left out; the first that applies is the one it is counted
+/// under.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Left {
+    AlreadyAsked,
+    AwaitingApproval,
+    Settled,
+    Missing,
+    Held,
+    NotAskable,
+}
+
+fn leave(left: &mut BTreeMap<String, Left>, album: &str, why: Left) {
+    left.entry(album.to_owned())
+        .and_modify(|w| *w = why.min(*w))
+        .or_insert(why);
+}
+
 struct Worker {
     shared: Arc<Shared>,
     /// The resolver over the background network path.
@@ -395,6 +422,9 @@ impl Worker {
             .to_string_lossy()
             .into_owned();
         for scan_id in scan_dispatches::skip_gone(&conn, &resolved, &app.now_iso())? {
+            if let Some(gone) = scan_dispatches::get(&conn, &scan_id)? {
+                end_batch(app, &conn, &gone)?;
+            }
             report(app, &scan_id);
         }
         let mut again: Option<Duration> = None;
@@ -431,6 +461,7 @@ impl Worker {
                 &app.now_iso(),
             )?
         {
+            end_batch(app, conn, row)?;
             report(app, &row.scan_id);
         }
         Ok(holds)
@@ -456,38 +487,60 @@ impl Worker {
         library: &str,
         row: &Dispatch,
     ) -> Result<Looked, OpError> {
+        loop {
+            // Lookups take minutes for many albums, in which one can be
+            // renamed, a save or a scan begin, or consent lapse: everything is
+            // read again after them, before anything is asked.
+            if let Some(looked) = self.step(app, conn, library, row)? {
+                return Ok(looked);
+            }
+        }
+    }
+
+    /// One try at `row` from what is stored now; `None` after lookups.
+    fn step(
+        &self,
+        app: &App,
+        conn: &Connection,
+        library: &str,
+        row: &Dispatch,
+    ) -> Result<Option<Looked>, OpError> {
         let scan_id = row.scan_id.as_str();
         if !self.consented(app, conn, library, row)? {
-            return Ok(Looked::Ended);
+            return Ok(Some(Looked::Ended));
         }
         let Some(record) = scan_commits::get(conn, scan_id)? else {
-            return Ok(Looked::Ended);
+            return Ok(Some(Looked::Ended));
         };
         let soon = self.timing.recheck;
         if app.scan().is_running() {
-            return Self::wait(app, conn, scan_id, None, soon);
+            return Self::wait(app, conn, scan_id, None, soon).map(Some);
         }
         let (checks, present) = app.ops().scan().checks_of(conn, &record)?;
         match checks.state {
-            CheckState::Running => return Self::wait(app, conn, scan_id, None, soon),
+            CheckState::Running => {
+                return Self::wait(app, conn, scan_id, None, soon).map(Some);
+            }
             // Only a retry changes this, and a retry wakes.
             CheckState::Incomplete => {
                 let why = Some(Waiting::ChecksIncomplete);
-                return Self::wait(app, conn, scan_id, why, self.timing.tick);
+                return Self::wait(app, conn, scan_id, why, self.timing.tick).map(Some);
             }
             CheckState::Final => {}
         }
         let new = scan_commits::albums(conn, scan_id, Kind::New)?;
         if writing(app, &new) {
-            return Self::wait(app, conn, scan_id, None, soon);
+            return Self::wait(app, conn, scan_id, None, soon).map(Some);
         }
-        if let Some(looked) = self.lookups(app, conn, library, row, &present)? {
-            return Ok(looked);
+        match self.lookups(app, conn, library, row, &present)? {
+            Lookups::NoneNeeded => {}
+            Lookups::Made => return Ok(None),
+            Lookups::Ended(looked) => return Ok(Some(looked)),
         }
         if stale(app, conn, &record, &present)? {
-            return Self::wait(app, conn, scan_id, None, soon);
+            return Self::wait(app, conn, scan_id, None, soon).map(Some);
         }
-        self.ask(app, conn, library, row, &record, &new)
+        self.ask(app, conn, library, row, &record, &new).map(Some)
     }
 
     /// The present albums of `present` that nothing holds and that have no
@@ -521,8 +574,7 @@ impl Worker {
         Ok(out)
     }
 
-    /// Look up what was never looked up. `None` when there is nothing left to
-    /// wait for.
+    /// Look up what was never looked up.
     fn lookups(
         &self,
         app: &App,
@@ -530,7 +582,7 @@ impl Worker {
         library: &str,
         row: &Dispatch,
         present: &[String],
-    ) -> Result<Option<Looked>, OpError> {
+    ) -> Result<Lookups, OpError> {
         let scan_id = row.scan_id.as_str();
         let mut need = Vec::new();
         for (album, digest) in self.never_looked_up(app, conn, present)? {
@@ -539,12 +591,13 @@ impl Worker {
             }
         }
         if need.is_empty() {
-            return Ok(None);
+            return Ok(Lookups::NoneNeeded);
         }
         let incomplete = Some(Waiting::LookupsIncomplete);
         // Told to stay off the network: nothing is tried.
         if !app.0.checks_online {
-            return Self::wait(app, conn, scan_id, incomplete, self.timing.tick).map(Some);
+            return Self::wait(app, conn, scan_id, incomplete, self.timing.tick)
+                .map(Lookups::Ended);
         }
         let offline_for = self
             .shared
@@ -553,7 +606,7 @@ impl Worker {
             .map(|at| at.saturating_duration_since(Instant::now()))
             .filter(|left| !left.is_zero());
         if let Some(left) = offline_for {
-            return Self::wait(app, conn, scan_id, incomplete, left).map(Some);
+            return Self::wait(app, conn, scan_id, incomplete, left).map(Lookups::Ended);
         }
         // When the first of the albums still to try may be tried.
         let mut next: Option<Instant> = None;
@@ -566,16 +619,17 @@ impl Worker {
                 continue;
             }
             if self.shared.interrupted() {
-                return Ok(Some(Looked::Stopped));
+                return Ok(Lookups::Ended(Looked::Stopped));
             }
             if !self.consented(app, conn, library, row)? {
-                return Ok(Some(Looked::Ended));
+                return Ok(Lookups::Ended(Looked::Ended));
             }
             if app.scan().is_running()
                 || app.gate().snapshot().1
                 || writing(app, std::slice::from_ref(&album))
             {
-                return Self::wait(app, conn, scan_id, None, self.timing.recheck).map(Some);
+                return Self::wait(app, conn, scan_id, None, self.timing.recheck)
+                    .map(Lookups::Ended);
             }
             if scan_dispatches::set_waiting(
                 conn,
@@ -586,14 +640,14 @@ impl Worker {
                 report(app, scan_id);
             }
             if !self.reach(DispatchPoint::Lookup(album.clone())) {
-                return Ok(Some(Looked::Stopped));
+                return Ok(Lookups::Ended(Looked::Stopped));
             }
             self.parts.resolver.invalidate(Some(&album));
             let answered = self
                 .parts
                 .resolve_checked(conn, Some(library), &album, "", false);
             if self.shared.interrupted() {
-                return Ok(Some(Looked::Stopped));
+                return Ok(Lookups::Ended(Looked::Stopped));
             }
             let attempt = local_attempts::for_digest(conn, &album, &digest)?;
             if attempt
@@ -612,12 +666,12 @@ impl Worker {
             if attempt.is_some_and(|a| a.reason == Some(FailReason::Offline)) {
                 let pause = self.timing.retry;
                 self.shared.retries().offline_until = Some(Instant::now() + pause);
-                return Self::wait(app, conn, scan_id, incomplete, pause).map(Some);
+                return Self::wait(app, conn, scan_id, incomplete, pause).map(Lookups::Ended);
             }
             let Some(failures) =
                 scan_dispatches::add_lookup_failure(conn, scan_id, &album, &digest)?
             else {
-                return Ok(Some(Looked::Ended));
+                return Ok(Lookups::Ended(Looked::Ended));
             };
             if failures < TRIES {
                 let at = Instant::now() + self.timing.retry * 4u32.pow(failures - 1);
@@ -628,9 +682,9 @@ impl Worker {
         match next {
             Some(at) => {
                 let left = at.saturating_duration_since(Instant::now());
-                Self::wait(app, conn, scan_id, incomplete, left).map(Some)
+                Self::wait(app, conn, scan_id, incomplete, left).map(Lookups::Ended)
             }
-            None => Ok(None),
+            None => Ok(Lookups::Made),
         }
     }
 
@@ -676,34 +730,23 @@ impl Worker {
         // are done, whatever has become of them.
         let done: HashSet<(String, String)> =
             db::asked_in_batch(conn, &batch.id)?.into_iter().collect();
-        let done_albums: HashSet<&str> = done.iter().map(|(a, _)| a.as_str()).collect();
         let read =
             crate::ops::research::read(app, conn, library, Some(new), Equivalence::Question)?;
 
-        let mut albums: [BTreeSet<String>; 5] = Default::default();
-        let [asked, settled, missing, held, not_askable] = &mut albums;
-        // `missing` is every new album that is no longer there to ask about:
+        let mut left: BTreeMap<String, Left> = BTreeMap::new();
+        // `Missing` is every new album that is no longer there to ask about:
         // Missing now, removed, or merged into another since the scan.
         let listed: HashSet<&str> = read.albums.iter().map(|(a, _)| a.id.as_str()).collect();
-        missing.extend(
-            new.iter()
-                .filter(|id| !listed.contains(id.as_str()))
-                .cloned(),
-        );
+        for id in new.iter().filter(|id| !listed.contains(id.as_str())) {
+            leave(&mut left, id, Left::Missing);
+        }
         for (album, classified) in &read.albums {
             for e in &classified.excluded {
-                let ours = match e.kind {
-                    Some(kind) => done.contains(&(album.id.clone(), kind.request_kind().into())),
-                    None => done_albums.contains(album.id.as_str()),
-                };
-                if ours {
-                    continue;
-                }
-                let group = match e.reason {
-                    Reason::AwaitingApproval => &mut *asked,
-                    Reason::Settled => &mut *settled,
-                    Reason::Missing => &mut *missing,
-                    Reason::Held => &mut *held,
+                let why = match e.reason {
+                    Reason::AwaitingApproval => Left::AwaitingApproval,
+                    Reason::Settled => Left::Settled,
+                    Reason::Missing => Left::Missing,
+                    Reason::Held => Left::Held,
                     // Named one by one: a new reason has to be counted
                     // somewhere on purpose.
                     Reason::RejectedRelease
@@ -712,9 +755,9 @@ impl Worker {
                     | Reason::Ignored
                     | Reason::WaitingForIdentification
                     | Reason::Duplicates
-                    | Reason::LayoutOnly => &mut *not_askable,
+                    | Reason::LayoutOnly => Left::NotAskable,
                 };
-                group.insert(album.id.clone());
+                leave(&mut left, &album.id, why);
             }
         }
 
@@ -754,22 +797,23 @@ impl Worker {
                     }
                     Ok(Once::ThisBatch) => {}
                     Ok(Once::AlreadyAsked) => {
-                        asked.insert(album.id.clone());
+                        leave(&mut left, &album.id, Left::AlreadyAsked);
                     }
                     Ok(Once::OtherEpoch) => return Ok(Looked::Waits(self.timing.recheck)),
                     Ok(Once::NotOwed) => {
+                        db::finish_batch(conn, &batch.id, crate::agent::delegation::now_ms(app))?;
                         crate::agent::delegation::publish_pending(app, conn);
                         return Ok(Looked::Ended);
                     }
                     Err(AskError::Missing) => {
-                        missing.insert(album.id.clone());
+                        leave(&mut left, &album.id, Left::Missing);
                     }
                     Err(AskError::Failed(e)) => {
                         app.log().error(
                             LOG_TARGET,
                             &format!("album {} could not be asked about: {e:?}", album.id),
                         );
-                        not_askable.insert(album.id.clone());
+                        leave(&mut left, &album.id, Left::NotAskable);
                     }
                 }
             }
@@ -778,13 +822,26 @@ impl Worker {
             if !self.reach(DispatchPoint::Finishing) {
                 return Ok(Looked::Stopped);
             }
+            // One renamed meanwhile was asked for under an id it no longer has.
+            let listed_now = scan_commits::albums(conn, scan_id, Kind::New)?;
+            if listed_now.iter().any(|id| !new.contains(id)) {
+                crate::agent::delegation::publish_pending(app, conn);
+                return Ok(Looked::Waits(self.timing.recheck));
+            }
+            // An album that was asked about was not left out, whatever else
+            // about it has to wait.
+            for (album, _) in db::asked_in_batch(conn, &batch.id)? {
+                left.remove(&album);
+            }
+            let count = |why: Left| left.values().filter(|w| **w == why).count();
             let left_out = LeftOut {
-                already_asked: asked.len(),
-                settled: settled.len(),
+                already_asked: count(Left::AlreadyAsked),
+                awaiting_approval: count(Left::AwaitingApproval),
+                settled: count(Left::Settled),
                 // A removed album's row left the record too.
-                missing: missing.len() + record.counts.new.saturating_sub(new.len()),
-                held: held.len(),
-                not_askable: not_askable.len(),
+                missing: count(Left::Missing) + record.counts.new.saturating_sub(new.len()),
+                held: count(Left::Held),
+                not_askable: count(Left::NotAskable),
             };
             if scan_dispatches::finish(conn, scan_id, &left_out, &app.now_iso())? {
                 report(app, scan_id);
@@ -800,6 +857,15 @@ fn report(app: &App, scan_id: &str) {
     app.bus().publish(&Event::ScanResearchChanged {
         scan_id: scan_id.to_owned(),
     });
+}
+
+/// The run that made `row`'s batch is over: without this one stopped part-way
+/// would be shown as unfinished for good.
+fn end_batch(app: &App, conn: &Connection, row: &Dispatch) -> Result<(), OpError> {
+    if let Some(batch) = &row.batch_id {
+        db::finish_batch(conn, batch, crate::agent::delegation::now_ms(app))?;
+    }
+    Ok(())
 }
 
 fn log(app: &Weak<AppInner>, line: &str) {

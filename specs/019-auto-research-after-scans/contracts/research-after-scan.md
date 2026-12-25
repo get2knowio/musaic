@@ -10,11 +10,12 @@ All routes are desktop routes under the launch gate; each is one operation (rule
 | `POST /api/research/after-scan/cancel-waiting` `{scanId?}` | `research.after_scan_cancel_waiting` | `{cancelled}`; only queued requests of `after_scan` batches |
 
 Scan summary and records gain `research`: `{state: "none"|"owed"|"done"|"skipped",
-waitingReason?, reason?, queued?, leftOut?: {alreadyAsked, settled, missing, held,
-notAskable}, batchId?}`. `leftOut.missing` counts the scan's new albums that are Missing,
+waitingReason?, reason?, queued?, leftOut?: {alreadyAsked, awaitingApproval, settled,
+missing, held, notAskable}, batchId?}`. `leftOut.missing` counts the scan's new albums that are Missing,
 removed or merged into another album by the time of dispatch, and is named so on screen.
-`leftOut.alreadyAsked` also counts albums with a suggestion waiting for the collector's
-approval, and is named so too.
+`leftOut.awaitingApproval` counts albums with a match, tags, a cover or an answer waiting for
+the collector's approval. An album is counted once, under the first reason that applies, and
+not at all when the dispatch asked anything about it.
 
 Work summaries' `batchOrigin` gains `after_scan`, with `scanId`.
 

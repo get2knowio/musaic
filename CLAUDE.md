@@ -174,7 +174,7 @@ the synthetic library).
   `v16-empty.db`, `v16-synthetic-offline.db`, and `v20-jobs.db`, `v22-jobs.db`,
   `v23-jobs.db` (synthetic old job rows in every status and type, made by the ignored
   generator `musaic-db/tests/make_job_fixtures.rs`) and `v24-library.db` (written by a
-  v24 build, for the v25 migration), `v25-research.db` (for the v26 migration), `v26-pairings.db` (for the v27 migration) `v27-scans.db` (for the v28 migration) and `v28-research.db` (for the v29 migration); see `rust/testdata/db/README.md`.
+  v24 build, for the v25 migration), `v25-research.db` (for the v26 migration), `v26-pairings.db` (for the v27 migration), `v27-scans.db` (for the v28 migration) and `v28-research.db` (for the v29 migration); see `rust/testdata/db/README.md`.
 - **Private tier**: recorded third-party API answers and data derived from a real music
   library are not in this repository. Tests that need them look in
   `$MUSAIC_PRIVATE_TESTDATA` (or `../private-testdata` next to `rust/` when the variable

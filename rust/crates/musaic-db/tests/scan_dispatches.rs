@@ -200,6 +200,7 @@ fn a_row_goes_from_owed_to_done_and_never_back() {
     );
     let left = LeftOut {
         already_asked: 1,
+        awaiting_approval: 6,
         settled: 2,
         missing: 3,
         held: 4,

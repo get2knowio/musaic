@@ -317,11 +317,18 @@ describe("the sentence about research after the scan (spec 019)", () => {
     );
     expect(detail({ research: research(), researchWaiting: 0 })).toContain("2 research requests were sent after this scan.");
     expect(detail({ research: research({ queued: 0 }) })).toContain("No new album needed to be sent to research.");
+    // One that could not be asked about may well have needed it.
+    const leftOut = { ...research().leftOut!, notAskable: 1 };
+    expect(detail({ research: research({ queued: 0, leftOut }) })).toContain("No new album was sent to research.");
     for (const reason of ["paused", "consent_lapsed"] as const) {
       expect(detail({ research: research({ state: "skipped", reason, queued: 0 }) })).toContain(
-        "Research after scans is off or paused, so nothing was sent.",
+        "Research after scans was turned off or paused, so nothing was sent.",
       );
     }
+    // Stopped part-way: what was sent stays sent.
+    const partly = detail({ research: research({ state: "skipped", reason: "consent_lapsed", queued: 1 }), researchWaiting: 1 });
+    expect(partly).toContain("1 research request is waiting for an assistant.");
+    expect(partly).not.toContain("nothing was sent");
     for (const f of [research(), research({ state: "owed", queued: 0 })]) {
       expect(detail({ research: f, researchWaiting: 2 })).not.toMatch(/being (worked|researched)/i);
     }

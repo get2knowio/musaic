@@ -17,6 +17,7 @@ CREATE TABLE scan_dispatches (
     queued                  INTEGER NOT NULL DEFAULT 0,
     -- Albums left out, by why.
     left_out_already_asked  INTEGER NOT NULL DEFAULT 0,
+    left_out_awaiting       INTEGER NOT NULL DEFAULT 0,
     left_out_settled        INTEGER NOT NULL DEFAULT 0,
     left_out_missing        INTEGER NOT NULL DEFAULT 0,
     left_out_held           INTEGER NOT NULL DEFAULT 0,
