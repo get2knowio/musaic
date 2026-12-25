@@ -134,12 +134,14 @@ pub fn state(
 ) -> Result<ScanChecks, musaic_db::Error> {
     let mut incomplete = Vec::new();
     let mut running = false;
-    // A run stopped to make way for other work is run again: it says nothing.
-    let interrupted = CheckError::Interrupted.to_string();
+    // A run that was stopped, to make way for other work or by who asked for
+    // it, says nothing about the albums: what ran before it stands.
+    let stopped = [CheckError::Interrupted, CheckError::Cancelled].map(|e| e.to_string());
+    let stopped = stopped.each_ref().map(String::as_str);
     let runs: Vec<(EndedRun, Option<HashSet<String>>)> = if albums.is_empty() {
         Vec::new()
     } else {
-        findings::ended_runs_after(conn, at.library_path, at.after_run_id, &interrupted)?
+        findings::ended_runs_after(conn, at.library_path, at.after_run_id, &stopped)?
             .into_iter()
             .map(|r| {
                 let list = serde_json::from_str(&r.scope).ok();

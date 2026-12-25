@@ -265,7 +265,7 @@ fn a_column_a_row_never_held_is_no_change() {
     t.c()
         .execute(
             "UPDATE albums SET sample_rate = NULL, bits_per_sample = NULL, channels = NULL, \
-             track_numbers_json = NULL",
+             track_numbers_json = NULL, track_artists_json = NULL",
             [],
         )
         .unwrap();
@@ -352,6 +352,42 @@ fn an_adopted_folder_is_neither_new_nor_changed() {
     // The first scan's record follows the row.
     let first = scan_commits::list(t.c()).unwrap().pop().unwrap();
     assert_eq!(t.list(&first.id, Kind::New), ids(&["new"]));
+}
+
+/// A folder respelled since a build whose parser read its name differently:
+/// the stored fields are named under the id the row had.
+#[test]
+fn an_adopted_folder_whose_name_is_read_differently_now_is_not_changed() {
+    let mut t = T::new();
+    let old = album("old");
+    t.save(std::slice::from_ref(&old));
+    let new = with(album("new"), |a| {
+        a.path = old.path.to_uppercase();
+        a.dir_name = old.dir_name.to_uppercase();
+        a.sample_track = format!("{}/01.flac", a.path);
+        a.title = Some("OLD".into());
+        a.dir_album = Some("OLD".into());
+        a.disc_number = Some(2);
+    });
+    let adoption = Adoption {
+        old_id: "old".into(),
+        old_path: old.path.clone(),
+        new_id: "new".into(),
+        new_path: new.path.clone(),
+        new_dir_name: new.dir_name.clone(),
+    };
+    let r = albums::save_snapshot_keeping(
+        t.db.connection_mut(),
+        LIB,
+        NOW,
+        NOW,
+        &[new],
+        &[adoption],
+        &HashSet::new(),
+        &HashSet::from(["old".to_string()]),
+    )
+    .unwrap();
+    assert_eq!(r.counts, Counts::default());
 }
 
 /// A row of a kept album gets no kind (another operation is writing it).

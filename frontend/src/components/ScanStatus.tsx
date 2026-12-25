@@ -9,9 +9,11 @@ import { CheckCircle2, Loader2, RotateCcw, TriangleAlert, X } from "lucide-react
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 
+import { useQueryClient } from "@tanstack/react-query";
+
 import { useChecks } from "@/hooks/useChecks";
 import { useCheckSweepStatus } from "@/hooks/useCheckSweepStatus";
-import { useReviewSnapshot } from "@/hooks/useReviewSnapshot";
+import { readReviewFromNow, useReviewSnapshot } from "@/hooks/useReviewSnapshot";
 import { checkScanStatus } from "@/hooks/useScanFollower";
 import { useScanAlbums, useScanSummary } from "@/hooks/useScanRecords";
 import { retryScanChecks } from "@/lib/api";
@@ -22,6 +24,7 @@ import { cancelRunningScan, useScanActivity } from "@/lib/scanActivity";
 import { startScan } from "@/lib/scanSession";
 import { shownStatus, type ScanFound, type ShownScanStatus } from "@/lib/scanStatus";
 import { reviewUrl } from "@/lib/reviewLinks";
+import type { ScanCheckState } from "@/lib/types";
 
 const DISMISSED_KEY = "mm.library.dismissedScan";
 
@@ -69,8 +72,33 @@ function useDismissedScans() {
 
 export interface ShownScan extends ShownScanStatus {
   dismiss: () => void;
-  /** The record, or its albums, are still being read. */
+  /** The record, its albums or their items in Review are still being read. */
   pending: boolean;
+}
+
+/**
+ * Whether the held Review holds what the checks of this scan found. The summary
+ * says that they ended before Review has been read again (that rests between
+ * reads), and a count called final must not change after. What is found settled
+ * on opening the page is taken as it is.
+ */
+function useReviewCaughtUp(scanId: string | null, state: ScanCheckState | undefined): boolean {
+  const qc = useQueryClient();
+  const now = scanId && state ? `${scanId}:${state}` : null;
+  const [seen, setSeen] = useState<string | null>(null);
+  if (now !== null && now !== seen && (seen === null || state === "running")) setSeen(now);
+  const caughtUp = now === null || seen === null || state === "running" || now === seen;
+  useEffect(() => {
+    if (caughtUp) return;
+    let live = true;
+    void readReviewFromNow(qc).then(() => {
+      if (live) setSeen(now);
+    });
+    return () => {
+      live = false;
+    };
+  }, [qc, now, caughtUp]);
+  return caughtUp;
 }
 
 export function useScanStatus(input: {
@@ -111,12 +139,16 @@ export function useScanStatus(input: {
       : scanNew?.state === "ok" && review.snapshot && only
         ? matchingAlbums(review.snapshot.albums, review.snapshot.groups, { kind: "all" }, only).length
         : null;
+  const caughtUp = useReviewCaughtUp(
+    scan && !scan.firstScan && scan.counts.new > 0 ? scan.id : null,
+    scanChecks?.state,
+  );
   const found: ScanFound | null =
     scan && scanChecks && latest && !behind
       ? {
           scan,
           latestId: latest.id,
-          state: scanChecks.state,
+          state: caughtUp ? scanChecks.state : "running",
           unfinished: scanChecks.incomplete.map(
             (i) => checks?.find((c) => c.meta.id === i.check)?.meta.label ?? i.check,
           ),
@@ -140,7 +172,7 @@ export function useScanStatus(input: {
   });
   return {
     ...shown,
-    pending: (behind && !summary.isError && (latest ? true : summary.isFetching)) || scanNew?.state === "loading",
+    pending: (behind && !summary.isError && (latest ? true : summary.isFetching)) || scanNew?.state === "loading" || !caughtUp,
     dismiss: () => {
       clearFirstScan();
       if (shown.dismissIds) dismissScans(shown.dismissIds);

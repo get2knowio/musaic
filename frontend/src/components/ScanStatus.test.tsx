@@ -317,6 +317,7 @@ function serveRecords(answer: () => ScanSummaryResponse, retry: () => Response =
         if (u === "/api/scan/summary") return Response.json(answer());
         return Response.json({ scanId: "s1", kind: "new", albumIds: ["a0", "a1"] });
       }
+      if (u === "/api/review") return Response.json(withAlbums(1));
       return base(url, init);
     }),
   );
@@ -421,5 +422,38 @@ describe("ScanStatus with the scan's record", () => {
     await act(() => view.client.invalidateQueries({ queryKey: ["scan-summary"] }));
     expect(heard).toEqual([]);
     observer.disconnect();
+  });
+
+  it("is final only once Review has been read after the checks ended", async () => {
+    let answer = summaryOf({ checks: { state: "running", incomplete: [] } });
+    let held: ReviewSnapshot = snapshot();
+    let release: () => void = () => {};
+    let gate: Promise<void> = Promise.resolve();
+    serveRecords(() => answer);
+    const scan = fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (String(url) !== "/api/review") return scan(url, init);
+        await gate;
+        return Response.json(held);
+      }),
+    );
+    const view = mountWithFinding();
+    act(() => void view.client.setQueryData(["review"], snapshot()));
+    await waitFor(() => expect(region()).toHaveTextContent("none needs review so far"));
+
+    // The checks end, and what they found is not in the Review held.
+    gate = new Promise((r) => (release = r));
+    held = { ...withAlbums(1), revision: 1_000 };
+    answer = summaryOf();
+    await act(() => view.client.invalidateQueries({ queryKey: ["scan-summary"] }));
+    await act(() => new Promise<void>((r) => setTimeout(r, 20)));
+    expect(region()).toHaveTextContent("none needs review so far");
+    expect(announcer()).not.toHaveTextContent(/none needs review(?! so far)/);
+
+    await act(async () => release());
+    await waitFor(() => expect(region()).toHaveTextContent("2 new albums · 1 needs review · 1 changed"));
+    await waitFor(() => expect(announcer()).toHaveTextContent("1 needs review · 1 changed"));
   });
 });

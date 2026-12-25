@@ -134,19 +134,20 @@ pub struct EndedRun {
 }
 
 /// The ended runs over `library_path` after run `after_id`, newest first,
-/// leaving out the ones that failed with `skipped_error`.
+/// leaving out the ones that failed with one of `skipped_errors`.
 pub fn ended_runs_after(
     conn: &Connection,
     library_path: &str,
     after_id: i64,
-    skipped_error: &str,
+    skipped_errors: &[&str],
 ) -> Result<Vec<EndedRun>> {
+    let skipped = serde_json::Value::from(skipped_errors.to_vec()).to_string();
     let mut stmt = conn.prepare(
         "SELECT check_id, started_at, status, scope, unevaluated_json FROM check_runs \
          WHERE id > ?1 AND library_path = ?2 AND status <> 'running' \
-         AND ifnull(error, '') <> ?3 ORDER BY id DESC",
+         AND ifnull(error, '') NOT IN (SELECT value FROM json_each(?3)) ORDER BY id DESC",
     )?;
-    let rows = stmt.query_map(params![after_id, library_path, skipped_error], |r| {
+    let rows = stmt.query_map(params![after_id, library_path, skipped], |r| {
         Ok(EndedRun {
             check_id: r.get(0)?,
             started_at: r.get(1)?,

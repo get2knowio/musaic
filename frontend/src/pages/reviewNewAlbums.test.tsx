@@ -6,8 +6,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 
-import { albumRow, findingItem, groupRow, requestItem, snapshot } from "@/test/reviewSnapshot";
-import { heading, renderReview, rowIds, where, type HarnessOptions } from "@/test/reviewHarness";
+import { albumRow, findingItem, findingsOf, groupRow, requestItem, snapshot } from "@/test/reviewSnapshot";
+import { heading, itemKeys, renderReview, rowIds, where, type HarnessOptions } from "@/test/reviewHarness";
 import { newInScan } from "@/lib/scanSummary";
 
 const AT = "2026-05-03T10:00:00Z";
@@ -114,4 +114,43 @@ describe("Review limited to a scan", () => {
     expect(where()).toBe("/review");
     expect(rowIds()).toContain("old1");
   });
+
+  const ignored = [
+    { ...findingsOf(backlog())[0]!, id: 21, album_id: "old1", summary: "ignored of old1", ignored_at: AT },
+    { ...findingsOf(backlog())[0]!, id: 22, album_id: "new1", summary: "ignored of new1", ignored_at: AT },
+  ];
+  const itemIds = () => itemKeys().filter((k) => k === "finding:21" || k === "finding:22");
+
+  it("limits the ignored findings too", async () => {
+    const h = open();
+    await listed();
+    h.qc.setQueryData(["findings", "ignored"], ignored);
+    h.navigate("/review?show=ignored&scan=s1");
+    await waitFor(() => expect(itemIds()).toEqual(["finding:22"]));
+    expect(screen.getByRole("heading", { name: /^Ignored findings/ }).parentElement).toHaveTextContent("1");
+  });
+
+  it("lists no ignored finding when the scan is gone, only the reset", async () => {
+    const h = renderReview(backlog(), {
+      answers: { [ALBUMS]: Response.json({ detail: "gone", code: "scan_gone" }, { status: 410 }) },
+    });
+    h.qc.setQueryData(["findings", "ignored"], ignored);
+    h.navigate("/review?show=ignored&scan=s1");
+    await screen.findByRole("button", { name: "Reset filters" });
+    expect(itemIds()).toEqual([]);
+  });
+
+  it("says when the scan's albums could not be read, with a retry", async () => {
+    const answer: Record<string, unknown> = {
+      ...answers(["new1"]),
+      [ALBUMS]: Response.json({ detail: "boom" }, { status: 500 }),
+    };
+    renderReview(backlog(), { url: "/review?scan=s1", answers: answer });
+    const retry = await screen.findByRole("button", { name: "Retry this scan's albums" }, { timeout: 8000 });
+    expect(rowIds()).toEqual([]);
+    expect(screen.queryByText("No new album from this scan needs you.")).toBeNull();
+    answer[ALBUMS] = { scanId: "s1", kind: "new", albumIds: ["new1"] };
+    fireEvent.click(retry);
+    await listed();
+  }, 15_000);
 });

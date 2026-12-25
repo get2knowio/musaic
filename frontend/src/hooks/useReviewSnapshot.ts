@@ -31,6 +31,14 @@ export function refreshReview(qc: QueryClient): void {
   refreshSteadily(qc, REVIEW_QUERY_KEY);
 }
 
+/** Resolves once a read that began after this call has ended (or failed). One
+ *  already running may be older: it is let finish and another follows. */
+export async function readReviewFromNow(qc: QueryClient): Promise<void> {
+  const read = () => qc.refetchQueries({ queryKey: REVIEW_QUERY_KEY }, { cancelRefetch: false });
+  if (qc.isFetching({ queryKey: REVIEW_QUERY_KEY }) > 0) await read();
+  await read();
+}
+
 export interface ReviewRead {
   /** The last snapshot taken; absent until one was read. */
   snapshot: ReviewSnapshot | undefined;

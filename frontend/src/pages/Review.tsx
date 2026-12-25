@@ -18,7 +18,7 @@ import ResearchAllDialog, { type ResearchRequest } from "@/components/ResearchAl
 import { useAgentApprovals } from "@/hooks/useAgents";
 import { useAlbumsSnapshot } from "@/hooks/useAlbumsSnapshot";
 import { useMatchingAlbums } from "@/hooks/useMatchingAlbums";
-import { useScanAlbums, useScanRecords } from "@/hooks/useScanRecords";
+import { useScanAlbums, useScanAlbumsRead, useScanRecords } from "@/hooks/useScanRecords";
 import { newInScan } from "@/lib/scanSummary";
 import { useChecks, useFindings, useIgnoredFindings } from "@/hooks/useChecks";
 import { useCleanupMode } from "@/hooks/useCleanupMode";
@@ -306,6 +306,7 @@ export default function ReviewPage() {
   // said which they are.
   const scanId = params.get("scan") || null;
   const scanAlbums = useScanAlbums(scanId);
+  const scanAlbumsQ = useScanAlbumsRead(scanId);
   const only = useMemo(() => scanLimit(scanId, scanAlbums), [scanId, scanAlbums]);
   const records = useScanRecords(scanId !== null);
   const committedAt = records.data?.records?.find((r) => r.id === scanId)?.committedAt;
@@ -486,6 +487,7 @@ export default function ReviewPage() {
   // on request; all of them have a view of their own.
   const showIgnored = view.kind === "inbox" && view.filter.kind === "check" && params.get("ignored") === "1";
   const ignoredQ = useIgnoredFindings(showIgnored || view.kind === "ignored");
+  const ignoredFindings = (ignoredQ.data ?? []).filter((f) => !only || (!!f.album_id && only.has(f.album_id)));
 
   // ---- asking an assistant ----
   // A filter's action needs the lists that say what the address names.
@@ -594,7 +596,7 @@ export default function ReviewPage() {
   );
   // Ignored findings are rows too, though not rows of the inbox.
   const ignoredKeys =
-    showIgnored || view.kind === "ignored" ? (ignoredQ.data ?? []).map((f) => `finding:${f.id}`) : [];
+    showIgnored || view.kind === "ignored" ? ignoredFindings.map((f) => `finding:${f.id}`) : [];
   const returnedItem =
     returned?.view === key &&
     returned.item !== null &&
@@ -796,6 +798,7 @@ export default function ReviewPage() {
     { label: "the review list", state: review.state, retry: review.retry, retrying: review.retrying },
     source("findings", findingsQ),
     source("assistant requests", approvalsQ),
+    ...(scanId && scanAlbums?.state !== "gone" ? [source("this scan's albums", scanAlbumsQ)] : []),
     ...(checkParam ? [source("checks", checksQ)] : []),
     ...(album ? [source("albums", albumsQ)] : []),
     ...(linkedJobId && !jobsById.has(linkedJobId) ? [source("delegated work", workQ)] : []),
@@ -817,7 +820,7 @@ export default function ReviewPage() {
     .filter(Boolean)
     .join(" · ");
   const albumsText =
-    filtered && !stale && filter.kind !== "approvals"
+    filtered && !stale && (!only || scanAlbums?.state === "ok") && filter.kind !== "approvals"
       ? `${atLeastText}${rows.length} of ${count(total, "album")} · ${filterName}`
       : total > 0
         ? `${atLeastText}${count(total, "album")} ${total === 1 && !atLeast ? "needs" : "need"} you`
@@ -1100,17 +1103,30 @@ export default function ReviewPage() {
     }
   };
 
+  // Where nothing can be listed: the address names something gone, or what it
+  // needs is not known.
+  let unlisted: React.ReactNode = null;
+  if (stale) {
+    unlisted = (
+      <div role="status" className="rounded-md border border-warn/40 bg-warn-soft px-4 py-4 text-sm">
+        <p className="text-fg-2">This link points to {scope.stale.map((n) => STALE_WHAT[n]).join(" and ")}.</p>
+        <button type="button" onClick={reset} className={`mt-3 ${QUIET_BUTTON} bg-panel`}>
+          Reset filters
+        </button>
+      </div>
+    );
+  } else if (scope.kind === "loading") {
+    unlisted = <Quiet>Loading…</Quiet>;
+  } else if (scanAlbums?.state === "unavailable") {
+    unlisted = <Empty title="Which albums this scan added isn't known.">{everythingButton}</Empty>;
+  }
+
   const inboxDetail = () => {
     const check = filter.kind === "check" ? checksById.get(filter.id) : undefined;
     const title = filter.kind === "check" ? checkLabel(filter.id) : FILTER_TITLE[filter.kind];
     const ignored =
       filter.kind === "check" && showIgnored
-        ? (ignoredQ.data ?? []).filter(
-            (f) =>
-              f.check_id === filter.id &&
-              (!album || f.album_id === album) &&
-              (!only || (!!f.album_id && only.has(f.album_id))),
-          )
+        ? ignoredFindings.filter((f) => f.check_id === filter.id && (!album || f.album_id === album))
         : [];
     const clearFailed =
       filter.kind === "failed" && !album && !scanId && !scope.job && !stale ? clearableFailed : 0;
@@ -1129,19 +1145,8 @@ export default function ReviewPage() {
           : 0,
     });
 
-    let body: React.ReactNode;
-    if (stale) {
-      body = (
-        <div role="status" className="rounded-md border border-warn/40 bg-warn-soft px-4 py-4 text-sm">
-          <p className="text-fg-2">This link points to {scope.stale.map((n) => STALE_WHAT[n]).join(" and ")}.</p>
-          <button type="button" onClick={reset} className={`mt-3 ${QUIET_BUTTON} bg-panel`}>
-            Reset filters
-          </button>
-        </div>
-      );
-    } else if (scope.kind === "loading") {
-      body = <Quiet>Loading…</Quiet>;
-    } else {
+    let body: React.ReactNode = unlisted;
+    if (!body) {
       body = (
         <>
           {skippedHere > 0 && (
@@ -1254,7 +1259,7 @@ export default function ReviewPage() {
           <p className="-mt-2 mb-3 text-xs text-fg-3">All matching albums aren't offered: {withheld}.</p>
         )}
         {body}
-        {showIgnored && !stale && (
+        {showIgnored && !stale && (!only || scanAlbums?.state === "ok") && (
           <div className="mt-4">
             <h3 className="text-xs text-fg-3 mb-1.5">Ignored ({ignoredQ.isLoading ? "…" : ignored.length})</h3>
             {ignoredQ.isLoading ? (
@@ -1277,7 +1282,7 @@ export default function ReviewPage() {
 
     // Ignored findings.
     const byCheck = new Map<string, Finding[]>();
-    for (const f of ignoredQ.data ?? []) {
+    for (const f of ignoredFindings) {
       const same = byCheck.get(f.check_id);
       if (same) same.push(f);
       else byCheck.set(f.check_id, [f]);
@@ -1286,13 +1291,15 @@ export default function ReviewPage() {
       <section aria-labelledby="review-detail-heading">
         <DetailHead
           title="Ignored findings"
-          count={ignoredQ.data?.length}
+          count={ignoredQ.data && !unlisted ? ignoredFindings.length : undefined}
           description="Findings you chose to ignore. They are not counted anywhere and stay ignored until you restore them."
         />
-        {ignoredQ.isLoading ? (
+        {unlisted ? (
+          unlisted
+        ) : ignoredQ.isLoading ? (
           <Quiet>Loading…</Quiet>
         ) : byCheck.size === 0 ? (
-          <Quiet>Nothing is ignored.</Quiet>
+          <Quiet>{scanId ? "Nothing is ignored on this scan's new albums." : "Nothing is ignored."}</Quiet>
         ) : (
           <div className="space-y-4">
             {[...byCheck.entries()].map(([checkId, list]) => (

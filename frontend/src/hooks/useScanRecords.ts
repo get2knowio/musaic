@@ -39,15 +39,20 @@ export function useScanRecords(enabled = true) {
 
 const NO_IDS: readonly string[] = [];
 
-/** The new albums of the scan `id`; undefined when no scan is named. */
-export function useScanAlbums(id: string | null): ScanAlbums | undefined {
-  const { data, error } = useQuery({
+/** The read behind `useScanAlbums`, for its state and a retry. */
+export function useScanAlbumsRead(id: string | null) {
+  return useQuery({
     queryKey: [...SCAN_ALBUMS_KEY, id],
     queryFn: ({ signal }) => getScanRecordAlbums(id!, "new", signal),
     enabled: id !== null,
     staleTime: Infinity,
     retry: (failures, e) => !(e instanceof ApiError && e.status === 410) && failures < 2,
   });
+}
+
+/** The new albums of the scan `id`; undefined when no scan is named. */
+export function useScanAlbums(id: string | null): ScanAlbums | undefined {
+  const { data, error } = useScanAlbumsRead(id);
   return useMemo(() => {
     if (id === null) return undefined;
     // An error wins over what was read before: a gone scan lists nothing.

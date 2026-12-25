@@ -307,6 +307,34 @@ fn a_failed_check_is_incomplete_and_stays_so_after_a_restart() {
     assert_eq!(incomplete(&app), want);
 }
 
+/// A run somebody stopped says nothing about the albums: what a run before it
+/// established stands, and a check only ever stopped has still to run.
+#[test]
+fn a_cancelled_run_decides_nothing() {
+    let (app, _s, _lib) = with_new();
+    run_all(&app);
+    assert_eq!(checks(&app).state, CheckState::Final);
+    let stopped = |app: &App| {
+        run(app, "no-cover-art");
+        fail_newest_run(app, "no-cover-art");
+        conn(app)
+            .execute(
+                "UPDATE check_runs SET error = ?1 WHERE id = (SELECT MAX(id) FROM check_runs)",
+                [musaic_checks::CheckError::Cancelled.to_string()],
+            )
+            .unwrap();
+    };
+    stopped(&app);
+    assert_eq!(checks(&app).state, CheckState::Final, "{:?}", checks(&app));
+    conn(&app)
+        .execute(
+            "DELETE FROM check_runs WHERE check_id = 'no-cover-art' AND status = 'completed'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(checks(&app).state, CheckState::Running);
+}
+
 #[test]
 fn a_new_album_a_check_could_not_look_at_is_incomplete_an_old_one_is_not() {
     let (app, _s, lib) = with_new();

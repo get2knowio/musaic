@@ -251,8 +251,10 @@ fn differs(old: &[Value], new: &[Value], excused: Excused) -> bool {
             "sample_track" => file_part(a) != file_part(b),
             "total_seconds" => (number(a) - number(b)).abs() >= 0.05,
             "track_discs_json" | "tag_disc_total" if discs_unread => false,
-            // Columns an older version never filled in.
-            "track_numbers_json" | "sample_rate" | "bits_per_sample" | "channels"
+            // Columns an older version never filled in. An artist tag given to
+            // files that had none also shows in the album's own artist.
+            "track_numbers_json" | "track_artists_json" | "sample_rate" | "bits_per_sample"
+            | "channels"
                 if held_nothing =>
             {
                 false
@@ -427,16 +429,20 @@ pub fn save_snapshot_keeping(
     // new id.
     let ids: Vec<&str> = rows.iter().map(|a| a.id.as_str()).collect();
     let before = stored_rows(&tx, library_dir, &ids)?;
-    let moved: HashSet<&str> = adopted.iter().map(|(_, new)| new.as_str()).collect();
+    let moved: HashMap<&str, &str> = (adopted.iter())
+        .map(|(old, new)| (new.as_str(), old.as_str()))
+        .collect();
     let mut inserted = Vec::new();
     let mut changed: Vec<&str> = Vec::new();
     for a in rows.iter().filter(|a| !keep.contains(&a.id)) {
         match before.get(&a.id) {
             None => inserted.push(a.id.clone()),
             Some(old) => {
+                // `reparsed` names a moved row by the id it had.
+                let was = moved.get(a.id.as_str());
                 let excused = Excused {
-                    reparsed: reparsed.contains(&a.id),
-                    adopted: moved.contains(a.id.as_str()),
+                    reparsed: reparsed.contains(*was.unwrap_or(&a.id.as_str())),
+                    adopted: was.is_some(),
                 };
                 if differs(old, &row_values(library_dir, a), excused) {
                     changed.push(&a.id);
