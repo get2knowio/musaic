@@ -1037,14 +1037,9 @@ fn a_waiting_scan_is_passed_over_and_ready_ones_go_in_commit_order() {
 fn an_album_under_a_new_id_is_asked_about_once_under_it() {
     let w = World::on();
     w.add(&[ONE]);
-    let scan = w.scan_then(|w| {
-        let mut conn = w.conn();
-        let path: String = conn
-            .query_row("SELECT path FROM albums", [], |r| r.get(0))
-            .unwrap();
-        musaic_db::renames::rename_album_directory(&mut conn, &w.id(ONE), "renamed", &path, ONE)
-            .unwrap();
-    });
+    // Said as a rename says it, so the checks know the album under its new id
+    // however far they had got when it moved.
+    let scan = w.scan_then(|w| rename(&w.app, &w.id(ONE), "renamed"));
     assert_eq!(w.ended(&scan).queued, 1);
     let id: String = w
         .conn()
