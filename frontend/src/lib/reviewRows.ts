@@ -1,4 +1,5 @@
 /** What Review's album and group rows share. */
+import type { DelegatedWorkItem } from "./api";
 import type { RowItem, Severity } from "@/lib/reviewSnapshot";
 import type { CheckSummary, Finding, Job } from "@/lib/types";
 
@@ -43,4 +44,7 @@ export interface RowContext {
   siblings: ReadonlyMap<string, Finding[]>;
   jobs: ReadonlyMap<string, Job>;
   viewAlbumId: string | null;
+  /** Delegated work by id, and who may take it, for what a row says of it. */
+  work?: ReadonlyMap<string, DelegatedWorkItem>;
+  eligible?: readonly string[] | null;
 }

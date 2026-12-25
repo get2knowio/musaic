@@ -169,6 +169,7 @@ describe("FindingFixButton research-capable fixes", () => {
         maxAttempts: 3,
         lastError: null,
         waitingForAgent: true,
+        claimedAt: null, outcome: null, endReason: null, batchOrigin: null,
         groupId: "g1",
         batchId: "11111111-2222-4333-8444-555555555555",
       },

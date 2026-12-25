@@ -152,7 +152,6 @@ pub fn events_poll(
     let wait = Duration::from_millis(u64::from(params.wait_ms.unwrap_or(0)));
     let deadline = Instant::now() + wait;
     let hub = &app.0.agent;
-    let mut parked = None;
     {
         let was_active = hub.subscription_active(&principal.pairing_id);
         hub.note_poll(&principal.pairing_id);
@@ -161,9 +160,52 @@ pub fn events_poll(
             crate::agent::hosts::announce(app, &principal.pairing_id);
         }
     }
+    record_listening(app, &principal.pairing_id);
+    let page = wait_for_page(app, principal, params, &kinds, &states, wait, deadline);
+    record_listening(app, &principal.pairing_id);
+    page
+}
+
+/// Writes down that `pairing` listens, so the last time survives a restart.
+/// At most once a minute; skipped while a restore holds the gate, and a
+/// failure never fails the poll. Publishes nothing.
+pub(crate) fn record_listening(app: &App, pairing: &str) {
+    if app.0.agent.record_due(pairing) {
+        write_listened(app, pairing, app.now());
+    }
+}
+
+pub(crate) fn write_listened(app: &App, pairing: &str, at: std::time::SystemTime) {
+    let Ok(_guard) = app.gate().begin_work() else {
+        return;
+    };
+    let written = musaic_db::open_connection(app.db_path()).and_then(|c| {
+        musaic_db::agent::note_listened(&c, pairing, &musaic_db::backup::iso_seconds(at))
+    });
+    match written {
+        Ok(()) => app.0.agent.recorded(pairing, at),
+        Err(e) => app.log().info(
+            "musaic.agent",
+            &format!("couldn't record that a pairing listens: {e}"),
+        ),
+    }
+}
+
+/// The page to answer with, parked until there is one or the wait ends.
+fn wait_for_page(
+    app: &App,
+    principal: &Principal,
+    params: &PollParams,
+    kinds: &[&str],
+    states: &[&str],
+    wait: Duration,
+    deadline: Instant,
+) -> Result<PollResult, ToolError> {
+    let hub = &app.0.agent;
+    let mut parked = None;
     loop {
         let seen = hub.events_generation();
-        let page = read_page(app, principal, params, &kinds, &states)?;
+        let page = read_page(app, principal, params, kinds, states)?;
         let nothing = page.events.is_empty() && !page.truncated;
         if !nothing || wait.is_zero() || app.is_shutting_down() {
             return Ok(page);

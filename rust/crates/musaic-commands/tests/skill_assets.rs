@@ -1,8 +1,9 @@
 //! The skill's text may name only what exists, grants nothing, and holds no
 //! credential, account or subscription wording (FR-003, FR-004).
 
-use musaic_commands::events::EVENT_NAMES;
+use musaic_commands::events::{EVENT_NAMES, WorkEventData};
 use musaic_commands::skill::{bundle, parse_frontmatter};
+use musaic_commands::tools::work::{WorkKind, WorkState};
 use musaic_commands::{REGISTRY, find_tool};
 
 fn words<'a>(text: &'a str, prefix: &'a str) -> Vec<String> {
@@ -124,4 +125,80 @@ fn the_examples_include_a_success_an_ambiguity_and_a_no_match() {
         assert!(text.contains(needle), "{needle}");
     }
     assert!(text.contains("synthetic"));
+}
+
+fn served(path: &str) -> String {
+    let uri = format!("skill://musaic-work-delegation/{path}");
+    bundle().lookup(&uri).unwrap().text().to_string()
+}
+
+/// The byte at which `needle` first appears after `from`.
+fn after(text: &str, from: usize, needle: &str) -> usize {
+    from + text[from..]
+        .find(needle)
+        .unwrap_or_else(|| panic!("{needle:?} is missing"))
+}
+
+/// A request made between a listing and the first cursor is in neither, so the
+/// cursor comes first (spec 017, FR-021).
+#[test]
+fn the_cursor_comes_before_the_list_and_the_list_before_listening() {
+    let md = bundle().skill_md().text();
+    let cursor = after(md, 0, "Take an event cursor first");
+    let list = after(md, cursor, "musaic_work_list");
+    after(md, list, "Then listen");
+    assert!(!md.contains("List pending work before you listen"));
+    for path in ["references/work-lifecycle.md", "references/recovery.md"] {
+        let text = served(path);
+        let cursor = after(&text, 0, "event cursor first");
+        after(&text, cursor, "musaic_work_list");
+    }
+}
+
+#[test]
+fn a_listener_is_told_how_to_miss_nothing() {
+    let md = bundle().skill_md().text();
+    for needle in [
+        "reconnect",
+        "`truncated`",
+        "`eventId`",
+        "`availableAt`",
+        "up to 25 per call",
+        "complete, fail or release each item on its own",
+    ] {
+        assert!(md.contains(needle), "{needle}");
+    }
+    assert_ne!(bundle().version(), "1.1.0");
+}
+
+/// Events stay references: what they carry does not grow (FR-023).
+#[test]
+fn an_event_carries_the_keys_it_always_has() {
+    let data = WorkEventData {
+        work_id: "w".into(),
+        kind: WorkKind::CoverResearch,
+        state: WorkState::Queued,
+        revision: 1,
+        library_epoch: "e".into(),
+        batch_id: Some("b".into()),
+    };
+    let value = serde_json::to_value(data).unwrap();
+    let mut keys: Vec<&str> = value
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "batchId",
+            "kind",
+            "libraryEpoch",
+            "revision",
+            "state",
+            "workId"
+        ]
+    );
 }

@@ -2,7 +2,7 @@
 //! rename moves it to the new album id in the album's transaction, and the
 //! `AlbumRenamed` subscriber derives its context again, so an agent can claim
 //! it instead of being refused as stale. A held request is left to the claim
-//! and completion rules.
+//! and completion rules, and is derived again when it returns to the queue.
 
 mod common;
 
@@ -161,4 +161,18 @@ fn a_queued_request_is_rederived_after_a_rename_and_a_held_one_is_left() {
         .unwrap()
         .to_json();
     assert_eq!(claim["workId"], queued.as_str());
+
+    // Given back by its lease running out, the held one is about the album as
+    // it is now: claimable again, not waiting for ever under its old id.
+    w.clock.advance(301);
+    let again = w
+        .call(
+            &p,
+            "musaic_work_claim",
+            json!({"workId": held, "idempotencyKey": "hold-it-again"}),
+        )
+        .unwrap()
+        .to_json();
+    assert_eq!(again["workId"], held.as_str());
+    assert_eq!(audit(app, &held, "rederived"), 1);
 }

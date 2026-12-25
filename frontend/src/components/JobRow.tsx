@@ -1,3 +1,4 @@
+import { STATE_NAME } from "@/lib/workWords";
 import { useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Link } from "react-router-dom";
@@ -242,14 +243,14 @@ export function StatusPill({ status, actedOnAction }: { status: Job["status"]; a
   if (status === "queued") {
     return (
       <span className="inline-flex items-center gap-1.5 mono text-[11px] text-fg-3">
-        <Clock className="w-3 h-3" /> Queued
+        <Clock className="w-3 h-3" /> {STATE_NAME.queued}
       </span>
     );
   }
   if (status === "running") {
     return (
       <span className="inline-flex items-center gap-1.5 mono text-[11px] text-accent">
-        <Loader2 className="w-3 h-3 spin" /> Running
+        <Loader2 className="w-3 h-3 spin" /> {STATE_NAME.running}
       </span>
     );
   }

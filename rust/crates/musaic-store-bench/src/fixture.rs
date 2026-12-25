@@ -542,6 +542,7 @@ pub fn generate(
         created_at: iso(0),
         last_used_at: None,
         revoked_at: None,
+        last_listened_at: None,
     };
     agent::insert_pairing(conn, &pairing, 10).map_err(text)?;
     check_findings(conn, library, &present, p)?;

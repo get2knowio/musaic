@@ -125,7 +125,7 @@ export const AGENT_FACT_LABEL = {
 
 /** What to tell an agent so it processes waiting work when the person asks. */
 export const PROCESS_PENDING_INSTRUCTIONS =
-  "Process pending Musaic work using the musaic-work-delegation skill: call musaic_capabilities, list queued work with musaic_work_list, then get, claim, research and complete each item.";
+  "Process pending Musaic work using the musaic-work-delegation skill: call musaic_capabilities, take a fresh event cursor, list queued work with musaic_work_list, then get, claim, research and complete each item. Then keep listening for new requests, and list the queued work again after a reconnect.";
 
 /** Why Musaic cannot say "ready": what each fact does and does not show. */
 export const AGENT_FACTS_NOTE =

@@ -34,7 +34,7 @@ docs/                    design notes (desktop.md: the shell, packaging, quittin
 |---|---|
 | `musaic-core` | Shared primitives: album ids (first 16 hex chars of the SHA-1 of the album's resolved path), config (`config.json`, config dir), the album-field accessors, Python-compatible string helpers the stored data depends on |
 | `musaic-log` | Small logging facade for the lower crates; `musaic-app` installs the sink that writes `server.log` |
-| `musaic-db` | Opens, creates and migrates the SQLite database (schema v26; a v16 file from the Python app is backed up, then migrated; a v17+ file is first copied to a snapshot at startup, `musaic-services/src/startup.rs`; v24 folds the old job table into the delegated-work store, keeping each old job as a `research_history` row; v25 marks a match the collector approved, `albums.mb_anchor_chosen`; v26 adds what each album's last lookup found (`local_attempts.rs`), a batch's origin and the digest a request was made from); the albums "Research all" reads (`research_scope.rs`); all SQL for albums, findings, check inputs, fingerprints, tags, backups and snapshots, delegated work and its batches (`delegated_work.rs`, `work_batches`), the one consistent read behind Review (`review.rs`), and for folding the rows of a multi-disc set into one (`merge.rs`) |
+| `musaic-db` | Opens, creates and migrates the SQLite database (schema v27; a v16 file from the Python app is backed up, then migrated; a v17+ file is first copied to a snapshot at startup, `musaic-services/src/startup.rs`; v24 folds the old job table into the delegated-work store, keeping each old job as a `research_history` row; v25 marks a match the collector approved, `albums.mb_anchor_chosen`; v26 adds what each album's last lookup found (`local_attempts.rs`), a batch's origin and the digest a request was made from; v27 adds when a pairing last listened, `last_listened_at`); the albums "Research all" reads (`research_scope.rs`); all SQL for albums, findings, check inputs, fingerprints, tags, backups and snapshots, delegated work and its batches (`delegated_work.rs`, `work_batches`), the one consistent read behind Review (`review.rs`), and for folding the rows of a multi-disc set into one (`merge.rs`) |
 | `musaic-secrets` | API keys in the OS keyring (`keyring` crate), the one-time move of keys out of the settings table, the in-memory test store |
 | `musaic-scan` | Library scanner: finds album folders, parses `Artist - Album [FLAC]` names, reads FLAC metadata into album rows |
 | `musaic-tags` | FLAC mutation primitives: Vorbis comment writes, cover embed, `cover.jpg` sidecar, the per-file apply steps |
@@ -174,7 +174,7 @@ the synthetic library).
   `v16-empty.db`, `v16-synthetic-offline.db`, and `v20-jobs.db`, `v22-jobs.db`,
   `v23-jobs.db` (synthetic old job rows in every status and type, made by the ignored
   generator `musaic-db/tests/make_job_fixtures.rs`) and `v24-library.db` (written by a
-  v24 build, for the v25 migration) and `v25-research.db` (for the v26 migration); see `rust/testdata/db/README.md`.
+  v24 build, for the v25 migration), `v25-research.db` (for the v26 migration) and `v26-pairings.db` (for the v27 migration); see `rust/testdata/db/README.md`.
 - **Private tier**: recorded third-party API answers and data derived from a real music
   library are not in this repository. Tests that need them look in
   `$MUSAIC_PRIVATE_TESTDATA` (or `../private-testdata` next to `rust/` when the variable
@@ -267,7 +267,9 @@ Delegated work, review decisions and durable agent operations commit an audit en
 A lookup records its attempt (outcome, not values) with a digest of what it read, so the background sweep's writes include those rows.
 **Research all** (`ops::research`) previews without writing and, once confirmed, queues one request per question, each in its own transaction, in one batch with origin `research_all`; it publishes like a Fix all batch (`AgentStateChanged(work)` every 128 requests and at the end). It applies nothing and contacts no one.
 A bulk **Fix all** with research on (`ops::fixes::quick_fix_all`, `research=1`) makes one request per unsettled album, each in its own transaction like a single request, all with one `batch_id` (a `work_batches` row; `batchId` on the work summaries and on the work events); it defers publishing to every 128th request and the end of the run (`publish_pending` drains every outbox page, one `AgentStateChanged(work)` per page) and still publishes `BulkBatchCompleted` once.
-A queued request keeps a hash of its album's context, so a rename would leave it unclaimable: the subscriber `rederive_after_rename` (`musaic-app/src/desktop_research.rs`, registered from `app.rs`, on `AlbumRenamed`) re-derives the queued requests of the new album id. The rename path never calls it.
+Who may take research work is one rule, `musaic-app` `agent::assistants()`: readiness, the Research all preview, the work list's `waitingForAgent` and the claim all judge by it.
+A revoke returns the pairing's held requests to the queue (or fails them when no attempt is left) in its own transaction. A claim or completion refused because the album's facts changed cancels that one request (`stale_context`); a Missing or unreadable album, an album an unfinished save or conversion holds, or a rename not yet re-derived, leaves it queued.
+A queued request keeps a hash of its album's context, so a rename would leave it unclaimable: the subscriber `rederive_after_rename` (`musaic-app/src/desktop_research.rs`, registered from `app.rs`, on `AlbumRenamed`) re-derives the queued requests of the new album id. The rename path never calls it. A held one is left alone then and derived again once it is back in the queue (`expire` in `musaic-app/src/agent/delegation.rs`).
 The same transaction writes a row of the retained event history (`delegation_events`, 7 days, `musaic-db/src/delegation_events.rs`) whenever a work item is new or its state changes; agents read it through `events/poll` and `events/stream` (`musaic-app/src/agent/events.rs`). The bus and the outbox only wake a parked poll: nothing derives history from them.
 
 `AgentStateChanged(what, ids)` (families `pairings`, `approvals`, `activity`, `changes`, `work`, `operations`, `hosts`) reports that a pairing, an approval card, an agent's
@@ -352,7 +354,7 @@ same reason of not moving things under the reader, the comparison of editions
 (`["album-editions", id]`) and its preview (`["album-editions-preview", …]`,
 `frontend/src/hooks/useAlbumEditions.ts`) are outside the map: events are passed to
 `frontend/src/lib/editionStale.ts`, which marks the open comparison out of date, and only
-"Refresh" asks again. `AlbumSaveChanged` refreshes `["album-saves"]`, the saves Activity
+"Refresh" asks again. `AgentStateChanged` of `pairings` and `hosts` refreshes `["agent","research-readiness"]`, which setup and every "Waiting for you to ask …" sentence read. `AlbumSaveChanged` refreshes `["album-saves"]`, the saves Activity
 and the changes dialog show (`frontend/src/hooks/useAlbumSaves.ts`), and
 `AlbumBatchChanged` refreshes `["album-batches"]` (`useAlbumBatches.ts`). The preview of a
 batch is not in the query cache at all (`frontend/src/hooks/useBatch.ts`): no event may

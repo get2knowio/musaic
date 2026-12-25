@@ -375,7 +375,7 @@ describe("links and returned suggestions", () => {
     const work = {
       workId: "w1", albumId: "a", albumLabel: null, kind: "metadata.identify", state: "awaiting_review" as const,
       revision: 1, holder: null, lastHeartbeatAt: null, leaseExpiresAt: null, attempts: 0, maxAttempts: 3,
-      lastError: null, waitingForAgent: false, groupId: "g1", batchId: "b1",
+      lastError: null, waitingForAgent: false, claimedAt: null, outcome: null, endReason: null, batchOrigin: null, groupId: "g1", batchId: "b1",
     };
     renderReview(s, { work: [work] });
     fireEvent.click(within(rowOf("a")).getByRole("button", { name: "Ready" }));

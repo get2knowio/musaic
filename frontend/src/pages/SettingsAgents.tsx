@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, Plug } from "lucide-react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
@@ -8,16 +8,17 @@ import {
   useAgentChanges,
   useAgentDiagnostics,
   useAgentPairings,
-  useCreateAgentPairing,
   useRevokeAgentPairing,
   useSetAgentPolicy,
   useUndoAgentChange,
 } from "@/hooks/useAgents";
 import { useReturnFocus } from "@/components/DetailSheet/useReturnFocus";
-import ConnectClaudeDesktop from "@/components/ConnectClaudeDesktop";
+import ClaudeActions from "@/components/ConnectAssistant/ClaudeActions";
+import ConnectInfo from "@/components/ConnectAssistant/ConnectInfo";
+import PairForm from "@/components/ConnectAssistant/PairForm";
+import { BUTTON } from "@/components/ConnectAssistant/styles";
 import {
   AGENT_KINDS,
-  SKILL_ARCHIVE_URL,
   type AgentChange,
   type AgentDecision,
   type AgentKind,
@@ -29,22 +30,15 @@ import {
   AGENT_FACTS_NOTE,
   AGENT_FACT_LABEL,
   AGENT_KIND_LABEL,
-  CLAUDE_COPY,
   PROCESS_PENDING_INSTRUCTIONS,
   ago,
-  commandLine,
   differentProgramText,
   olderProgramText,
   decisionsFor,
   outcomeText,
 } from "@/lib/agentCopy";
+import CopyInstructions from "@/components/CopyInstructions";
 import { errorText } from "@/lib/errors";
-
-/** Read and propose are the safe starting scopes; the rest are opt-in. */
-const DEFAULT_SCOPES: readonly AgentKind[] = ["library.read", "proposal.submit"];
-
-const BUTTON =
-  "h-8 px-3 border border-line rounded text-sm hover:bg-bg-3 transition disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent";
 
 function when(iso: string | null): string {
   if (!iso) return "never";
@@ -123,123 +117,6 @@ export default function AgentsPanel() {
         />
       )}
     </div>
-  );
-}
-
-/** Connect Claude Desktop, save the skill for Claude, and the assistants
- * that cannot reach Musaic yet (no control: nothing to press). */
-function ClaudeActions() {
-  const [connecting, setConnecting] = useState(false);
-  return (
-    <section aria-label="Connect and skill" className="rounded-md border border-line bg-panel-2 p-3 space-y-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <button type="button" onClick={() => setConnecting(true)} className={BUTTON}>
-          {CLAUDE_COPY.connectAction}
-        </button>
-        <a href={SKILL_ARCHIVE_URL} download className={`${BUTTON} inline-flex items-center`}>
-          {CLAUDE_COPY.skillAction}
-        </a>
-      </div>
-      <div className="text-xs text-fg-3 space-y-1">
-        <ol aria-label="Add the skill in Claude" className="list-decimal pl-5">
-          {CLAUDE_COPY.skillSteps.map((step) => (
-            <li key={step}>{step}</li>
-          ))}
-        </ol>
-        <p>{CLAUDE_COPY.skillNote}</p>
-      </div>
-      <div className="text-xs text-fg-3">
-        <h3 className="font-medium text-fg-2">{CLAUDE_COPY.otherHeading}</h3>
-        <p>{CLAUDE_COPY.otherBody}</p>
-      </div>
-      {connecting && <ConnectClaudeDesktop onClose={() => setConnecting(false)} />}
-    </section>
-  );
-}
-
-function PairForm({ onCreated }: { onCreated: (p: AgentPairingCreated) => void }) {
-  const create = useCreateAgentPairing();
-  const [name, setName] = useState("");
-  const [scopes, setScopes] = useState<Set<string>>(() => new Set(DEFAULT_SCOPES));
-
-  const toggle = (kind: string) =>
-    setScopes((prev) => {
-      const next = new Set(prev);
-      if (next.has(kind)) next.delete(kind);
-      else next.add(kind);
-      return next;
-    });
-
-  const submit = (e: React.FormEvent) => {
-    e.preventDefault();
-    create.mutate(
-      { name: name.trim(), scopes: AGENT_KINDS.filter((k) => scopes.has(k)) },
-      {
-        onSuccess: (p) => {
-          onCreated(p);
-          setName("");
-          setScopes(new Set(DEFAULT_SCOPES));
-        },
-      },
-    );
-  };
-
-  return (
-    <form onSubmit={submit} aria-label="Add an assistant" className="rounded-md border border-line bg-panel-2 p-3 space-y-3">
-      <div>
-        <label htmlFor="agent-name" className="block text-sm font-medium mb-1">
-          Assistant name
-        </label>
-        <input
-          id="agent-name"
-          data-settings-focus
-          type="text"
-          value={name}
-          // The backend refuses a name over 64 characters (once trimmed).
-          maxLength={64}
-          onChange={(e) => setName(e.target.value)}
-          placeholder="For example: My assistant"
-          className="h-8 w-full max-w-xs px-2 rounded border border-line bg-panel text-sm"
-        />
-      </div>
-      <fieldset>
-        <legend className="text-sm font-medium mb-1">What it may do</legend>
-        <div className="space-y-1">
-          {AGENT_KINDS.map((kind) => (
-            <label key={kind} className="flex items-center gap-2 text-sm">
-              <input type="checkbox" checked={scopes.has(kind)} onChange={() => toggle(kind)} />
-              {AGENT_KIND_LABEL[kind]}
-            </label>
-          ))}
-        </div>
-      </fieldset>
-      {create.isError && (
-        <p role="alert" className="text-xs text-err">
-          {errorText(create.error, "Could not add the assistant")}
-        </p>
-      )}
-      <button type="submit" disabled={!name.trim() || scopes.size === 0 || create.isPending} className={`${BUTTON} inline-flex items-center gap-1.5`}>
-        <Plug className="w-3.5 h-3.5" aria-hidden />
-        {create.isPending ? "Adding…" : "Add assistant"}
-      </button>
-    </form>
-  );
-}
-
-function ConnectInfo({ pairing, onDone }: { pairing: AgentPairingCreated; onDone: () => void }) {
-  const command = commandLine({ program: pairing.connect.command, args: pairing.connect.args });
-  return (
-    <section aria-label="Connect the assistant" className="rounded-md border border-accent-line bg-accent-soft p-3 space-y-2 text-sm">
-      <h3 className="font-medium">{pairing.name} is added. Now connect it.</h3>
-      <p className="text-fg-2">Run this command in a terminal on this computer and follow its steps:</p>
-      <pre className="mono text-xs bg-panel rounded border border-line px-2 py-1.5 overflow-x-auto select-all">{command}</pre>
-      <p className="text-fg-3 text-xs">
-        To set it up by hand instead, see docs/agents.md. Musaic never shows a secret here.
-      </p>
-      <button type="button" onClick={onDone} className={BUTTON}>
-        Done
-      </button>
-    </section>
   );
 }
 
@@ -337,7 +214,6 @@ function PairingRow({ pairing, onRevoke }: { pairing: AgentPairing; onRevoke: ()
  * facts say what has happened, not what will. */
 function Diagnostics({ pairing }: { pairing: AgentPairing }) {
   const diagnostics = useAgentDiagnostics();
-  const [copied, setCopied] = useState(false);
   const [instructionsOpen, setInstructionsOpen] = useState(false);
   const d = Array.isArray(diagnostics.data) ? diagnostics.data.find((x) => x.pairingId === pairing.id) : undefined;
   if (diagnostics.isError && !diagnostics.data) {
@@ -357,14 +233,6 @@ function Diagnostics({ pairing }: { pairing: AgentPairing }) {
   const extensions = host
     ? [host.tasks && "Tasks", host.skills && "Skills", host.events && "Events"].filter(Boolean).join(", ") || "none"
     : "";
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(PROCESS_PENDING_INSTRUCTIONS);
-      setCopied(true);
-    } catch {
-      setCopied(false);
-    }
-  };
   return (
     <div className="space-y-1.5" data-diagnostics={pairing.id}>
       <dl aria-label={`What ${pairing.name} has done`} className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs">
@@ -418,9 +286,7 @@ function Diagnostics({ pairing }: { pairing: AgentPairing }) {
                 <pre className="mono text-xs bg-panel rounded border border-line px-2 py-1.5 whitespace-pre-wrap select-all">
                   {PROCESS_PENDING_INSTRUCTIONS}
                 </pre>
-                <button type="button" onClick={() => void copy()} className={BUTTON}>
-                  {copied ? "Copied" : "Copy"}
-                </button>
+                <CopyInstructions label="Copy" />
               </>
             )}
           </div>

@@ -120,7 +120,8 @@ pub(crate) fn subscribe_legacy_hydration(app: &App) {
 /// the album row with its old path, so without this every claim would be
 /// refused as stale. The hint is the request's own. A held request is left to
 /// the claim and completion rules (its result is checked against the album
-/// as it is now). An album that cannot be read now keeps its old context.
+/// as it is now), and is derived again once it is back in the queue
+/// (`agent::delegation`). An album that cannot be read now keeps its old context.
 /// A request migrated from an old job and not yet hydrated (empty
 /// `base_revision`, input `{}`) is left to [`hydrate`]: its hint is in the
 /// old job's history record, not in its input, and deriving it here would
@@ -495,6 +496,13 @@ pub(crate) fn jobs(
     Ok(all)
 }
 
+/// The assistant that wrote a result, by the name its pairing keeps.
+#[derive(Debug, Serialize)]
+pub struct Contributor {
+    pub name: String,
+    pub removed: bool,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewChild {
@@ -509,6 +517,8 @@ pub struct ReviewChild {
     pub historical_result: Option<String>,
     pub change_id: Option<String>,
     pub apply_outcome: Option<musaic_commands::tools::operation::ApplyResult>,
+    /// Absent before a result, and for one Musaic made itself.
+    pub contributor: Option<Contributor>,
 }
 pub(crate) fn children(
     app: &App,
@@ -550,7 +560,16 @@ pub(crate) fn children(
             .map(serde_json::from_str)
             .transpose()
             .map_err(OpError::internal)?;
+        // The row keeps its principal once it is answered.
+        let contributor = match (&result, &row.principal_id) {
+            (Some(_), Some(id)) => musaic_db::agent::get_pairing(conn, id)?.map(|p| Contributor {
+                removed: p.revoked_at.is_some(),
+                name: p.name,
+            }),
+            _ => None,
+        };
         children.push(ReviewChild {
+            contributor,
             change_id,
             apply_outcome,
             historical_result,
@@ -807,8 +826,19 @@ pub struct DelegatedItem {
     pub attempts: i64,
     pub max_attempts: i64,
     pub last_error: Option<String>,
-    /// Queued, and no pairing has an active subscription to hear about it.
+    /// Queued, and no assistant that may take it is listening.
     pub waiting_for_agent: bool,
+    /// When the current holder claimed it; only while held.
+    pub claimed_at: Option<String>,
+    /// What the answer awaiting review says: `proposal`, `no_match` or
+    /// `needs_input`.
+    pub outcome: Option<String>,
+    /// Why it is queued again, failed or cancelled: `lease_expired`,
+    /// `released`, `revoked`, `failed`, `apply_failed`, `stale_context` or
+    /// `cancelled`.
+    pub end_reason: Option<String>,
+    /// What queued its batch: `research_all` or `fix_all`.
+    pub batch_origin: Option<String>,
 }
 
 /// The six listed states, read from the database only: it writes nothing and
@@ -818,13 +848,36 @@ pub(crate) fn delegated(app: &App) -> Result<Vec<DelegatedItem>, OpError> {
     delegated_items(app, &conn, db::desktop_items(&conn)?)
 }
 
+/// Why a request is queued again, failed or cancelled. A request that is held,
+/// awaiting review or decided, or one not tried since it was (re)queued, has
+/// no reason.
+fn end_reason(row: &WorkRow, last_ended: Option<&str>) -> Option<String> {
+    let reason = match row.state.as_str() {
+        "cancelled" if row.last_error.as_deref() == Some("stale_context") => "stale_context",
+        "cancelled" => "cancelled",
+        "queued" if row.attempts == 0 => return None,
+        // It was answered, and applying the answer is what failed.
+        "failed" if row.result_id.is_some() => "apply_failed",
+        "queued" | "failed" => match last_ended {
+            Some("expired") => "lease_expired",
+            Some("released") => "released",
+            Some("revoked") => "revoked",
+            Some("attempt_failed") => "failed",
+            _ if row.state == "failed" => "failed",
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(reason.to_owned())
+}
+
 /// The desktop's view of `items` (labels, holder, listening).
 pub(crate) fn delegated_items(
     app: &App,
     conn: &Connection,
     items: Vec<db::DesktopItem>,
 ) -> Result<Vec<DelegatedItem>, OpError> {
-    let listening = db_listening(app, conn)?;
+    let listening = crate::agent::any_listening_for_work(app, conn)?;
     let lib = app.library_dir();
     let mut out = Vec::new();
     for item in items {
@@ -832,6 +885,10 @@ pub(crate) fn delegated_items(
         let album_label = crate::ops::agent::album_label(conn, lib.as_deref(), &row.album_id);
         out.push(DelegatedItem {
             waiting_for_agent: row.state == "queued" && !listening,
+            claimed_at: item.claimed_at.map(stamp),
+            outcome: item.outcome,
+            end_reason: end_reason(&row, item.last_ended.as_deref()),
+            batch_origin: item.batch_origin,
             holder: item.holder,
             last_heartbeat_at: item.last_heartbeat_at.map(stamp),
             lease_expires_at: row.lease_expires_at.map(stamp),
@@ -856,9 +913,74 @@ pub(crate) fn delegated_items(
     Ok(out)
 }
 
-/// Whether any active pairing has a subscription (a parked or recent poll).
-fn db_listening(app: &App, conn: &Connection) -> Result<bool, OpError> {
-    Ok(musaic_db::agent::list_pairings(conn)?
-        .iter()
-        .any(|p| p.revoked_at.is_none() && app.0.agent.subscription_active(&p.id)))
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::trace::{TraceEvent, TraceEventCodes};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Who may take work is asked once for the whole list, not once per item.
+    #[test]
+    fn listing_many_items_judges_the_assistants_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = App::builder(tmp.path().join("config"))
+            .secrets(Arc::new(musaic_secrets::MemoryStore::new()))
+            .network(musaic_services::production::Network::Offline)
+            .subscribers(false)
+            .auto_snapshot(false)
+            .check_sweep(false)
+            .build()
+            .unwrap();
+        for name in ["one", "two"] {
+            app.ops()
+                .agent()
+                .create_pairing(name, &[musaic_commands::PermissionKind::LibraryRead])
+                .unwrap();
+        }
+        let mut conn = musaic_db::open_connection(app.db_path()).unwrap();
+        db::enqueue(
+            &conn,
+            &[db::NewWork {
+                id: "work",
+                group_id: "work",
+                kind: "metadata.identify",
+                album_id: "album",
+                base_revision: "revision",
+                input_json: "{}",
+                input_digest: "digest",
+                max_attempts: 3,
+            }],
+            1,
+        )
+        .unwrap();
+        let mut eligibility_statements = |n: usize| {
+            let items: Vec<_> = (0..n)
+                .map(|_| db::desktop_items(&conn).unwrap().remove(0))
+                .collect();
+            let count = Arc::new(AtomicUsize::new(0));
+            let seen = count.clone();
+            conn.trace_v2(
+                TraceEventCodes::SQLITE_TRACE_STMT,
+                Some(move |event: TraceEvent<'_>| {
+                    if let TraceEvent::Stmt(_, sql) = event
+                        && (sql.contains("agent_pairings") || sql.contains("agent_policies"))
+                    {
+                        seen.fetch_add(1, Ordering::SeqCst);
+                    }
+                }),
+            )
+            .unwrap();
+            assert_eq!(delegated_items(&app, &conn, items).unwrap().len(), n);
+            conn.trace_v2(
+                TraceEventCodes::SQLITE_TRACE_STMT,
+                None::<fn(TraceEvent<'_>)>,
+            )
+            .unwrap();
+            count.load(Ordering::SeqCst)
+        };
+        let one = eligibility_statements(1);
+        assert!(one > 0);
+        assert_eq!(eligibility_statements(2_000), one);
+    }
 }

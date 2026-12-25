@@ -190,7 +190,8 @@ pub fn diagnostics(app: &App) -> Result<Vec<PairingDiagnostics>, AgentError> {
             paired_at: row.created_at.clone(),
             reachable_at: hub.last_seen(&row.id).map(iso),
             subscription_active: hub.subscription_active(&row.id),
-            subscription_at: parked_at.map(iso),
+            // This run's last poll, or what an earlier run wrote down.
+            subscription_at: parked_at.map(iso).max(row.last_listened_at.clone()),
             last_claim_at: claim.as_ref().map(|(t, _)| iso(at_ms(*t))),
             last_claim_work_id: claim.map(|(_, w)| w),
             pairing_id: row.id,

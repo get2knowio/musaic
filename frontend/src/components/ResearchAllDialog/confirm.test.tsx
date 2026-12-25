@@ -167,3 +167,35 @@ describe("confirming", () => {
     expect(announced()).toBe("Preview ready: 1 album, 1 request.");
   });
 });
+
+describe("waiting work after sending (spec 017)", () => {
+  const queued = (over: object = {}) => ({
+    workId: "w1", albumId: "a", albumLabel: "Title a", kind: "metadata.identify", state: "queued",
+    batchId: "b", waitingForAgent: true, holder: null, ...over,
+  });
+  const send = async (view: ReturnType<typeof renderDialog>) => {
+    await ready();
+    fireEvent.click(sendButton());
+    await screen.findByText("Finished");
+    return view;
+  };
+  const set = (view: ReturnType<typeof renderDialog>, items: object[]) =>
+    act(() => void view.qc.setQueryData(["research", "work"], items));
+
+  it("says it waits for a prompt, with the instructions, until a listener arrives", async () => {
+    const view = await send(renderDialog({ work: [queued()], eligible: ["helper"] }));
+    expect(await screen.findByText(/Waiting for you to ask helper to start/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy instructions" })).toBeInTheDocument();
+    set(view, [queued({ waitingForAgent: false })]);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Copy instructions" })).toBeNull());
+    expect(dialog()).not.toHaveTextContent("Waiting for you");
+    set(view, [queued({ state: "claimed", waitingForAgent: false, holder: "helper" })]);
+    await waitFor(() => expect(dialog()).toHaveTextContent("1 request held by helper."));
+  });
+
+  it("does not speak of another batch's requests", async () => {
+    await send(renderDialog({ work: [queued({ batchId: "other" })], eligible: ["helper"] }));
+    await tick();
+    expect(screen.queryByRole("button", { name: "Copy instructions" })).toBeNull();
+  });
+});

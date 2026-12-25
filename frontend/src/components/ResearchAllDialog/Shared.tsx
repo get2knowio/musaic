@@ -1,6 +1,5 @@
 /** What an assistant is given, who may take the work, and the hint. */
 import { useId } from "react";
-import { Link } from "react-router-dom";
 
 import { AGENT_DECISION_LABEL, AGENT_KIND_LABEL } from "@/lib/agentCopy";
 import type { AgentDecision, AgentKind } from "@/lib/api";
@@ -14,12 +13,17 @@ export default function Shared({
   hint,
   onHint,
   onCompare,
+  onConnect,
+  connectRef,
 }: {
   preview: ResearchAllPreview;
   hint: string;
   onHint: (hint: string) => void;
   /** Offered for one album when no assistant can take work. */
   onCompare?: () => void;
+  /** Set an assistant up here, where none can take work. */
+  onConnect: () => void;
+  connectRef?: (button: HTMLButtonElement | null) => void;
 }) {
   const id = useId();
   const length = hintLength(hint);
@@ -63,12 +67,14 @@ export default function Shared({
           <div className="mt-1">
             <p className="text-warn">No assistant can take work.</p>
             <p className="flex flex-wrap items-center gap-3">
-              <Link
-                to="/settings#agents"
-                className="text-accent hover:underline rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+              <button
+                type="button"
+                ref={connectRef}
+                onClick={onConnect}
+                className="h-7 px-2.5 border border-line rounded text-xs hover:bg-bg-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
               >
-                Add an assistant in Settings
-              </Link>
+                Connect an assistant
+              </button>
               {onCompare && (
                 <button
                   type="button"

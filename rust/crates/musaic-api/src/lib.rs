@@ -319,6 +319,11 @@ pub const EXTRA_ROUTES: &[(&str, &str, &str)] = &[
         "set a pairing's Allow / Ask / Refuse decisions per permission; not a route of the Python app",
     ),
     (
+        "POST",
+        AGENT_RESEARCH_RIGHTS_ROUTE,
+        "give a pairing the two rights research needs and no other; only the person at the window can; not a route of the Python app",
+    ),
+    (
         "GET",
         AGENT_ACTIVITY_ROUTE,
         "the last 100 calls a pairing made (tool and outcome, never argument values); not a route of the Python app",
@@ -352,6 +357,11 @@ pub const EXTRA_ROUTES: &[(&str, &str, &str)] = &[
         "GET",
         AGENT_CLAUDE_DESKTOP_ROUTE,
         "what Connect Claude Desktop reports before anything is written: whether Claude Desktop was found, whose musaic entry its configuration file holds, the exact command the extension would run; read-only; for Settings -> Agents; not a route of the Python app",
+    ),
+    (
+        "GET",
+        AGENT_READINESS_ROUTE,
+        "per added assistant, whether it was ever connected, whether it listens for work and which research rights it lacks, for the Research all dialog; read-only; not a route of the Python app",
     ),
     (
         "GET",
@@ -429,6 +439,8 @@ pub const EXTRA_ROUTES: &[(&str, &str, &str)] = &[
 pub const AGENT_PAIRINGS_ROUTE: &str = "/api/agent/pairings";
 pub const AGENT_PAIRING_ROUTE: &str = "/api/agent/pairings/{pairing_id}";
 pub const AGENT_POLICY_ROUTE: &str = "/api/agent/pairings/{pairing_id}/policy";
+/// `POST /api/agent/pairings/{pairing_id}/research-rights` ([`EXTRA_ROUTES`]).
+pub const AGENT_RESEARCH_RIGHTS_ROUTE: &str = "/api/agent/pairings/{pairing_id}/research-rights";
 pub const AGENT_ACTIVITY_ROUTE: &str = "/api/agent/pairings/{pairing_id}/activity";
 pub const AGENT_APPROVALS_ROUTE: &str = "/api/agent/approvals";
 pub const AGENT_APPROVE_ROUTE: &str = "/api/agent/approvals/{approval_id}/approve";
@@ -438,6 +450,8 @@ pub const AGENT_UNDO_ROUTE: &str = "/api/agent/changes/{change_id}/undo";
 pub const AGENT_DIAGNOSTICS_ROUTE: &str = "/api/agent/diagnostics";
 pub const AGENT_CLAUDE_DESKTOP_ROUTE: &str = "/api/agent/claude-desktop";
 pub const AGENT_SKILL_ARCHIVE_ROUTE: &str = "/api/agent/skill-archive";
+/// `GET /api/agent/research-readiness` ([`EXTRA_ROUTES`]).
+pub const AGENT_READINESS_ROUTE: &str = "/api/agent/research-readiness";
 
 /// `GET` / `PUT /api/ui-prefs` ([`EXTRA_ROUTES`]).
 pub const UI_PREFS_ROUTE: &str = "/api/ui-prefs";
@@ -833,6 +847,10 @@ fn routes() -> (Router<AppState>, Vec<RouteRow>) {
         )
         .route(AGENT_PAIRING_ROUTE, delete(agent::revoke_pairing))
         .route(AGENT_POLICY_ROUTE, put(agent::set_policy))
+        .route(
+            AGENT_RESEARCH_RIGHTS_ROUTE,
+            post(agent::grant_research_rights),
+        )
         .route(AGENT_ACTIVITY_ROUTE, get(agent::pairing_activity))
         .route(
             AGENT_APPROVALS_ROUTE,
@@ -851,6 +869,7 @@ fn routes() -> (Router<AppState>, Vec<RouteRow>) {
             get(agent::claude_desktop_status),
         )
         .route(AGENT_SKILL_ARCHIVE_ROUTE, get(agent::skill_archive))
+        .route(AGENT_READINESS_ROUTE, get(agent::research_readiness))
         .route("/", get(system::spa_root))
         .route("/{*full_path}", get(system::spa_fallback));
     for (method, path, _) in STUBS {

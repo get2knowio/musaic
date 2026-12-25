@@ -885,6 +885,16 @@ impl App {
         &self.0.log
     }
 
+    /// Whether an unfinished conversion or save holds the album ([`held`]).
+    pub(crate) fn holds(&self, album_id: &str, path: &str) -> bool {
+        let held = held(
+            &musaic_services::multi_disc_convert::log_dir(self.config_dir()),
+            &self.0.saves,
+            self.library_dir().as_deref(),
+        );
+        held.ids.contains(album_id) || held.paths.contains(path)
+    }
+
     /// The restore gate.
     pub fn gate(&self) -> &Arc<WorkGate> {
         &self.0.gate
@@ -1044,6 +1054,10 @@ impl App {
     /// connection open, and a scan finishing during shutdown restarted the
     /// pool that had just been stopped.)
     pub fn shutdown(&self) -> ShutdownReport {
+        // Who is listening as the app ends, whatever was written a moment ago.
+        for (pairing, at) in self.0.agent.listening_now() {
+            crate::agent::events::write_listened(self, &pairing, at);
+        }
         // A running save first, while its requests still work: what it has
         // not done by then is accounted for at the next start (N25). A batch
         // ends with the album in hand.

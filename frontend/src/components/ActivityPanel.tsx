@@ -26,7 +26,9 @@ import { ResearchBatchEntry } from "@/components/ResearchBatch";
 import { useResearchBatches } from "@/hooks/useResearchBatches";
 import { useReviewSnapshot } from "@/hooks/useReviewSnapshot";
 import { DeleteConfirmDialog, StatusPill, jobTypeLabel, type PendingDelete } from "@/components/JobRow";
+import WaitingNotice from "@/components/WaitingNotice";
 import { WorkDetail } from "@/components/WorkStatus";
+import { useKeptFocus } from "@/hooks/useKeptFocus";
 import { fmtRelative } from "@/lib/relativeTime";
 import { isHistoryOnlyJob } from "@/lib/filters";
 import { withoutFinding } from "@/lib/libraryLinks";
@@ -49,6 +51,7 @@ import { clearFinishedBulkRuns, stopBulkRun, type BulkRun } from "@/lib/bulkRuns
 import { reviewUrl } from "@/lib/reviewLinks";
 import { cancelRunningScan, isScanActive } from "@/lib/scanActivity";
 import type { Job } from "@/lib/types";
+import { albumChanged } from "@/lib/workWords";
 
 /** Finished jobs listed before "Show all N". */
 const HISTORY_LIMIT = 20;
@@ -492,6 +495,8 @@ function JobsSection({
             ))}
           </ul>
         )}
+        {/* Once for the requests listed here; each batch has its own. */}
+        <WaitingNotice count={items.filter((i) => !i.batchId && i.waitingForAgent).length} className="w-full text-xs" />
         {work.isError && <p className="w-full text-xs text-warn">Who holds these requests could not be loaded.</p>}
       </Card>
       {(jobs.finished.length > 0 || markedJob) && (
@@ -619,14 +624,20 @@ function WorkLine({ item, onNavigate }: { item: DelegatedWorkItem; onNavigate: (
   const albumHref = useAlbumHref();
   const again = useSendAgain();
   const name = item.albumLabel ?? item.albumId;
+  const focus = useKeptFocus<HTMLLIElement>();
   return (
-    <li data-work-id={item.workId} className="px-2 py-1.5 text-xs flex flex-wrap items-center gap-x-3 gap-y-0.5">
+    <li
+      {...focus}
+      tabIndex={-1}
+      data-work-id={item.workId}
+      className="px-2 py-1.5 text-xs flex flex-wrap items-center gap-x-3 gap-y-0.5 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+    >
       <Link to={albumHref(item.albumId)} onClick={onNavigate} className="min-w-0 truncate text-fg hover:text-accent hover:underline">
         {name}
       </Link>
       <span className="text-fg-3">{KIND_LABEL[item.kind] ?? item.kind}</span>
       <span className="ml-auto">{item.state === "cancelled" ? <CancelledPill /> : null}</span>
-      {item.state === "cancelled" && (
+      {item.state === "cancelled" && !albumChanged(item) && (
         <button
           type="button"
           className={QUIET_BUTTON}
@@ -668,12 +679,16 @@ function JobLine({
   const history = isHistoryOnlyJob(job);
   // A card whose requests were all cancelled did not fail.
   const cancelled = work.length > 0 && work.every((w) => w.state === "cancelled");
+  const resendable = work.filter((w) => !albumChanged(w));
   const excerpt = history && job.status === "failed" ? (job.result?.failure_excerpt ?? null) : null;
+  const focus = useKeptFocus<HTMLLIElement>();
   return (
     <li
+      {...focus}
+      tabIndex={-1}
       data-activity-job={job.id}
       data-current={marked ? "true" : undefined}
-      className={`px-2 py-1.5 text-xs ${marked ? "bg-accent-soft" : ""}`}
+      className={`px-2 py-1.5 text-xs focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent ${marked ? "bg-accent-soft" : ""}`}
     >
       <div className="flex items-center gap-2 min-w-0">
         {cancelled ? <CancelledPill /> : <StatusPill status={job.status} actedOnAction={job.acted_on_action} />}
@@ -699,12 +714,12 @@ function JobLine({
             See in Review
           </Link>
         )}
-        {cancelled && work[0] && (
+        {cancelled && resendable.length > 0 && (
           <button
             type="button"
             className={`ml-auto ${QUIET_BUTTON}`}
             disabled={again.busy}
-            onClick={() => work.forEach(again.send)}
+            onClick={() => resendable.forEach(again.send)}
             aria-label={`Send to assistant again: ${job.album_title || "this album"}`}
           >
             Send to assistant again

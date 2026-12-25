@@ -13,8 +13,9 @@ import { ResearchGroup } from "@/components/ResearchGroup";
 import { listFindings } from "@/lib/api";
 import { fixActionCopy } from "@/lib/findingActions";
 import { albumFromReviewUrl } from "@/lib/reviewLinks";
+import { waitingWords } from "@/lib/workWords";
 import { itemKey, ROW_BOX, summaryText, URGENCY_LABEL, type RowContext, type RowPlace } from "@/lib/reviewRows";
-import type { AlbumDecision, FindingItem, NextKind, RequestItem, RowItem } from "@/lib/reviewSnapshot";
+import type { AlbumDecision, FindingItem, NextKind, RowItem } from "@/lib/reviewSnapshot";
 import type { Album } from "@/lib/types";
 
 const BUTTON =
@@ -42,7 +43,18 @@ const offersComparison = ({ next, items }: AlbumDecision) =>
         (i.checkId === "unidentified-album" || i.checkId === "tags-out-of-sync"),
     ));
 
-const isWaiting = (i: RequestItem) => i.state !== "failed" && i.state !== "awaiting_review";
+/** The requests of a row that are not yet answered, in words. Never "in
+ * progress" unless an assistant holds one. */
+function researchNote(row: AlbumDecision, ctx: RowContext): string {
+  const open = row.items.flatMap((i) => {
+    if (i.type !== "request") return [];
+    const now = ctx.work?.get(i.id);
+    const state = now?.state ?? i.state;
+    return state === "failed" || state === "awaiting_review" ? [] : [{ state, waiting: !!now?.waitingForAgent }];
+  });
+  if (open.some((r) => r.state === "claimed" || r.state === "running")) return "Research in progress";
+  return open.some((r) => r.waiting) ? waitingWords(ctx.eligible ?? null) : "Research queued";
+}
 
 export function ReviewAlbumRow({
   row,
@@ -85,7 +97,7 @@ export function ReviewAlbumRow({
   const first = items.find((i) => i.type === "finding");
   const named = row.next.kind === "finding" ? { finding: row.next.ref } : {};
   const notes = [
-    row.inProgress > 0 ? "Research in progress" : null,
+    row.inProgress > 0 ? researchNote(row, ctx) : null,
     row.missing ? "Folder is missing" : null,
   ].filter(Boolean);
 
@@ -196,7 +208,7 @@ export function ReviewAlbumRow({
         </div>
       )}
       {expanded && (
-        <ExpandedItems id={itemsId} row={row} items={items} album={album} highlightItem={highlightItem} ctx={ctx} />
+        <ExpandedItems id={itemsId} row={row} items={items} album={album} highlightItem={highlightItem} onCompare={onCompare} ctx={ctx} />
       )}
     </li>
   );
@@ -208,6 +220,7 @@ function ExpandedItems({
   items,
   album,
   highlightItem,
+  onCompare,
   ctx,
 }: {
   id: string;
@@ -215,6 +228,7 @@ function ExpandedItems({
   items: readonly RowItem[];
   album: Album | null;
   highlightItem: string | null;
+  onCompare: () => void;
   ctx: RowContext;
 }) {
   // The list of all findings stops at a limit: what it does not hold is read
@@ -247,8 +261,8 @@ function ExpandedItems({
                 missing={row.missing}
                 highlight={highlighted}
                 embedded
+                onCompare={onCompare}
               />
-              {isWaiting(i) && <p className="text-xs text-fg-4">Research in progress</p>}
             </li>
           );
         }

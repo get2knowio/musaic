@@ -73,6 +73,9 @@ pub struct BatchSummary {
     /// `finished_at` is `None` and no run in progress holds the batch.
     pub unfinished: bool,
     pub size: i64,
+    /// The queued requests, when no assistant that may take them is
+    /// listening; else 0.
+    pub waiting: i64,
     pub counts: BatchCounts,
 }
 
@@ -153,7 +156,12 @@ fn batch_not_found(batch_id: &str) -> OpError {
     }
 }
 
-fn batch_summary(app: &App, b: &musaic_db::delegated_work::BatchRow) -> BatchSummary {
+/// `listening`: whether an assistant that may take research is listening.
+fn batch_summary(
+    app: &App,
+    b: &musaic_db::delegated_work::BatchRow,
+    listening: bool,
+) -> BatchSummary {
     let held = app
         .0
         .running_batches
@@ -168,6 +176,7 @@ fn batch_summary(app: &App, b: &musaic_db::delegated_work::BatchRow) -> BatchSum
         finished_at: b.finished_at,
         unfinished: b.finished_at.is_none() && !held,
         size: b.size(),
+        waiting: if listening { 0 } else { b.count("queued") },
         counts: BatchCounts {
             queued: b.count("queued"),
             claimed: b.count("claimed"),
@@ -310,7 +319,11 @@ impl Jobs<'_> {
     pub fn research_batches(&self) -> Result<Vec<BatchSummary>, OpError> {
         let conn = self.conn()?;
         let rows = musaic_db::delegated_work::batches(&conn)?;
-        Ok(rows.iter().map(|b| batch_summary(self.app, b)).collect())
+        let listening = crate::agent::any_listening_for_work(self.app, &conn)?;
+        Ok(rows
+            .iter()
+            .map(|b| batch_summary(self.app, b, listening))
+            .collect())
     }
 
     /// One batch with every item (any epoch and state; Missing albums
@@ -325,8 +338,9 @@ impl Jobs<'_> {
             &conn,
             musaic_db::delegated_work::batch_items(&conn, batch_id)?,
         )?;
+        let listening = crate::agent::any_listening_for_work(self.app, &conn)?;
         Ok(BatchDetail {
-            summary: batch_summary(self.app, &row),
+            summary: batch_summary(self.app, &row, listening),
             items,
         })
     }
@@ -348,8 +362,9 @@ impl Jobs<'_> {
         crate::agent::delegation::publish_pending(self.app, &conn);
         let row = musaic_db::delegated_work::batch(&conn, batch_id)?
             .ok_or_else(|| batch_not_found(batch_id))?;
+        let listening = crate::agent::any_listening_for_work(self.app, &conn)?;
         Ok(BatchCancelled {
-            summary: batch_summary(self.app, &row),
+            summary: batch_summary(self.app, &row, listening),
             cancelled,
         })
     }

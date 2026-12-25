@@ -8,6 +8,7 @@ import { FindingRow } from "@/components/FindingRow";
 import { SourceNotice } from "@/components/SourceNotice";
 import { DeleteConfirmDialog, type PendingDelete } from "@/components/JobRow";
 import { ReviewAlbumRow } from "@/components/ReviewAlbumRow";
+import WaitingNotice from "@/components/WaitingNotice";
 import AlbumChangesDialog from "@/components/AlbumChangesDialog";
 import BatchDialog, { type BatchRequest } from "@/components/BatchDialog";
 import BatchEntry from "@/components/BatchEntry";
@@ -21,6 +22,7 @@ import { useChecks, useFindings, useIgnoredFindings } from "@/hooks/useChecks";
 import { useCleanupMode } from "@/hooks/useCleanupMode";
 import { useCheckSweepStatus } from "@/hooks/useCheckSweepStatus";
 import { useDelegatedWork } from "@/hooks/useDelegatedWork";
+import { useEligibleNames } from "@/hooks/useEligibleNames";
 import { useJobs, useQueueState } from "@/hooks/useJobs";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useReviewSnapshot } from "@/hooks/useReviewSnapshot";
@@ -259,6 +261,7 @@ export default function ReviewPage() {
   const jobsQ = useJobs();
   const albumsQ = useAlbumsSnapshot();
   const workQ = useDelegatedWork();
+  const eligible = useEligibleNames(Array.isArray(workQ.data) && workQ.data.some((w) => w.waitingForAgent));
   const approvalsQ = useAgentApprovals("pending");
   const sweepQ = useCheckSweepStatus();
   const scan = useScanActivity();
@@ -504,6 +507,13 @@ export default function ReviewPage() {
 
   // ---- one row open at a time, and only a window of rows drawn ----
   const [openRow, setOpenRow] = useState<string | null>(null);
+  // A link to one album's suggestion opens its row, once.
+  const albumLink = album && filter.kind === "proposed" && !link && !stale ? key : null;
+  const [openedFor, setOpenedFor] = useState<string | null>(null);
+  if (albumLink && openedFor !== albumLink && rows.length === 1) {
+    setOpenedFor(albumLink);
+    setOpenRow(rows[0]!.id);
+  }
   // The comparison of editions belongs to the page: a row leaves the DOM when
   // scrolled away or when its last finding goes.
   const changes = useAlbumChanges();
@@ -804,7 +814,10 @@ export default function ReviewPage() {
     if (same) same.push(f);
     else siblings.set(f.check_id, [f]);
   }
+  const waitingWork = work.filter((w) => w.waitingForAgent && (!album || w.albumId === album));
   const ctx: RowContext = {
+    work: new Map(work.map((w) => [w.workId, w])),
+    eligible,
     checks: checksById,
     checkLabel,
     findings: findingsById,
@@ -1108,6 +1121,9 @@ export default function ReviewPage() {
                 </>
               )}
             </div>
+          )}
+          {(filter.kind === "all" || filter.kind === "approvals") && (
+            <WaitingNotice count={waitingWork.length} className="mb-2 text-sm" />
           )}
           {rows.length + shownRequests.length > 0 && rowList()}
           {emptyState()}

@@ -1,9 +1,11 @@
 /** A confirmation under way, and what came of it. */
 import { useEffect, useRef } from "react";
 
+import WaitingNotice from "@/components/WaitingNotice";
 import { useAlbumsSnapshot } from "@/hooks/useAlbumsSnapshot";
+import { useDelegatedWork } from "@/hooks/useDelegatedWork";
 import type { ResearchRun } from "@/lib/researchRuns";
-import { reasonWords } from "@/lib/researchWords";
+import { counted, reasonWords } from "@/lib/researchWords";
 import type { ResearchConfirmResult } from "@/lib/types";
 
 export default function Result({ run }: { run: ResearchRun }) {
@@ -43,7 +45,28 @@ export default function Result({ run }: { run: ResearchRun }) {
       {(run.phase === "stopped" || run.phase === "interrupted") && (
         <p className="text-fg-2">What was queued stays, and is listed in Activity. Continuing asks only the rest.</p>
       )}
+      {run.result?.batch_id && <Sent batchId={run.result.batch_id} />}
       {run.result && <Totals result={run.result} />}
+    </>
+  );
+}
+
+/** Who has what was just sent, or that it waits for a prompt. */
+function Sent({ batchId }: { batchId: string }) {
+  const { data } = useDelegatedWork();
+  const sent = (Array.isArray(data) ? data : []).filter((i) => i.batchId === batchId);
+  const held = new Map<string, number>();
+  for (const i of sent) {
+    if (i.holder) held.set(i.holder, (held.get(i.holder) ?? 0) + 1);
+  }
+  return (
+    <>
+      <WaitingNotice count={sent.filter((i) => i.waitingForAgent).length} />
+      {[...held].map(([holder, n]) => (
+        <p key={holder} className="text-fg-2 break-words">
+          {counted(n, "request")} held by {holder}.
+        </p>
+      ))}
     </>
   );
 }

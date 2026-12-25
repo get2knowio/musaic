@@ -3,12 +3,14 @@
  * confirmation, and what came of it. Opening reads the preview and nothing
  * else; only the Send button queues requests.
  */
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
 
+import ConnectAssistant from "@/components/ConnectAssistant";
 import { useReturnFocus } from "@/components/DetailSheet/useReturnFocus";
 import { useResearchPreview } from "@/hooks/useResearchPreview";
+import { useResearchReadiness } from "@/hooks/useResearchReadiness";
 import {
   runningResearchRun,
   startResearchRun,
@@ -18,6 +20,7 @@ import {
 } from "@/lib/researchRuns";
 import { counted } from "@/lib/researchWords";
 import type { ResearchAllRow, ResearchScope } from "@/lib/types";
+import { changesText, followTicks } from "./changes";
 import { countsWithout, hintLength } from "./counts";
 import Preview from "./Preview";
 import Result from "./Result";
@@ -47,12 +50,22 @@ interface Props {
 
 export default function ResearchAllDialog({ request, onClose, onCompare, fallbackFocus }: Props) {
   const returnFocus = useReturnFocus(request !== null);
+  // Set while Escape means "back one step", not "close".
+  const back = useRef<(() => void) | null>(null);
+  const setBack = useCallback((step: (() => void) | null) => {
+    back.current = step;
+  }, []);
   return (
     <Dialog.Root open={request !== null} onOpenChange={(open) => !open && onClose()}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-40 bg-black/50 backdrop-blur-[1px]" />
         <Dialog.Content
           aria-describedby={undefined}
+          onEscapeKeyDown={(e) => {
+            if (!back.current) return;
+            e.preventDefault();
+            back.current();
+          }}
           className="fixed left-1/2 top-1/2 z-50 -translate-x-1/2 -translate-y-1/2 w-[min(640px,95vw)] max-h-[92vh] bg-panel border border-line rounded-md shadow-sheet outline-none flex flex-col"
           onCloseAutoFocus={(e) => {
             returnFocus(e);
@@ -65,7 +78,7 @@ export default function ResearchAllDialog({ request, onClose, onCompare, fallbac
           onPointerDownOutside={(e) => e.preventDefault()}
           onInteractOutside={(e) => e.preventDefault()}
         >
-          {request && <Body request={request} onClose={onClose} onCompare={onCompare} />}
+          {request && <Body request={request} onClose={onClose} onCompare={onCompare} setBack={setBack} />}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
@@ -77,10 +90,12 @@ function Body({
   request,
   onClose,
   onCompare,
+  setBack,
 }: {
   request: ResearchRequest;
   onClose: () => void;
   onCompare?: (albumId: string) => void;
+  setBack: (step: (() => void) | null) => void;
 }) {
   // A run started earlier and still going is what there is to show.
   const [runId, setRunId] = useState<number | null>(() => runningResearchRun()?.id ?? null);
@@ -94,20 +109,47 @@ function Body({
   const [shown, setShown] = useState<{ id: string; text: string; changed: string | null } | null>(null);
   // The run went on from one that was stopped or lost, so something may be queued.
   const [continued, setContinued] = useState(false);
-  const query = useResearchPreview(request.scope, offset, round, runId === null);
+  // Setup is a step of this dialog, so the ticks and the hint stay (spec 017).
+  const [setup, setSetup] = useState(false);
+  const [added, setAdded] = useState<string | null>(null);
+  // The preview a later read is compared with.
+  const [compareWith, setCompareWith] = useState<string | null>(null);
+  const [heldIds, setHeldIds] = useState<readonly string[]>([]);
+  // The answer the taken-out rows were last refreshed from.
+  const [refreshed, setRefreshed] = useState<object | null>(null);
+  const query = useResearchPreview(request.scope, offset, round, runId === null, compareWith, heldIds);
   const preview = query.data;
   const notice = useRef<HTMLParagraphElement>(null);
 
-  // Another list than the one seen: the ticks and the page were of that one, so
-  // it is shown from its top and the change is said where everyone sees it.
-  if (preview && !query.isPlaceholderData && preview.preview_id !== shown?.id) {
-    const changed = shown
-      ? `The list changed.${removed.size > 0 ? " The albums you took out are listed again." : ""}`
-      : null;
-    setRemoved(new Map());
+  // Another list than the one seen: it is shown from its top and the change is
+  // said where everyone sees it. Compared with the one seen, the ticks follow
+  // the albums; otherwise they were of that list and are dropped.
+  if (preview && !query.isPlaceholderData && preview !== refreshed) {
+    setRefreshed(preview);
+    let ticks = removed;
+    if (preview.preview_id !== shown?.id) {
+      const compared = shown ? preview.changes : undefined;
+      const changed = !shown
+        ? null
+        : compared
+          ? changesText(compared, removed.size > 0)
+          : `The list changed.${removed.size > 0 ? " The albums you took out are listed again." : ""}`;
+      ticks = compared?.comparable ? followTicks(removed, compared) : new Map();
+      setOffset(0);
+      const ready = `Preview ready: ${countsWithout(preview, new Map()).text}.`;
+      setShown({ id: preview.preview_id, text: changed ? `${changed} ${ready}` : ready, changed });
+    }
+    // The counts leave out what the taken-out albums ask now, not when ticked.
+    const now = new Map([...preview.rows, ...(preview.changes?.rows ?? [])].map((r) => [r.album_id, r]));
+    setRemoved(new Map([...ticks].map(([id, row]) => [id, now.get(id) ?? row])));
+  }
+
+  // Read the preview as it is now, saying what changed since the one shown.
+  function readAgain() {
+    setCompareWith(shown?.id ?? null);
+    setHeldIds([...removed.keys()]);
     setOffset(0);
-    const ready = `Preview ready: ${countsWithout(preview, new Map()).text}.`;
-    setShown({ id: preview.preview_id, text: changed ? `${changed} ${ready}` : ready, changed });
+    setRound((r) => r + 1);
   }
 
   // Refused: say so and read the preview as it is now, to be sent again.
@@ -115,10 +157,43 @@ function Body({
     const sent = continued ? "Nothing more was sent. What was queued before stays." : "Nothing was sent.";
     setRefusal(`${sent} ${run.error} Check the list below, then send again.`);
     setRunId(null);
-    setOffset(0);
-    setRound((r) => r + 1);
+    readAgain();
   }
   useEffect(() => notice.current?.focus(), [refusal]);
+
+  // Where focus goes when setup is left: the button that opened it.
+  const returning = useRef(false);
+  const connectButton = useCallback((button: HTMLButtonElement | null) => {
+    if (button && returning.current) {
+      returning.current = false;
+      button.focus();
+    }
+  }, []);
+  const leaveSetup = useCallback(() => {
+    returning.current = true;
+    setSetup(false);
+  }, []);
+  useEffect(() => {
+    setBack(setup ? leaveSetup : null);
+    return () => setBack(null);
+  }, [setBack, setup, leaveSetup]);
+  const readiness = useResearchReadiness(setup);
+  const anyoneReady = Array.isArray(readiness.data) && readiness.data.some((a) => a.eligible);
+  // After setup the button is gone, so focus goes to what changed.
+  const toChanges = useRef(false);
+  const changedNotice = useCallback((notice: HTMLParagraphElement | null) => {
+    if (notice && toChanges.current) {
+      toChanges.current = false;
+      notice.focus();
+    }
+  }, []);
+  const finishSetup = () => {
+    toChanges.current = true;
+    returning.current = false;
+    setSetup(false);
+    setAdded(null);
+    readAgain();
+  };
 
   const going: ResearchRun | null = run && run.phase !== "refused" ? run : null;
   const counts = preview ? countsWithout(preview, removed) : null;
@@ -182,6 +257,8 @@ function Body({
       <div className="min-h-0 overflow-y-auto px-4 py-3 space-y-3 text-sm">
         {going ? (
           <Result run={going} />
+        ) : setup ? (
+          <ConnectAssistant onCreated={setAdded} />
         ) : (
           <>
             {refusal && (
@@ -189,7 +266,21 @@ function Body({
                 {refusal}
               </p>
             )}
-            {shown?.changed && <p className="rounded border border-warn/40 bg-warn-soft px-3 py-2">{shown.changed}</p>}
+            {added && (
+              <p className="rounded border border-line bg-panel-2 px-3 py-2">
+                {added} stays in Settings, Assistants, where you can revoke it.
+              </p>
+            )}
+            {shown?.changed && (
+              <p
+                key={shown.id}
+                ref={changedNotice}
+                tabIndex={-1}
+                className="rounded border border-warn/40 bg-warn-soft px-3 py-2"
+              >
+                {shown.changed}
+              </p>
+            )}
             {!preview && !query.isError && <p className="text-fg-3">Reading what there is to ask…</p>}
             {query.isError && (
               <div>
@@ -220,6 +311,11 @@ function Body({
                   hint={hint}
                   onHint={setHint}
                   onCompare={oneAlbum && onCompare ? () => onCompare(oneAlbum) : undefined}
+                  onConnect={() => {
+                    setAdded(null);
+                    setSetup(true);
+                  }}
+                  connectRef={connectButton}
                 />
               </>
             )}
@@ -227,7 +323,16 @@ function Body({
         )}
       </div>
       <div className="flex flex-wrap items-center justify-end gap-2 px-4 py-2 border-t border-line">
-        {running ? (
+        {setup && !going ? (
+          <>
+            <button type="button" className={BUTTON} onClick={leaveSetup}>
+              Cancel
+            </button>
+            <button type="button" className={PRIMARY} disabled={!anyoneReady} onClick={finishSetup}>
+              Show the preview again
+            </button>
+          </>
+        ) : running ? (
           <button type="button" className={BUTTON} onClick={() => stopResearchRun(going.id)}>
             Stop
           </button>
@@ -241,7 +346,7 @@ function Body({
             Continue
           </button>
         )}
-        {!going && preview && !nothing && counts && (
+        {!going && !setup && preview && !nothing && counts && (
           <button type="button" className={PRIMARY} disabled={!canSend} onClick={send}>
             Send {counted(counts.toSend, "request")}
           </button>

@@ -2,7 +2,10 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 
+import CopyInstructions from "@/components/CopyInstructions";
 import { WorkDetail } from "@/components/WorkStatus";
+import { useEligibleNames } from "@/hooks/useEligibleNames";
+import { useKeptFocus } from "@/hooks/useKeptFocus";
 import { useChecks } from "@/hooks/useChecks";
 import { useDelegatedWork, useRetryDelegatedWork } from "@/hooks/useDelegatedWork";
 import { useCancelResearchBatch, useResearchBatch } from "@/hooks/useResearchBatches";
@@ -11,12 +14,12 @@ import { errorText } from "@/lib/errors";
 import { fmtRelative } from "@/lib/relativeTime";
 import {
   BATCH_ITEM_LIMIT,
-  BATCH_STATE_LABEL,
   KIND_LABEL,
   batchCountsText,
   batchTitle,
   cancellableCount,
 } from "@/lib/researchBatches";
+import { albumChanged, STATE_NAME, waitingWords } from "@/lib/workWords";
 
 const BUTTON =
   "h-7 px-2.5 border border-line rounded text-xs hover:bg-bg-3 transition disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent";
@@ -57,19 +60,29 @@ export function ResearchBatchEntry({
   const [confirming, setConfirming] = useState(false);
   const [open, setOpen] = useState(false);
   const itemsId = `research-batch-${batch.batchId}-items`;
+  const names = useEligibleNames(batch.waiting > 0);
+  const focus = useKeptFocus<HTMLElement>();
 
   const onCancel = () =>
     cancel.mutate(batch.batchId, {
       onSuccess: (r) => {
         setConfirming(false);
         const n = typeof r?.cancelled === "number" ? r.cancelled : cancellable;
-        toast.success(`Cancelled ${n} research ${n === 1 ? "request" : "requests"}.`, { duration: 2500 });
+        toast.success(`Cancelled ${n} research ${n === 1 ? "request" : "requests"}. Answers already returned stay.`, {
+          duration: 4000,
+        });
       },
       onError: (err) => toast.error(errorText(err, "Could not cancel the batch"), { duration: 4000 }),
     });
 
   return (
-    <section aria-label={title} data-batch-id={batch.batchId} className="text-sm space-y-1">
+    <section
+      {...focus}
+      tabIndex={-1}
+      aria-label={title}
+      data-batch-id={batch.batchId}
+      className="text-sm space-y-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+    >
       <div className="font-medium">{title}</div>
       <div className="text-xs text-fg-3">
         Started {fmtRelative(batch.startedAt)}
@@ -81,6 +94,12 @@ export function ResearchBatchEntry({
         )}
       </div>
       {counts && <div className="text-xs text-fg-2 tabular-nums">{counts}</div>}
+      {batch.waiting > 0 && (
+        <div className="text-xs space-y-1">
+          <p className="text-warn break-words">{waitingWords(names)}.</p>
+          <CopyInstructions />
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-2 pt-0.5">
         {expandable && (
           <button
@@ -98,14 +117,14 @@ export function ResearchBatchEntry({
             type="button"
             className={BUTTON}
             onClick={() => setConfirming(true)}
-            aria-label={`Cancel the ${cancellable} waiting or held ${cancellable === 1 ? "request" : "requests"} of this batch`}
+            aria-label={`Cancel unfinished research: ${cancellable} ${cancellable === 1 ? "request" : "requests"} of this batch`}
           >
-            Cancel…
+            Cancel unfinished research…
           </button>
         )}
         {cancellable > 0 && confirming && (
           <span role="group" aria-label="Confirm cancel" className="inline-flex flex-wrap items-center gap-2 text-xs text-fg-2">
-            Cancel {cancellable} {cancellable === 1 ? "request" : "requests"}? Results waiting for you stay.
+            Cancel {cancellable} unfinished {cancellable === 1 ? "request" : "requests"}? Answers already returned stay.
             <button type="button" className={BUTTON} disabled={cancel.isPending} onClick={onCancel}>
               {cancel.isPending ? "Cancelling…" : "Cancel requests"}
             </button>
@@ -156,14 +175,15 @@ function BatchItems({ id, batchId, onNavigate }: { id: string; batchId: string; 
     <div id={id}>
       <ul aria-label="Requests in this batch" className="mt-1 rounded border border-line bg-panel divide-y divide-line">
         {shown.map((i) => {
-          const retryable = (i.state === "failed" || i.state === "cancelled") ? current.get(i.workId) : undefined;
+          const retryable =
+            (i.state === "failed" || i.state === "cancelled") && !albumChanged(i) ? current.get(i.workId) : undefined;
           return (
             <li key={i.workId} data-work-id={i.workId} className="px-2 py-1.5 text-xs flex flex-wrap items-center gap-x-3 gap-y-0.5">
               <Link to={`/library/${encodeURIComponent(i.albumId)}`} onClick={onNavigate} className={`font-medium ${LINK}`}>
                 {i.albumLabel ?? i.albumId}
               </Link>
               <span className="text-fg-3">{KIND_LABEL[i.kind] ?? i.kind}</span>
-              <span className="text-fg-2 ml-auto">{BATCH_STATE_LABEL[i.state] ?? i.state}</span>
+              <span className="text-fg-2 ml-auto">{STATE_NAME[i.state] ?? i.state}</span>
               {retryable && (
                 <button
                   type="button"

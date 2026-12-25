@@ -272,7 +272,7 @@ pub(crate) fn create_fresh(conn: &mut Connection) -> Result<()> {
 /// transaction (each re-checks the version, so a step another process
 /// already ran is skipped): the Python app's own chain to v16 for an older file
 /// ([`crate::python_chain`], one transaction as in the Python app), then v17,
-/// v18, v19, v20, v21, v22, v23, v24, v25, v26.
+/// v18, v19, v20, v21, v22, v23, v24, v25, v26, v27.
 pub(crate) fn upgrade(conn: &mut Connection, found: i64) -> Result<()> {
     steps(conn, found, SCHEMA_VERSION)
 }
@@ -322,6 +322,9 @@ fn steps(conn: &mut Connection, found: i64, target: i64) -> Result<()> {
     }
     if found <= 25 && target >= 26 {
         v25_to_v26(conn)?;
+    }
+    if found <= 26 && target >= 27 {
+        v26_to_v27(conn)?;
     }
     Ok(())
 }
@@ -567,6 +570,22 @@ fn v25_to_v26(conn: &Connection) -> Result<()> {
         tx.execute_batch(include_str!("research_v26.sql"))?;
         // The literal, for the same reason as in v22 -> v23.
         tx.execute("UPDATE schema_version SET version = 26", [])?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// v26 -> v27: when each pairing last listened for work (spec 017), so it
+/// outlives a restart. Every existing row starts without a time.
+fn v26_to_v27(conn: &Connection) -> Result<()> {
+    let tx = crate::immediate(conn)?;
+    let current: i64 = tx.query_row("SELECT version FROM schema_version LIMIT 1", [], |r| {
+        r.get(0)
+    })?;
+    if current == 26 {
+        tx.execute_batch("ALTER TABLE agent_pairings ADD COLUMN last_listened_at TEXT")?;
+        // The literal, for the same reason as in v22 -> v23.
+        tx.execute("UPDATE schema_version SET version = 27", [])?;
     }
     tx.commit()?;
     Ok(())

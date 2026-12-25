@@ -595,3 +595,310 @@ fn a_saved_scan_makes_waiting_legacy_work_claimable_when_the_album_returns() {
         WORK
     );
 }
+
+fn row(w: &AgentWorld, id: &str) -> db::WorkRow {
+    db::get(&musaic_db::open_connection(w.app.db_path()).unwrap(), id)
+        .unwrap()
+        .unwrap()
+}
+
+fn count_of(w: &AgentWorld, sql: &str, id: &str) -> i64 {
+    musaic_db::open_connection(w.app.db_path())
+        .unwrap()
+        .query_row(sql, [id], |r| r.get(0))
+        .unwrap()
+}
+
+/// More queued requests like [`seed`]'s, one per further album.
+fn seed_also(w: &AgentWorld, n: usize, max_attempts: i64) -> String {
+    let conn = musaic_db::open_connection(w.app.db_path()).unwrap();
+    let first = db::get(&conn, WORK).unwrap().unwrap();
+    let id = format!("3ef3f326-6a82-406c-a473-60156200020{n}");
+    let album = format!("other-{n}");
+    let now = w
+        .app
+        .now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    db::enqueue(
+        &conn,
+        &[NewWork {
+            id: &id,
+            group_id: &id,
+            kind: "metadata.identify",
+            album_id: &album,
+            base_revision: &first.base_revision,
+            input_json: &first.input_json,
+            input_digest: &first.input_digest,
+            max_attempts,
+        }],
+        now,
+    )
+    .unwrap();
+    id
+}
+
+/// Claims past the album check, for requests whose album does not exist.
+fn claim_raw(w: &AgentWorld, id: &str, pairing: &str) {
+    let conn = musaic_db::open_connection(w.app.db_path()).unwrap();
+    let now = w
+        .app
+        .now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    db::claim(
+        &conn,
+        db::Claim {
+            work_id: id,
+            principal_id: pairing,
+            idempotency_key: id,
+            request_digest: id,
+            lease_token_hash: "hash",
+            now,
+        },
+    )
+    .unwrap()
+    .unwrap();
+}
+
+#[test]
+fn revoking_an_assistant_returns_its_work_at_once() {
+    let w = agent_world_scanned();
+    seed(&w, "metadata.identify");
+    let spent = seed_also(&w, 1, 1);
+    let theirs = seed_also(&w, 2, 3);
+    let gone = w.pair("Gone", RESEARCH).pairing.id;
+    let stays = w.pair("Stays", RESEARCH).pairing.id;
+    let p = w.login(&gone);
+    let claim = w
+        .call(&p, "musaic_work_claim", claim_body("gone-claim"))
+        .unwrap()
+        .to_json();
+    claim_raw(&w, &spent, &gone);
+    claim_raw(&w, &theirs, &stays);
+    let audits = |id: &str| {
+        count_of(
+            &w,
+            "SELECT count(*) FROM delegation_audit WHERE work_id=?1",
+            id,
+        )
+    };
+    let events = |id: &str| {
+        count_of(
+            &w,
+            "SELECT count(*) FROM delegation_events WHERE work_id=?1",
+            id,
+        )
+    };
+    let before = (audits(WORK), events(WORK), events(&spent), events(&theirs));
+
+    w.app.ops().agent().revoke_pairing(&gone).unwrap();
+
+    let first = row(&w, WORK);
+    assert_eq!((first.state.as_str(), first.principal_id), ("queued", None));
+    assert_eq!(row(&w, &spent).state, "failed");
+    assert_eq!(row(&w, &theirs).state, "claimed");
+    assert_eq!(
+        (audits(WORK), events(WORK), events(&spent), events(&theirs)),
+        (before.0 + 1, before.1 + 1, before.2 + 1, before.3)
+    );
+    // Published, so nothing is left in the outbox.
+    let conn = musaic_db::open_connection(w.app.db_path()).unwrap();
+    assert!(db::outbox(&conn, 10).unwrap().is_empty());
+    let items = w.app.ops().jobs().delegated_work().unwrap();
+    for id in [WORK, spent.as_str()] {
+        let item = items.iter().find(|i| i.work_id == id).unwrap();
+        assert_eq!(item.holder, None);
+        assert_eq!(item.end_reason.as_deref(), Some("revoked"), "{id}");
+    }
+    let late = complete(
+        &claim,
+        "metadata.identify",
+        json!({"type":"unresolved", "explanation":"nothing", "question":"which?"}),
+    );
+    assert!(w.call(&p, "musaic_work_complete", late).is_err());
+    assert_eq!(
+        count_of(&w, "SELECT count(*) FROM work_results WHERE ?1<>''", "x"),
+        0
+    );
+    let bob = w.login(&w.pair("Bob", RESEARCH).pairing.id);
+    w.call(&bob, "musaic_work_claim", claim_body("bob-claim"))
+        .unwrap();
+}
+
+/// Renames one of the album's files, so its facts differ from those asked about.
+fn change_album(w: &AgentWorld, album_id: &str) {
+    let path = album_dir(w, album_id);
+    let file = musaic_scan::list_flacs(&path).remove(0);
+    std::fs::rename(&file, file.with_file_name("Edited name.flac")).unwrap();
+}
+
+fn album_dir(w: &AgentWorld, album_id: &str) -> std::path::PathBuf {
+    let conn = musaic_db::open_connection(w.app.db_path()).unwrap();
+    musaic_services::agent_read::cached_row(&conn, w.app.library_dir().as_deref(), album_id)
+        .unwrap()
+        .album
+        .path
+        .into()
+}
+
+fn assert_ended_as_stale(w: &AgentWorld) {
+    let ended = row(w, WORK);
+    assert_eq!(
+        (ended.state.as_str(), ended.last_error.as_deref()),
+        ("cancelled", Some("stale_context"))
+    );
+    assert_eq!(
+        count_of(
+            w,
+            "SELECT count(*) FROM delegation_events WHERE work_id=?1 AND state='cancelled'",
+            WORK
+        ),
+        1
+    );
+}
+
+#[test]
+fn a_claim_of_a_changed_album_ends_the_request() {
+    for many in [false, true] {
+        let w = agent_world_scanned();
+        let (album_id, _) = seed(&w, "metadata.identify");
+        let p = w.login(&w.pair("Researcher", RESEARCH).pairing.id);
+        change_album(&w, &album_id);
+        if many {
+            let out = w
+                .call(
+                    &p,
+                    "musaic_work_claim_many",
+                    json!({"idempotencyKey": "claim-many-1"}),
+                )
+                .unwrap()
+                .to_json();
+            assert_eq!(out["claims"].as_array().unwrap().len(), 0, "{out}");
+        } else {
+            assert_eq!(
+                code(w.call(&p, "musaic_work_claim", claim_body("stale-claim"))),
+                Code::StaleContext
+            );
+        }
+        assert_ended_as_stale(&w);
+    }
+}
+
+#[test]
+fn a_completion_for_a_changed_album_ends_the_request() {
+    let w = agent_world_scanned();
+    let (album_id, _) = seed(&w, "metadata.correct");
+    let p = w.login(&w.pair("Researcher", RESEARCH).pairing.id);
+    let claim = w
+        .call(&p, "musaic_work_claim", claim_body("claim-before-edit"))
+        .unwrap()
+        .to_json();
+    change_album(&w, &album_id);
+    let result = complete(
+        &claim,
+        "metadata.correct",
+        json!({"type":"unresolved", "explanation":"nothing", "question":"which?"}),
+    );
+    assert_eq!(
+        code(w.call(&p, "musaic_work_complete", result)),
+        Code::StaleContext
+    );
+    assert_ended_as_stale(&w);
+}
+
+#[test]
+fn an_album_that_cannot_be_looked_at_keeps_the_request_queued() {
+    let w = agent_world_scanned();
+    let (album_id, _) = seed(&w, "metadata.identify");
+    let p = w.login(&w.pair("Researcher", RESEARCH).pairing.id);
+    let dir = album_dir(&w, &album_id);
+    let away = dir.with_file_name("moved away");
+    std::fs::rename(&dir, &away).unwrap();
+    assert_eq!(
+        code(w.call(&p, "musaic_work_claim", claim_body("away-claim"))),
+        Code::StaleContext
+    );
+    assert_eq!(row(&w, WORK).state, "queued");
+    std::fs::rename(&away, &dir).unwrap();
+    let conn = musaic_db::open_connection(w.app.db_path()).unwrap();
+    musaic_db::albums::mark_album_missing(&conn, &album_id, "2026-11-23T00:00:00Z").unwrap();
+    assert_eq!(
+        code(w.call(&p, "musaic_work_claim", claim_body("missing-claim"))),
+        Code::StaleContext
+    );
+    assert_eq!(row(&w, WORK).state, "queued");
+}
+
+#[test]
+fn an_answer_awaiting_review_stays_when_the_album_changes() {
+    let w = agent_world_scanned();
+    let (album_id, _) = seed(&w, "metadata.correct");
+    let p = w.login(&w.pair("Researcher", RESEARCH).pairing.id);
+    let claim = w
+        .call(&p, "musaic_work_claim", claim_body("claim-then-answer"))
+        .unwrap()
+        .to_json();
+    let result = complete(
+        &claim,
+        "metadata.correct",
+        json!({"type":"unresolved", "explanation":"nothing", "question":"which?"}),
+    );
+    w.call(&p, "musaic_work_complete", result).unwrap();
+    change_album(&w, &album_id);
+    assert!(
+        w.call(&p, "musaic_work_claim", claim_body("after-answer"))
+            .is_err()
+    );
+    assert_eq!(row(&w, WORK).state, "awaiting_review");
+}
+
+/// A conversion moves an album's files before its row: in between the album
+/// only looks changed, and its request must outlive the conversion.
+#[test]
+fn an_album_of_an_unfinished_conversion_keeps_its_request() {
+    let w = agent_world_scanned();
+    let (album_id, _) = seed(&w, "metadata.identify");
+    let p = w.login(&w.pair("Researcher", RESEARCH).pairing.id);
+    let folder = album_dir(&w, &album_id).to_string_lossy().into_owned();
+    let logs = musaic_services::multi_disc_convert::log_dir(&w.scratch.config);
+    std::fs::create_dir_all(&logs).unwrap();
+    let mut record = musaic_fsops::conversion_log::Record {
+        path: logs.join("invented.json"),
+        kind: "folder".into(),
+        started_at: "2030-01-01T00:00:00Z".into(),
+        finished_at: None,
+        library_path: w.app.library_dir().unwrap(),
+        album_id_before: album_id.clone(),
+        album_id_expected: album_id.clone(),
+        album_id_after: None,
+        folder_before: folder,
+        folder_name_before: "x".into(),
+        folder_name_after: "x".into(),
+        template: String::new(),
+        dir_template: String::new(),
+        track_total: 0,
+        files: Vec::new(),
+        attempts: Vec::new(),
+        members: Vec::new(),
+        folders: Vec::new(),
+        orphan_rows: Vec::new(),
+        abandoned_at: None,
+    };
+    record.save().unwrap();
+    change_album(&w, &album_id);
+    assert_eq!(
+        code(w.call(&p, "musaic_work_claim", claim_body("held-claim"))),
+        Code::StaleContext
+    );
+    assert_eq!(row(&w, WORK).state, "queued");
+    record.finished_at = Some("2030-01-01T00:00:02Z".into());
+    record.save().unwrap();
+    assert_eq!(
+        code(w.call(&p, "musaic_work_claim", claim_body("free-claim"))),
+        Code::StaleContext
+    );
+    assert_ended_as_stale(&w);
+}

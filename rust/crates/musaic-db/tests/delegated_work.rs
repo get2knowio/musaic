@@ -81,7 +81,8 @@ fn upgrades_every_legacy_state_grouped_once_and_retains_raw_history() {
         "DROP TABLE delegation_events; DROP TABLE delegation_event_state;
          DROP TABLE agent_host_observations; DROP TABLE research_history;
          DROP TABLE local_attempts;
-         ALTER TABLE albums DROP COLUMN mb_anchor_chosen;",
+         ALTER TABLE albums DROP COLUMN mb_anchor_chosen;
+         ALTER TABLE agent_pairings DROP COLUMN last_listened_at;",
     )
     .unwrap();
     for (_, name, _) in delegation_schema::OBJECTS
@@ -576,7 +577,10 @@ fn a_context_change_refuses_the_transaction_but_does_not_override_replay() {
     let c = db.connection();
     queue::enqueue(c, &[item("work")], NOW).unwrap();
     assert_eq!(
-        queue::claim_with_context(c, claim("work", "owner", NOW), |_, _| Ok(false)).unwrap(),
+        queue::claim_with_context(c, claim("work", "owner", NOW), |_, _| Ok(
+            queue::Context::Unknown
+        ))
+        .unwrap(),
         Err(Refusal::StaleContext),
     );
     assert_eq!(count(c, "work_attempts"), 0);
@@ -585,13 +589,14 @@ fn a_context_change_refuses_the_transaction_but_does_not_override_replay() {
         .unwrap();
     let lease = lease(&first, "work", "owner", NOW);
     assert_eq!(
-        queue::complete_with_context(c, lease, completion(), |_, _| Ok(false)).unwrap(),
+        queue::complete_with_context(c, lease, completion(), |_, _| Ok(queue::Context::Unknown))
+            .unwrap(),
         Err(Refusal::StaleContext),
     );
     assert_eq!(count(c, "work_results"), 0);
     let complete = queue::complete(c, lease, completion()).unwrap().unwrap();
     assert_eq!(
-        queue::complete_with_context(c, lease, completion(), |_, _| Ok(false))
+        queue::complete_with_context(c, lease, completion(), |_, _| Ok(queue::Context::Unknown))
             .unwrap()
             .unwrap(),
         complete,
@@ -735,9 +740,14 @@ fn many<'a>(principal: &'a str, key: &'a str, digest: &'a str, max: i64) -> queu
 
 fn claim_many(conn: &Connection, c: queue::ClaimMany<'_>) -> Result<Vec<String>, Refusal> {
     let principal = c.principal_id.to_owned();
-    queue::claim_many_with_context(conn, c, |_| principal.clone(), |_, _| Ok(true))
-        .unwrap()
-        .map(|r| r.claims.into_iter().map(|c| c.work_id).collect())
+    queue::claim_many_with_context(
+        conn,
+        c,
+        |_| principal.clone(),
+        |_, _| Ok(queue::Context::Current),
+    )
+    .unwrap()
+    .map(|r| r.claims.into_iter().map(|c| c.work_id).collect())
 }
 
 #[test]
@@ -777,8 +787,8 @@ fn claim_many_skips_stale_items_and_honours_the_filters() {
     )
     .unwrap();
 
-    // The stale item (context no longer current) is skipped, left queued, and
-    // does not hide the ones after it.
+    // The item whose album changed is skipped, ends as cancelled and does not
+    // hide the ones after it (spec 017).
     let stale = batched[0].clone();
     let got = queue::claim_many_with_context(
         c,
@@ -788,13 +798,23 @@ fn claim_many_skips_stale_items_and_honours_the_filters() {
             ..many("agent", "filter-0001", "f1", 25)
         },
         |_| "agent".into(),
-        |_, row| Ok(row.id != stale),
+        |_, row| {
+            Ok(if row.id == stale {
+                queue::Context::Changed
+            } else {
+                queue::Context::Current
+            })
+        },
     )
     .unwrap()
     .unwrap();
     let won: Vec<_> = got.claims.iter().map(|c| c.work_id.clone()).collect();
     assert_eq!(won, vec![batched[1].clone(), batched[2].clone()]);
-    assert_eq!(queue::get(c, &stale).unwrap().unwrap().state, "queued");
+    let ended = queue::get(c, &stale).unwrap().unwrap();
+    assert_eq!(
+        (ended.state.as_str(), ended.last_error.as_deref()),
+        ("cancelled", Some("stale_context"))
+    );
     for id in other.iter().chain(&covers).chain(&loose) {
         assert_eq!(queue::get(c, id).unwrap().unwrap().state, "queued", "{id}");
     }
@@ -829,7 +849,7 @@ fn claim_many_replays_its_answer_and_refuses_a_changed_input() {
         c,
         many("agent", "replay-0001", "digest-a", 3),
         |id| format!("hash-{id}"),
-        |_, _| Ok(true),
+        |_, _| Ok(queue::Context::Current),
     )
     .unwrap()
     .unwrap();
@@ -838,7 +858,7 @@ fn claim_many_replays_its_answer_and_refuses_a_changed_input() {
         c,
         many("agent", "replay-0001", "digest-a", 3),
         |_| panic!("a replay derives no new lease"),
-        |_, _| Ok(true),
+        |_, _| Ok(queue::Context::Current),
     )
     .unwrap()
     .unwrap();
@@ -940,7 +960,7 @@ fn renew_many_renews_each_lease_on_its_own() {
         c,
         many("agent", "renew-0001", "r", 25),
         |_| "agent".into(),
-        |_, _| Ok(true),
+        |_, _| Ok(queue::Context::Current),
     )
     .unwrap()
     .unwrap();
@@ -953,11 +973,18 @@ fn renew_many_renews_each_lease_on_its_own() {
     leases[1].lease_token_hash = "someone-else";
     leases[2].claim_generation += 1;
     let stale = ids[0].clone();
-    let answers = queue::renew_many(c, &leases, |_, row| Ok(row.id != stale)).unwrap();
+    let answers = queue::renew_many(c, &leases, |_, row| {
+        Ok(if row.id == stale {
+            queue::Context::Changed
+        } else {
+            queue::Context::Current
+        })
+    })
+    .unwrap();
     assert_eq!(answers[0], Err(Refusal::StaleContext));
     assert_eq!(answers[1], Err(Refusal::NotFound));
     assert_eq!(answers[2], Err(Refusal::StaleGeneration));
-    let ok = queue::renew_many(c, &leases[..1], |_, _| Ok(true)).unwrap();
+    let ok = queue::renew_many(c, &leases[..1], |_, _| Ok(queue::Context::Current)).unwrap();
     assert_eq!(ok, vec![Ok(at + CLAIM_MS)]);
     assert_eq!(
         queue::get(c, &ids[0]).unwrap().unwrap().lease_expires_at,
@@ -968,7 +995,7 @@ fn renew_many_renews_each_lease_on_its_own() {
         now: at + 2 * CLAIM_MS,
         ..leases[0]
     };
-    let answers = queue::renew_many(c, &[late], |_, _| Ok(true)).unwrap();
+    let answers = queue::renew_many(c, &[late], |_, _| Ok(queue::Context::Current)).unwrap();
     assert_eq!(answers, vec![Err(Refusal::LeaseExpired)]);
 }
 
@@ -1286,4 +1313,171 @@ fn a_batch_read_has_its_origin_and_cancel_leaves_finished_and_reused_items() {
             ("old-0000", "queued"),
         ]
     );
+}
+
+fn events_of(conn: &Connection, id: &str) -> Vec<String> {
+    let mut stmt = conn
+        .prepare("SELECT state FROM delegation_events WHERE work_id=?1 ORDER BY sequence")
+        .unwrap();
+    stmt.query_map([id], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+#[test]
+fn a_changed_album_ends_a_claim_or_a_completion_and_an_unreadable_one_does_not() {
+    let (_dir, db) = db();
+    let c = db.connection();
+    queue::enqueue(c, &[item("work")], NOW).unwrap();
+    for (context, state) in [
+        (queue::Context::Unknown, "queued"),
+        (queue::Context::Changed, "cancelled"),
+    ] {
+        assert_eq!(
+            queue::claim_with_context(c, claim("work", "owner", NOW), |_, _| Ok(context)).unwrap(),
+            Err(Refusal::StaleContext),
+        );
+        assert_eq!(queue::get(c, "work").unwrap().unwrap().state, state);
+    }
+    assert_eq!(events_of(c, "work"), ["queued", "cancelled"]);
+
+    // A completion, by the context callback and by the check made before it.
+    for (n, before) in [("late", false), ("early", true)] {
+        let new = NewWork {
+            album_id: n,
+            ..item(n)
+        };
+        queue::enqueue(c, &[new], NOW).unwrap();
+        let won = queue::claim(c, claim(n, n, NOW)).unwrap().unwrap();
+        let held = lease(&won, n, n, NOW);
+        let refused = |context| {
+            if before {
+                queue::end_stale(c, held, |_, _| Ok(context)).unwrap();
+            } else {
+                assert_eq!(
+                    queue::complete_with_context(c, held, completion(), |_, _| Ok(context))
+                        .unwrap(),
+                    Err(Refusal::StaleContext),
+                );
+            }
+        };
+        refused(queue::Context::Unknown);
+        assert_eq!(queue::get(c, n).unwrap().unwrap().state, "claimed", "{n}");
+        refused(queue::Context::Changed);
+        let row = queue::get(c, n).unwrap().unwrap();
+        assert_eq!(
+            (row.state.as_str(), row.last_error.as_deref()),
+            ("cancelled", Some("stale_context")),
+            "{n}"
+        );
+        assert_eq!(events_of(c, n), ["queued", "claimed", "cancelled"]);
+        assert_eq!(
+            queue::check_lease(c, held).unwrap(),
+            Err(Refusal::StaleContext)
+        );
+    }
+    assert_eq!(count(c, "work_results"), 0);
+}
+
+#[test]
+fn releasing_what_a_principal_holds_requeues_or_fails_it_and_fences_the_lease() {
+    let (_dir, db) = db();
+    let c = db.connection();
+    for id in ["first", "spent", "theirs"] {
+        let new = NewWork {
+            album_id: id,
+            max_attempts: if id == "spent" { 1 } else { 3 },
+            ..item(id)
+        };
+        queue::enqueue(c, &[new], NOW).unwrap();
+    }
+    let first = queue::claim(c, claim("first", "gone", NOW))
+        .unwrap()
+        .unwrap();
+    let spent = queue::claim(
+        c,
+        Claim {
+            idempotency_key: "claim-spent",
+            ..claim("spent", "gone", NOW)
+        },
+    )
+    .unwrap()
+    .unwrap();
+    queue::claim(c, claim("theirs", "stays", NOW))
+        .unwrap()
+        .unwrap();
+    let tx = musaic_db::immediate(c).unwrap();
+    assert_eq!(queue::release_held_by(&tx, "gone", NOW + 1).unwrap(), 2);
+    tx.commit().unwrap();
+
+    let state = |id: &str| queue::get(c, id).unwrap().unwrap();
+    assert_eq!(state("first").state, "queued");
+    assert_eq!(state("first").principal_id, None);
+    assert_eq!(state("first").claim_generation, first.claim_generation + 1);
+    assert_eq!(state("spent").state, "failed");
+    assert_eq!(state("theirs").state, "claimed");
+    assert_eq!(events_of(c, "first"), ["queued", "claimed", "queued"]);
+    assert_eq!(events_of(c, "spent"), ["queued", "claimed", "failed"]);
+    for (id, won) in [("first", &first), ("spent", &spent)] {
+        let reason: String = c
+            .query_row(
+                "SELECT terminal_reason FROM work_attempts WHERE work_id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(reason, "revoked", "{id}");
+        assert!(
+            queue::complete(c, lease(won, id, "gone", NOW + 2), completion())
+                .unwrap()
+                .is_err()
+        );
+    }
+    assert_eq!(count(c, "work_results"), 0);
+    // Another takes it at once.
+    queue::claim(
+        c,
+        Claim {
+            idempotency_key: "claim-again",
+            ..claim("first", "stays", NOW + 2)
+        },
+    )
+    .unwrap()
+    .unwrap();
+}
+
+/// The rights are read before the claim's transaction, so a revoke can commit
+/// in between: the claim itself must see it, or a removed assistant holds work.
+#[test]
+fn a_revoked_pairing_takes_no_work() {
+    let (_dir, db) = db();
+    let c = db.connection();
+    queue::enqueue(c, &[item("one")], NOW).unwrap();
+    c.execute(
+        "INSERT INTO agent_pairings(id,name,secret_fingerprint,scopes,created_at,revoked_at)
+         VALUES ('gone','gone','f','[]','2030-01-01T00:00:00Z','2030-01-01T00:00:01Z')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        queue::claim(c, claim("one", "gone", NOW)).unwrap(),
+        Err(Refusal::PolicyDenied)
+    );
+    let many = queue::claim_many_with_context(
+        c,
+        queue::ClaimMany {
+            principal_id: "gone",
+            idempotency_key: "many",
+            request_digest: "d",
+            batch_id: None,
+            kind: None,
+            max: 5,
+            now: NOW,
+        },
+        |_| "hash".into(),
+        |_, _| Ok(queue::Context::Current),
+    );
+    assert_eq!(many.unwrap(), Err(Refusal::PolicyDenied));
+    assert_eq!(queue::get(c, "one").unwrap().unwrap().state, "queued");
 }
