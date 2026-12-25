@@ -97,11 +97,14 @@ struct Ctl {
     working: bool,
 }
 
-/// What became of the lookups of one album as it is now.
-struct Tried {
-    digest: String,
-    failures: u32,
-    not_before: Instant,
+/// When a lookup that failed may be tried again. How often a service failed
+/// it is on the scan's row, so that a restart grants no new tries.
+#[derive(Default)]
+struct Retries {
+    /// By album and the digest of the album as it was.
+    not_before: HashMap<(String, String), Instant>,
+    /// The network did not answer: nothing is tried before this.
+    offline_until: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -110,8 +113,7 @@ struct Shared {
     cv: Condvar,
     /// Set to stop a network request that is waiting (shutdown, suspension).
     stop: Arc<AtomicBool>,
-    /// Lookups that failed in this run, by album.
-    tried: Mutex<HashMap<String, Tried>>,
+    retries: Mutex<Retries>,
 }
 
 impl Shared {
@@ -119,8 +121,8 @@ impl Shared {
         self.ctl.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn tried(&self) -> MutexGuard<'_, HashMap<String, Tried>> {
-        self.tried.lock().unwrap_or_else(PoisonError::into_inner)
+    fn retries(&self) -> MutexGuard<'_, Retries> {
+        self.retries.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn wake(&self) {
@@ -295,8 +297,9 @@ pub(crate) fn subscribe(app: &App) {
 enum Looked {
     /// The row is finished, or gone.
     Ended,
-    /// It waits for something that can pass.
-    Waits,
+    /// It waits for something that can pass: look again after this long, or
+    /// at a wake.
+    Waits(Duration),
     /// The dispatcher was stopped, suspended or told to end.
     Stopped,
 }
@@ -311,15 +314,13 @@ struct Worker {
 
 impl Worker {
     fn run(&self, app: &Weak<AppInner>) {
-        let mut waiting = false;
+        let mut waiting: Option<Duration> = None;
         loop {
             {
                 let mut c = self.shared.ctl();
-                let sleep = if waiting {
-                    self.timing.recheck
-                } else {
-                    self.timing.tick
-                };
+                let sleep = waiting
+                    .unwrap_or(self.timing.tick)
+                    .clamp(Duration::from_millis(1), self.timing.tick);
                 let due = Instant::now() + sleep;
                 loop {
                     if c.shutdown {
@@ -354,11 +355,11 @@ impl Worker {
                 Ok(Ok(again)) => again,
                 Ok(Err(e)) => {
                     log(app, &format!("research after scans failed: {e:?}"));
-                    false
+                    None
                 }
                 Err(_) => {
                     log(app, "research after scans failed: panic");
-                    false
+                    None
                 }
             };
             self.shared.ctl().working = false;
@@ -375,19 +376,20 @@ impl Worker {
         go_on
     }
 
-    /// One pass over what is owed: whether to look again soon.
-    fn look(&self, app: &App) -> Result<bool, OpError> {
+    /// One pass over what is owed: how soon to look again without a wake,
+    /// `None` when nothing waits for something that can pass.
+    fn look(&self, app: &App) -> Result<Option<Duration>, OpError> {
         if !self.reach(DispatchPoint::Look) {
-            return Ok(false);
+            return Ok(None);
         }
         let conn = musaic_db::open_connection(app.db_path())?;
         if !scan_dispatches::any_owed(&conn)? {
-            return Ok(false);
+            return Ok(None);
         }
         // With the folder absent (an unmounted drive) nothing can be read, and
         // a lookup would only use up its tries.
         let Some(library) = app.library_dir().filter(|l| Path::new(l).is_dir()) else {
-            return Ok(false);
+            return Ok(None);
         };
         let resolved = musaic_scan::py_resolve(Path::new(&library))
             .to_string_lossy()
@@ -395,14 +397,14 @@ impl Worker {
         for scan_id in scan_dispatches::skip_gone(&conn, &resolved, &app.now_iso())? {
             report(app, &scan_id);
         }
-        let mut again = false;
+        let mut again: Option<Duration> = None;
         for row in scan_dispatches::owed(&conn, &resolved)? {
             if self.shared.interrupted() {
                 break;
             }
             match self.row(app, &conn, &library, &row)? {
                 Looked::Ended => {}
-                Looked::Waits => again = true,
+                Looked::Waits(d) => again = Some(again.map_or(d, |a| a.min(d))),
                 Looked::Stopped => break,
             }
         }
@@ -439,11 +441,12 @@ impl Worker {
         conn: &Connection,
         scan_id: &str,
         why: Option<Waiting>,
+        again: Duration,
     ) -> Result<Looked, OpError> {
         if scan_dispatches::set_waiting(conn, scan_id, why, &app.now_iso())? {
             report(app, scan_id);
         }
-        Ok(Looked::Waits)
+        Ok(Looked::Waits(again))
     }
 
     fn row(
@@ -460,26 +463,29 @@ impl Worker {
         let Some(record) = scan_commits::get(conn, scan_id)? else {
             return Ok(Looked::Ended);
         };
+        let soon = self.timing.recheck;
         if app.scan().is_running() {
-            return Self::wait(app, conn, scan_id, None);
+            return Self::wait(app, conn, scan_id, None, soon);
         }
         let (checks, present) = app.ops().scan().checks_of(conn, &record)?;
         match checks.state {
-            CheckState::Running => return Self::wait(app, conn, scan_id, None),
+            CheckState::Running => return Self::wait(app, conn, scan_id, None, soon),
+            // Only a retry changes this, and a retry wakes.
             CheckState::Incomplete => {
-                return Self::wait(app, conn, scan_id, Some(Waiting::ChecksIncomplete));
+                let why = Some(Waiting::ChecksIncomplete);
+                return Self::wait(app, conn, scan_id, why, self.timing.tick);
             }
             CheckState::Final => {}
         }
         let new = scan_commits::albums(conn, scan_id, Kind::New)?;
         if writing(app, &new) {
-            return Self::wait(app, conn, scan_id, None);
+            return Self::wait(app, conn, scan_id, None, soon);
         }
         if let Some(looked) = self.lookups(app, conn, library, row, &present)? {
             return Ok(looked);
         }
         if stale(app, conn, &record, &present)? {
-            return Self::wait(app, conn, scan_id, None);
+            return Self::wait(app, conn, scan_id, None, soon);
         }
         self.ask(app, conn, library, row, &record, &new)
     }
@@ -526,20 +532,38 @@ impl Worker {
         present: &[String],
     ) -> Result<Option<Looked>, OpError> {
         let scan_id = row.scan_id.as_str();
-        let need = self.never_looked_up(app, conn, present)?;
-        let mut unfinished = false;
+        let mut need = Vec::new();
+        for (album, digest) in self.never_looked_up(app, conn, present)? {
+            if scan_dispatches::lookup_failures(conn, scan_id, &album, &digest)? < TRIES {
+                need.push((album, digest));
+            }
+        }
+        if need.is_empty() {
+            return Ok(None);
+        }
+        let incomplete = Some(Waiting::LookupsIncomplete);
+        // Told to stay off the network: nothing is tried.
+        if !app.0.checks_online {
+            return Self::wait(app, conn, scan_id, incomplete, self.timing.tick).map(Some);
+        }
+        let offline_for = self
+            .shared
+            .retries()
+            .offline_until
+            .map(|at| at.saturating_duration_since(Instant::now()))
+            .filter(|left| !left.is_zero());
+        if let Some(left) = offline_for {
+            return Self::wait(app, conn, scan_id, incomplete, left).map(Some);
+        }
+        // When the first of the albums still to try may be tried.
+        let mut next: Option<Instant> = None;
+        let mut later = |at: Instant| next = Some(next.map_or(at, |n| n.min(at)));
         for (album, digest) in need {
-            {
-                let tried = self.shared.tried();
-                if let Some(t) = tried.get(&album).filter(|t| t.digest == digest) {
-                    if t.failures >= TRIES {
-                        continue;
-                    }
-                    if Instant::now() < t.not_before {
-                        unfinished = true;
-                        continue;
-                    }
-                }
+            let key = (album.clone(), digest.clone());
+            let not_before = self.shared.retries().not_before.get(&key).copied();
+            if let Some(at) = not_before.filter(|at| Instant::now() < *at) {
+                later(at);
+                continue;
             }
             if self.shared.interrupted() {
                 return Ok(Some(Looked::Stopped));
@@ -551,7 +575,7 @@ impl Worker {
                 || app.gate().snapshot().1
                 || writing(app, std::slice::from_ref(&album))
             {
-                return Self::wait(app, conn, scan_id, None).map(Some);
+                return Self::wait(app, conn, scan_id, None, self.timing.recheck).map(Some);
             }
             if scan_dispatches::set_waiting(
                 conn,
@@ -576,44 +600,38 @@ impl Worker {
                 .as_ref()
                 .is_some_and(|a| a.outcome != Outcome::Failed)
             {
-                self.shared.tried().remove(&album);
+                self.shared.retries().not_before.remove(&key);
                 continue;
             }
-            // Offline says nothing about the album: not one of its tries.
-            let offline = attempt.is_some_and(|a| a.reason == Some(FailReason::Offline));
             if let Err(e) = answered {
                 app.log()
                     .warn(LOG_TARGET, &format!("album {album} was not looked up: {e}"));
             }
-            let mut tried = self.shared.tried();
-            let t = tried.entry(album.clone()).or_insert_with(|| Tried {
-                digest: digest.clone(),
-                failures: 0,
-                not_before: Instant::now(),
-            });
-            if t.digest != digest {
-                t.digest.clone_from(&digest);
-                t.failures = 0;
+            // Offline says nothing about the album: not one of its tries, and
+            // the others would fail the same way.
+            if attempt.is_some_and(|a| a.reason == Some(FailReason::Offline)) {
+                let pause = self.timing.retry;
+                self.shared.retries().offline_until = Some(Instant::now() + pause);
+                return Self::wait(app, conn, scan_id, incomplete, pause).map(Some);
             }
-            let pause = if offline {
-                self.timing.retry
-            } else {
-                t.failures += 1;
-                self.timing.retry * 4u32.pow(t.failures.min(TRIES) - 1)
+            let Some(failures) =
+                scan_dispatches::add_lookup_failure(conn, scan_id, &album, &digest)?
+            else {
+                return Ok(Some(Looked::Ended));
             };
-            t.not_before = Instant::now() + pause;
-            unfinished |= t.failures < TRIES;
-            drop(tried);
-            if offline {
-                // The others would fail the same way.
-                unfinished = true;
-                break;
+            if failures < TRIES {
+                let at = Instant::now() + self.timing.retry * 4u32.pow(failures - 1);
+                self.shared.retries().not_before.insert(key, at);
+                later(at);
             }
         }
-        if unfinished {
-            return Self::wait(app, conn, scan_id, Some(Waiting::LookupsIncomplete)).map(Some);
+        match next {
+            Some(at) => {
+                let left = at.saturating_duration_since(Instant::now());
+                Self::wait(app, conn, scan_id, incomplete, left).map(Some)
+            }
+            None => Ok(None),
         }
-        Ok(None)
     }
 
     /// Make the requests and end the row, under the work guard.
@@ -629,7 +647,7 @@ impl Worker {
         let scan_id = row.scan_id.as_str();
         // Refused only while a restore runs.
         let Ok(_guard) = app.gate().begin_work() else {
-            return Ok(Looked::Waits);
+            return Ok(Looked::Waits(self.timing.recheck));
         };
         let now = crate::agent::delegation::now_ms(app);
         let batch_id = row
@@ -664,7 +682,8 @@ impl Worker {
 
         let mut albums: [BTreeSet<String>; 5] = Default::default();
         let [asked, settled, missing, held, not_askable] = &mut albums;
-        // Removed since the scan.
+        // `missing` is every new album that is no longer there to ask about:
+        // Missing now, removed, or merged into another since the scan.
         let listed: HashSet<&str> = read.albums.iter().map(|(a, _)| a.id.as_str()).collect();
         missing.extend(
             new.iter()
@@ -737,7 +756,7 @@ impl Worker {
                     Ok(Once::AlreadyAsked) => {
                         asked.insert(album.id.clone());
                     }
-                    Ok(Once::OtherEpoch) => return Ok(Looked::Waits),
+                    Ok(Once::OtherEpoch) => return Ok(Looked::Waits(self.timing.recheck)),
                     Ok(Once::NotOwed) => {
                         crate::agent::delegation::publish_pending(app, conn);
                         return Ok(Looked::Ended);
@@ -820,10 +839,24 @@ fn stale(
         let Some(check) = env.registry.get(meta.id) else {
             continue;
         };
-        if check.uses_network() && !app.0.checks_online {
-            continue;
-        }
-        let of = (check.granularity() == musaic_checks::Granularity::Album).then_some(albums);
+        let per_album = check.granularity() == musaic_checks::Granularity::Album;
+        // Offline the sweep runs a network check only for the albums it can
+        // judge without one, so only those can still be on their way.
+        let judged: Vec<String>;
+        let of = if check.uses_network() && !app.0.checks_online {
+            let can = musaic_checks::offline::judged(check.as_ref(), conn, &record.library_path)?;
+            judged = albums
+                .iter()
+                .filter(|a| can.contains(*a))
+                .cloned()
+                .collect();
+            if judged.is_empty() {
+                continue;
+            }
+            Some(judged.as_slice())
+        } else {
+            per_album.then_some(albums)
+        };
         let left = musaic_checks::inputs::still_stale(
             conn,
             env,

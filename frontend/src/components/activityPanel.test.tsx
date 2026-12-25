@@ -1088,3 +1088,100 @@ describe("recent scans (spec 018)", () => {
     expect(scanSummary(s).detail).toBe("3 new, 1 missing");
   });
 });
+
+describe("research after a scan, in Activity (spec 019)", () => {
+  const scanned = (id: string, research: unknown) => ({
+    id,
+    committedAt: "2026-05-03T10:00:00Z",
+    firstScan: false,
+    albumCount: 9,
+    counts: { new: 3, changed: 0, returned: 0, missing: 0 },
+    current: true,
+    research,
+  });
+  const none = { alreadyAsked: 0, settled: 0, missing: 0, held: 0, notAskable: 0 };
+  const batch = (id: string, queued: number): BatchSummary => ({
+    batchId: id,
+    origin: "after_scan",
+    scanId: "s1",
+    checkId: null,
+    startedAt: new Date().toISOString(),
+    finishedAt: null,
+    unfinished: false,
+    waiting: 0,
+    size: 2,
+    counts: { queued, applied: 2 - queued },
+  });
+
+  async function open(research: unknown[], batches: BatchSummary[] = []) {
+    const calls: { url: string; body: unknown }[] = [];
+    stubFetch((url, init) => {
+      if (url === "/api/scan/records") return json({ records: research.map((r, i) => scanned(`s${i + 1}`, r)) });
+      if (url === "/api/research/after-scan/cancel-waiting") {
+        calls.push({ url, body: JSON.parse(String(init!.body)) });
+        return json({ cancelled: 2 });
+      }
+      return undefined;
+    });
+    const qc = renderApp("/settings", client({ batches }));
+    act(() => openActivityPanel());
+    const list = await screen.findByRole("list", { name: "Recent scans" });
+    const entry = (n: number) => within(list).getAllByRole("listitem")[n]!;
+    return { qc, calls, entry };
+  }
+
+  it("says how many were sent and left out and why, and cancels that group only", async () => {
+    const { entry, calls, qc } = await open(
+      [
+        {
+          state: "done",
+          queued: 2,
+          batchId: "after1",
+          leftOut: { alreadyAsked: 1, settled: 1, missing: 1, held: 1, notAskable: 2 },
+        },
+      ],
+      [batch("after1", 2)],
+    );
+    const spy = vi.spyOn(qc, "invalidateQueries");
+    expect(entry(0)).toHaveTextContent("2 sent to research after this scan");
+    for (const words of [
+      "1 already asked or waiting for your approval",
+      "1 settled",
+      "1 missing, removed or merged",
+      "1 held by an unfinished save or conversion",
+      "2 that cannot be asked about",
+    ]) {
+      expect(entry(0)).toHaveTextContent(words);
+    }
+    fireEvent.click(within(entry(0)).getByRole("button", { name: /^Cancel waiting requests/ }));
+    await waitFor(() => expect(calls).toEqual([{ url: "/api/research/after-scan/cancel-waiting", body: { scanId: "s1" } }]));
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("has no Cancel when none waits, and leads to the group", async () => {
+    const { entry } = await open(
+      [{ state: "done", queued: 2, batchId: "after1", leftOut: none }],
+      [batch("after1", 0)],
+    );
+    expect(within(entry(0)).queryByRole("button", { name: /Cancel waiting/ })).toBeNull();
+    fireEvent.click(within(entry(0)).getByRole("button", { name: /Show the requests/ }));
+    expect(document.activeElement).toHaveAttribute("data-batch-id", "after1");
+    expect(document.activeElement).toHaveAccessibleName("2 research requests sent after a scan");
+  });
+
+  it("gives the one reason nothing was sent, or what it waits for", async () => {
+    const skipped = (reason: string, queued = 0) => ({ state: "skipped", reason, queued, leftOut: none });
+    const { entry } = await open([
+      skipped("off"),
+      skipped("paused"),
+      skipped("assistant_scan"),
+      { state: "owed", waitingReason: "lookups_incomplete", queued: 0, leftOut: none },
+      { state: "done", queued: 0, leftOut: { ...none, settled: 3 } },
+    ]);
+    expect(entry(0)).toHaveTextContent("Nothing sent to research: research after scans was off.");
+    expect(entry(1)).toHaveTextContent("Nothing sent to research: research after scans was paused.");
+    expect(entry(2)).toHaveTextContent("Nothing sent to research: an assistant started this scan.");
+    expect(entry(3)).toHaveTextContent("Not sent to research yet: the lookups could not finish");
+    expect(entry(4)).toHaveTextContent("Nothing sent to research. Left out: 3 settled.");
+  });
+});

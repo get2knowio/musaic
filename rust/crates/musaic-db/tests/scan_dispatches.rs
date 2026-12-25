@@ -325,6 +325,28 @@ fn a_pruned_record_takes_its_row_and_updates_of_it_do_nothing() {
 }
 
 #[test]
+fn lookup_failures_are_counted_per_album_as_it_is_and_only_while_owed() {
+    let t = T::new();
+    t.owed("s1");
+    let count = |album: &str, digest: &str| {
+        dispatches::lookup_failures(t.c(), "s1", album, digest).unwrap()
+    };
+    let add = |album: &str, digest: &str| {
+        dispatches::add_lookup_failure(t.c(), "s1", album, digest).unwrap()
+    };
+    assert_eq!(count("a", "d1"), 0);
+    assert_eq!(add("a", "d1"), Some(1));
+    assert_eq!(add("a", "d1"), Some(2));
+    assert_eq!(add("b", "d1"), Some(1));
+    assert_eq!((count("a", "d1"), count("b", "d1")), (2, 1));
+    // A changed album starts again.
+    assert_eq!(count("a", "d2"), 0);
+    assert_eq!(add("a", "d2"), Some(1));
+    assert!(dispatches::finish(t.c(), "s1", &LeftOut::default(), AT).unwrap());
+    assert_eq!(add("a", "d2"), None);
+}
+
+#[test]
 fn the_same_question_blocks_in_every_state_and_epoch() {
     for state in STATES {
         for other_epoch in [false, true] {

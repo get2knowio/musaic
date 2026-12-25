@@ -80,6 +80,23 @@ An assistant sees the batch id (`batchId`) on each request and event. It can lis
 requests of one batch, claim up to 25 with `musaic_work_claim_many` and renew them with
 `musaic_work_renew_many`; each request is still completed, failed or released on its own.
 
+### Research after scans
+
+Off until the collector turns it on in Settings → Cleanup (or from the Research all
+preview). From then on, after each scan the collector starts, Musaic looks the new albums up
+in MusicBrainz and AcoustID without a button press, and queues what stays unsettled as
+ordinary research requests, one batch per scan. A scan an assistant starts sends nothing.
+
+The consent covers the library folder, the database and the set of assistants that may take
+research (unrevoked, with `library.read` and `proposal.submit` allowed) at the time. It
+pauses, and nothing is sent until the collector agrees again, when that set changes, the
+library folder changes or a backup is restored. Scans saved while it was off or paused are
+never sent later. A database file put back outside the app is not noticed. Turning it off
+leaves queued requests; they can be cancelled separately.
+
+An assistant sees these requests as any others, with `batchOrigin` `after_scan`. No tool
+reads or changes the preference.
+
 ### Set up an assistant from the preview
 
 Where the **Research all** preview finds no assistant that may take work, **Connect an

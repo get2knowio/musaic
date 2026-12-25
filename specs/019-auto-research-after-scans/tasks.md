@@ -197,46 +197,46 @@ cargo run -p musaic-cli -- catalog --check
 
 ### Failing tests first
 
-- [ ] T067 [P] [US1] `pages/SettingsCleanupMode.test.tsx`: with no eligible assistant the block says one must be connected first and has no switch; with one, turning on opens a confirmation that names what is shared, the lookup (N1), the assistants, that work waits until one picks it up, how to turn it off, and, when never scanned, that the first scan may send every album; Cancel changes nothing; a 409 shows the new list and asks again; off needs no confirmation and points to the separate cancel; paused shows the reason and "Agree again"; an unreadable file is said; the mode radios are untouched (FR-002, FR-003, FR-005).
-- [ ] T068 [P] [US1] `components/ResearchAllDialog/afterScan.test.tsx` (new): the offer shows in the preview only when `canEnable` and not already on, opens the same confirmation, and neither confirms the run nor is ticked by it.
-- [ ] T069 [P] [US4] `components/activityPanel.test.tsx`, `lib/researchBatches.test.ts`, `components/requestResearch.test.tsx`: a scan's entry says how many were sent and left out and why, or the one reason nothing was sent; "Cancel waiting requests" acts on that group only and is absent when none waits; after-scan batches are titled as such everywhere, and an unknown origin is not called "Fix all" (FR-016, FR-018; N25).
-- [ ] T070 [P] [US4] `lib/scanStatus.test.ts`, `components/ScanStatus.test.tsx`: one sentence for owed, sent, nothing to send and paused; none when off; "waiting for an assistant", never "being worked on" (FR-021); dismissal unchanged.
-- [ ] T071 [P] [US3] `hooks/useLibraryEventsStream.test.tsx`: `ScanResearchChanged`, `SettingsChanged`, `AgentStateChanged` of `pairings`, and the reconnect refresh `["research-after-scan"]`; the first also refreshes the scan summary and records; no mutation handler invalidates (rule 5; N26).
-- [ ] T072 [P] [US4] `components/WorkAnnouncer.test.tsx`: a dispatch and a pause are announced once each, not again on a refetch, a reload or a second event; focus does not move (US4.3).
+- [X] T067 [P] [US1] `pages/SettingsCleanupMode.test.tsx`: with no eligible assistant the block says one must be connected first and has no switch; with one, turning on opens a confirmation that names what is shared, the lookup (N1), the assistants, that work waits until one picks it up, how to turn it off, and, when never scanned, that the first scan may send every album; Cancel changes nothing; a 409 shows the new list and asks again; off needs no confirmation and points to the separate cancel; paused shows the reason and "Agree again"; an unreadable file is said; the mode radios are untouched (FR-002, FR-003, FR-005).
+- [X] T068 [P] [US1] `components/ResearchAllDialog/afterScan.test.tsx` (new): the offer shows in the preview only when `canEnable` and not already on, opens the same confirmation, and neither confirms the run nor is ticked by it.
+- [X] T069 [P] [US4] `components/activityPanel.test.tsx`, `lib/researchBatches.test.ts`, `components/requestResearch.test.tsx`: a scan's entry says how many were sent and left out and why, or the one reason nothing was sent; "Cancel waiting requests" acts on that group only and is absent when none waits; after-scan batches are titled as such everywhere, and an unknown origin is not called "Fix all" (FR-016, FR-018; N25).
+- [X] T070 [P] [US4] `lib/scanStatus.test.ts`, `components/ScanStatus.test.tsx`: one sentence for owed, sent, nothing to send and paused; none when off; "waiting for an assistant", never "being worked on" (FR-021); dismissal unchanged.
+- [X] T071 [P] [US3] `hooks/useLibraryEventsStream.test.tsx`: `ScanResearchChanged`, `SettingsChanged`, `AgentStateChanged` of `pairings`, and the reconnect refresh `["research-after-scan"]`; the first also refreshes the scan summary and records; no mutation handler invalidates (rule 5; N26).
+- [X] T072 [P] [US4] `components/WorkAnnouncer.test.tsx`: a dispatch and a pause are announced once each, not again on a refetch, a reload or a second event; focus does not move (US4.3).
 
 ### Implementation
 
-- [ ] T073 `lib/{api.ts, types.ts}`, `hooks/useResearchAfterScan.ts` (new), `hooks/useLibraryEventsStream.ts`: types, the four calls, the key and its events (T071).
-- [ ] T074 [US1] `components/ResearchAfterScanDialog.tsx` (new, the one confirmation) and the block in `pages/SettingsCleanupMode.tsx` (T067).
-- [ ] T075 [US1] `components/ResearchAllDialog/{Preview,Result}.tsx`: the offer (T068; N27).
-- [ ] T076 [US4] `components/{ActivityPanel.tsx, ResearchBatch.tsx}`, `components/DetailSheet/index.tsx`, `lib/researchBatches.ts`: the scan's research line, cancel waiting and the origin's name (T069).
-- [ ] T077 [US4] `lib/scanStatus.ts`, `components/ScanStatus.tsx`, `components/WorkAnnouncer.tsx`: the sentence and the announcements (T070, T072).
-- [ ] T078 Checkpoint: run the Gate, frontend included; record it.
+- [X] T073 `lib/{api.ts, types.ts}`, `hooks/useResearchAfterScan.ts` (new), `hooks/useLibraryEventsStream.ts`: types, the four calls, the key and its events (T071).
+- [X] T074 [US1] `components/ResearchAfterScanDialog.tsx` (new, the one confirmation) and the block in `pages/SettingsCleanupMode.tsx` (T067).
+- [X] T075 [US1] `components/ResearchAllDialog/{Preview,Result}.tsx`: the offer (T068; N27).
+- [X] T076 [US4] `components/{ActivityPanel.tsx, ResearchBatch.tsx}`, `components/DetailSheet/index.tsx`, `lib/researchBatches.ts`: the scan's research line, cancel waiting and the origin's name (T069).
+- [X] T077 [US4] `lib/scanStatus.ts`, `components/ScanStatus.tsx`, `components/WorkAnnouncer.tsx`: the sentence and the announcements (T070, T072).
+- [X] T078 Checkpoint: run the Gate, frontend included; record it.
 
 ## Phase 7: Slice 6 - Document and verify
 
 ### Acceptance
 
-- [ ] T079 `musaic-api/tests/scan_acceptance.rs`: over HTTP, quickstart steps 1 to 9 in one library with a stub resolver: off, enable, dispatch, repeat, restart, pause, agree again, restore, disable, cancel waiting, an assistant's scan; the files and approvals compared at the end (SC-001 to SC-004).
-- [ ] T080 SC-006: with the generated 10,000-album collection (`scripts/bench/`), release build, offline, 100 new albums with recorded attempts: the time from the checks becoming final to `done`, and the longest answer of `GET /api/review` meanwhile. Record both, and separately what an idle wake costs (N5, N16).
+- [X] T079 `musaic-api/tests/scan_acceptance.rs`: over HTTP, quickstart steps 1 to 9 in one library with a stub resolver: off, enable, dispatch, repeat, restart, pause, agree again, restore, disable, cancel waiting, an assistant's scan; the files and approvals compared at the end (SC-001 to SC-004).
+- [X] T080 SC-006: with the generated 10,000-album collection (`scripts/bench/`), release build, offline, 100 new albums with recorded attempts: the time from the checks becoming final to `done`, and the longest answer of `GET /api/review` meanwhile. Record both, and separately what an idle wake costs (N5, N16).
 
 ### Documentation
 
-- [ ] T081 [P] `CLAUDE.md`: the crate map (schema v29, `scan_dispatches.rs`, `research_consent.rs`, `research_after_scan.rs`); rule 1 (`ScanResearchChanged`, the dispatcher as a subscriber that decides from stored state); rule 5 (the key and its events); rule 6 (what a scan save now writes); the fixture list.
-- [ ] T082 [P] `docs/operations.md`: re-read the four rows, the changed scan rows and the totals against `route_table()`.
-- [ ] T083 [P] `docs/agents.md`: research after scans: what consent covers, what pauses it, what an assistant sees (`batchOrigin`), that it cannot read or change the preference.
-- [ ] T084 [P] `CHANGELOG.md` (Unreleased, Added) and `rust/testdata/db/README.md` (v28 fixture frozen, used by the v29 tests).
-- [ ] T085 [P] `scripts/mac-checks/96-spec-019-research-after-scans.sh`, shaped like `95-spec-018-review-new-albums.sh`: the setting and a dispatch in the packaged window, quitting between scan and dispatch, VoiceOver saying a dispatch and a pause once, keyboard with "Keyboard navigation" off and on. `scripts/validate_on_mac.sh --list` shows them.
+- [X] T081 [P] `CLAUDE.md`: the crate map (schema v29, `scan_dispatches.rs`, `research_consent.rs`, `research_after_scan.rs`); rule 1 (`ScanResearchChanged`, the dispatcher as a subscriber that decides from stored state); rule 5 (the key and its events); rule 6 (what a scan save now writes); the fixture list.
+- [X] T082 [P] `docs/operations.md`: re-read the four rows, the changed scan rows and the totals against `route_table()`.
+- [X] T083 [P] `docs/agents.md`: research after scans: what consent covers, what pauses it, what an assistant sees (`batchOrigin`), that it cannot read or change the preference.
+- [X] T084 [P] `CHANGELOG.md` (Unreleased, Added) and `rust/testdata/db/README.md` (v28 fixture frozen, used by the v29 tests).
+- [X] T085 [P] `scripts/mac-checks/96-spec-019-research-after-scans.sh`, shaped like `95-spec-018-review-new-albums.sh`: the setting and a dispatch in the packaged window, quitting between scan and dispatch, VoiceOver saying a dispatch and a pause once, keyboard with "Keyboard navigation" off and on. `scripts/validate_on_mac.sh --list` shows them.
 
 ### Real-app verification
 
-- [ ] T086 Follow `quickstart.md` (as amended, N28) in the release server with the built UI, on a scratch config dir with memory secrets and `--network offline`, with generated data and the bundled CLI as the assistant, at 720 × 480 and 1280 × 860. Write each step's outcome, with what did not work, to `evidence/checks.md`.
-- [ ] T087 Keyboard only, at both sizes, at 100% and 200% text: turn it on, agree again after a pause, cancel waiting requests, turn it off. On and off take under one minute each, focus is always visible, nothing is cut off (SC-005). Record times.
+- [X] T086 Follow `quickstart.md` (as amended, N28) in the release server with the built UI, on a scratch config dir with memory secrets and `--network offline`, with generated data and the bundled CLI as the assistant, at 720 × 480 and 1280 × 860. Write each step's outcome, with what did not work, to `evidence/checks.md`.
+- [X] T087 Keyboard only, at both sizes, at 100% and 200% text: turn it on, agree again after a pause, cancel waiting requests, turn it off. On and off take under one minute each, focus is always visible, nothing is cut off (SC-005). Record times.
 
 ### Follow-ups and close
 
-- [ ] T088 File a GitHub issue for everything deferred, under the public-text rule: questions that open after a scan's dispatch (N3), what Clear forgets (N4), a database file replaced outside the app (N11), and anything T086 and T087 found. List the numbers in `evidence/checks.md`.
-- [ ] T089 Final checkpoint: the Gate from a clean build; the coverage tables below checked against the tests that exist; every box here ticked or explained; `git status` shows no generated library, manifest or scratch file.
+- [X] T088 File a GitHub issue for everything deferred, under the public-text rule: questions that open after a scan's dispatch (N3), what Clear forgets (N4), a database file replaced outside the app (N11), and anything T086 and T087 found. List the numbers in `evidence/checks.md`.
+- [X] T089 Final checkpoint: the Gate from a clean build; the coverage tables below checked against the tests that exist; every box here ticked or explained; `git status` shows no generated library, manifest or scratch file.
 - [ ] T090 The pull request (done by the parent session): what it does, the settled notes that changed the spec, the evidence, the issues filed.
 
 ## Dependencies

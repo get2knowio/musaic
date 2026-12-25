@@ -1314,6 +1314,35 @@ export interface ScanRecordInfo {
 export interface ListedScanRecord extends ScanRecordInfo {
   /** False after a restore or a change of library folder. */
   current: boolean;
+  research?: ScanResearch;
+}
+
+/** What became of the research after a scan (spec 019). `none`: the scan found
+ *  no new album, or is older than the feature. */
+export interface ScanResearch {
+  state: "none" | "owed" | "done" | "skipped";
+  waitingReason?: "checks_incomplete" | "looking_up" | "lookups_incomplete";
+  reason?: "off" | "paused" | "assistant_scan" | "scan_gone" | "consent_lapsed";
+  /** Requests made. */
+  queued?: number;
+  /** Albums left out, by why. `missing`: Missing, removed or merged. */
+  leftOut?: { alreadyAsked: number; settled: number; missing: number; held: number; notAskable: number };
+  batchId?: string;
+}
+
+/** The collector's choice to send new albums to research after each scan. */
+export interface AfterScanStatus {
+  state: "off" | "on" | "paused";
+  pausedReason?: "assistants_changed" | "restored" | "library_changed";
+  consentedAt?: string;
+  /** The assistants that may take research now. */
+  assistants: { id: string; name: string }[];
+  /** Sent back when agreeing, so what is agreed to is what was shown. */
+  assistantsFingerprint: string;
+  canEnable: boolean;
+  neverScanned: boolean;
+  /** There is a recorded choice and it cannot be read. */
+  unreadable: boolean;
 }
 
 export type ScanCheckState = "final" | "running" | "incomplete";
@@ -1329,4 +1358,6 @@ export interface ScanSummaryResponse {
   checks: ScanChecksInfo | null;
   /** The newest scan, which may have found nothing. */
   latest: { id: string; committedAt: string } | null;
+  /** Of `scan`. */
+  research?: ScanResearch | null;
 }

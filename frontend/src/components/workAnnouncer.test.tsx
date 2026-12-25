@@ -35,13 +35,71 @@ function open(first: DelegatedWorkItem[], path = "/library") {
   const read = async (items: DelegatedWorkItem[]) => {
     await act(async () => void qc.setQueryData(["research", "work"], items));
   };
-  return { read, elsewhere };
+  return { read, elsewhere, qc };
 }
 
 const said = () => screen.getByRole("status", { name: "Research progress" });
 
 beforeEach(resetOwnCancels);
 afterEach(() => vi.unstubAllGlobals());
+
+describe("announcing research after a scan (spec 019)", () => {
+  const record = (id: string, research: unknown) => ({ id, current: true, research });
+  const sent = { state: "done", queued: 2 };
+  const owed = { state: "owed", queued: 0 };
+
+  function view(records: unknown[], status: Record<string, unknown>) {
+    const v = open([]);
+    // The cache tells its readers on a timer: each value is seen before the next.
+    const set = async (key: string, data: unknown) => {
+      await act(async () => {
+        v.qc.setQueryData([key], data);
+        await new Promise((done) => setTimeout(done, 5));
+      });
+    };
+    return {
+      ...v,
+      records: (r: unknown[]) => set("scan-records", { records: r }),
+      status: (s: unknown) => set("research-after-scan", s),
+      start: async () => {
+        // The first reads (which answer the work list here) end first.
+        await act(() => new Promise<void>((done) => setTimeout(done, 20)));
+        await set("scan-records", { records });
+        await set("research-after-scan", status);
+      },
+    };
+  }
+  const heard = () => said().textContent;
+
+  it("says a dispatch once, not again on a refetch or a second event, and moves nothing", async () => {
+    const v = view([record("s1", owed)], { state: "on" });
+    await v.start();
+    expect(heard()).toBe("");
+    await v.records([record("s1", sent)]);
+    await waitFor(() => expect(heard()).toBe("2 research requests sent after the scan, waiting for an assistant."));
+    const node = said().firstChild;
+    await v.records([record("s1", { ...sent })]);
+    await v.records([record("s1", sent)]);
+    expect(said().firstChild).toBe(node);
+    expect(document.activeElement).toBe(v.elsewhere);
+  });
+
+  it("says nothing of what was already so when first read", async () => {
+    const v = view([record("s1", sent)], { state: "paused", pausedReason: "restored" });
+    await v.start();
+    expect(heard()).toBe("");
+  });
+
+  it("says a pause once", async () => {
+    const v = view([], { state: "on" });
+    await v.start();
+    await v.status({ state: "paused", pausedReason: "assistants_changed" });
+    await waitFor(() => expect(heard()).toBe("Research after scans is paused: the assistants changed."));
+    const node = said().firstChild;
+    await v.status({ state: "paused", pausedReason: "assistants_changed", consentedAt: "x" });
+    expect(said().firstChild).toBe(node);
+  });
+});
 
 describe("announcing changes of research", () => {
   it("says one change with its album, once, and leaves the focus", async () => {

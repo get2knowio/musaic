@@ -37,10 +37,12 @@ function setup() {
 /** queryKeys passed to a spied invalidate/removeQueries call. */
 const allKeysOf = (spy: { mock: { calls: unknown[][] } }) =>
   spy.mock.calls.map((c) => (c[0] as { queryKey: unknown[] }).queryKey);
-/** Without the Review snapshot and what the scans found, which have their own
- *  cases below. */
+/** Without the Review snapshot, what the scans found and research after scans,
+ *  which have their own cases below. */
 const keysOf = (spy: { mock: { calls: unknown[][] } }) =>
-  allKeysOf(spy).filter((k) => k[0] !== "review" && !String(k[0]).startsWith("scan-"));
+  allKeysOf(spy).filter(
+    (k) => k[0] !== "review" && k[0] !== "research-after-scan" && !String(k[0]).startsWith("scan-"),
+  );
 const scanKeysOf = (spy: { mock: { calls: unknown[][] } }) =>
   allKeysOf(spy)
     .map((k) => String(k[0]))
@@ -581,5 +583,31 @@ describe("what the scans found", () => {
       answers[1]("before the commit");
     });
     await waitFor(() => expect(result.current.data).toBe("after the commit"));
+  });
+});
+
+describe("research after scans (spec 019)", () => {
+  const AFTER = "research-after-scan";
+  const refreshed = (invalidate: ReturnType<typeof setup>["invalidate"]) =>
+    allKeysOf(invalidate).map((k) => String(k[0]));
+
+  it("ScanResearchChanged refreshes the status and what the scans say", () => {
+    const { invalidate, es } = setup();
+    es.emit("ScanResearchChanged", { scan_id: "s1" });
+    expect(refreshed(invalidate).sort()).toEqual([AFTER, "scan-record-albums", "scan-records", "scan-summary"]);
+  });
+
+  it("a setting, the assistants, a scan and a reconnect refresh the status too", () => {
+    for (const [name, data] of [
+      ["SettingsChanged", { keys: ["research_after_scan"] }],
+      ["AgentStateChanged", { what: "pairings" }],
+      ["LibraryScanCompleted", {}],
+      ["open", {}],
+    ] as const) {
+      const { invalidate, es, unmount } = setup();
+      es.emit(name, data);
+      expect(refreshed(invalidate), name).toContain(AFTER);
+      unmount();
+    }
   });
 });

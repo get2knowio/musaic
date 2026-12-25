@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import { shownStatus, type ScanFound, type ScanStatusInput } from "@/lib/scanStatus";
 import { IDLE_SCAN, type ScanActivity } from "@/lib/scanActivity";
+import { research } from "@/test/researchAfterScan";
 
 const record = (r: Partial<ScanActivity>): ScanActivity => ({ ...IDLE_SCAN, endedAt: 100, ...r });
 
@@ -284,5 +285,53 @@ describe("shownStatus with the scan's record", () => {
     // Dismissing both sentences at once dismisses both scans.
     expect(shownStatus(input({ found: found({ latestId: "s2" }) })).dismissIds).toEqual(["s1", "s2"]);
     expect(shownStatus(input({ found: found({ scan: { ...found().scan, id: "s3" }, latestId: "s3" }), dismissedScans: ["s1"] })).kind).toBe("complete");
+  });
+});
+
+describe("the sentence about research after the scan (spec 019)", () => {
+  const found = (over: Partial<ScanFound> = {}): ScanFound => ({
+    scan: {
+      id: "s1",
+      committedAt: "2026-05-03T10:00:00Z",
+      firstScan: false,
+      albumCount: 9,
+      counts: { new: 2, changed: 0, returned: 0, missing: 0 },
+    },
+    latestId: "s1",
+    state: "final",
+    unfinished: [],
+    needReview: 0,
+    ...over,
+  });
+  const detail = (f: Partial<ScanFound>) => shownStatus(input({ found: found(f) })).detail ?? "";
+
+  it("is one sentence for owed, sent, nothing to send and paused", () => {
+    expect(detail({ research: research({ state: "owed", queued: 0 }) })).toContain(
+      "The new albums are waiting to be sent to research.",
+    );
+    expect(detail({ research: research(), researchWaiting: 2 })).toContain(
+      "2 research requests are waiting for an assistant.",
+    );
+    expect(detail({ research: research({ queued: 1 }), researchWaiting: 1 })).toContain(
+      "1 research request is waiting for an assistant.",
+    );
+    expect(detail({ research: research(), researchWaiting: 0 })).toContain("2 research requests were sent after this scan.");
+    expect(detail({ research: research({ queued: 0 }) })).toContain("No new album needed to be sent to research.");
+    for (const reason of ["paused", "consent_lapsed"] as const) {
+      expect(detail({ research: research({ state: "skipped", reason, queued: 0 }) })).toContain(
+        "Research after scans is off or paused, so nothing was sent.",
+      );
+    }
+    for (const f of [research(), research({ state: "owed", queued: 0 })]) {
+      expect(detail({ research: f, researchWaiting: 2 })).not.toMatch(/being (worked|researched)/i);
+    }
+  });
+
+  it("says nothing when it is off, or the scan was not the collector's", () => {
+    for (const reason of ["off", "assistant_scan", "scan_gone"] as const) {
+      expect(detail({ research: research({ state: "skipped", reason, queued: 0 }) })).not.toMatch(/research/i);
+    }
+    expect(detail({ research: research({ state: "none" }) })).not.toMatch(/research/i);
+    expect(detail({})).not.toMatch(/research/i);
   });
 });

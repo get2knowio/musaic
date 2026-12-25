@@ -224,6 +224,53 @@ pub fn set_waiting(
     )? != 0)
 }
 
+/// The JSON path of `album_id` in `lookup_failures`.
+fn failures_path(album_id: &str) -> String {
+    format!("$.\"{album_id}\"")
+}
+
+/// How often a catalog service failed the lookup of the album as `digest`
+/// describes it, for this scan's research.
+pub fn lookup_failures(
+    conn: &Connection,
+    scan_id: &str,
+    album_id: &str,
+    digest: &str,
+) -> Result<u32> {
+    let path = failures_path(album_id);
+    Ok(conn
+        .query_row(
+            "SELECT json_extract(lookup_failures, ?2 || '[1]') FROM scan_dispatches
+             WHERE scan_id = ?1 AND json_extract(lookup_failures, ?2 || '[0]') = ?3",
+            params![scan_id, path, digest],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0))
+}
+
+/// One more such failure; returns how many there are now, `None` when the row
+/// is gone or no longer owed.
+pub fn add_lookup_failure(
+    conn: &Connection,
+    scan_id: &str,
+    album_id: &str,
+    digest: &str,
+) -> Result<Option<u32>> {
+    Ok(conn
+        .query_row(
+            "UPDATE scan_dispatches SET lookup_failures = json_set(
+                 ifnull(lookup_failures, '{}'), ?2, json_array(?3,
+                     CASE WHEN json_extract(lookup_failures, ?2 || '[0]') IS ?3
+                          THEN json_extract(lookup_failures, ?2 || '[1]') + 1 ELSE 1 END))
+             WHERE scan_id = ?1 AND state = 'owed'
+             RETURNING json_extract(lookup_failures, ?2 || '[1]')",
+            params![scan_id, failures_path(album_id), digest],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 /// Store the batch a dispatch makes its requests in, unless one is stored
 /// already, and return the stored one: a restart continues it. `None` when
 /// the row is gone or no longer owed.

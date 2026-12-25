@@ -24,7 +24,9 @@ off, and reported in the status.
   `left_out_settled`, `left_out_missing`, `left_out_held`, `left_out_not_askable` (albums),
   `reason` (only when `skipped`: `off`, `paused`, `assistant_scan`, `scan_gone`,
   `consent_lapsed`), `waiting_reason` (only when `owed`: `checks_incomplete`,
-  `looking_up`, `lookups_incomplete`), `updated_at`.
+  `looking_up`, `lookups_incomplete`), `lookup_failures` (null, or a JSON object of album
+  id to `[digest, count]`: how often the catalog service failed for an album as it was, so
+  that a restart grants no new tries), `updated_at`.
 - `work_batches`: new nullable `scan_id`, no foreign key. The table is not rebuilt: a
   batch of a scan is stored as `research_all` and read as `after_scan`.
 - `delegated_work`: new nullable `question_digest`; index on `(album_id, kind)`.

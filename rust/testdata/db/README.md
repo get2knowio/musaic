@@ -64,4 +64,5 @@ batch, a research request in each of the eight states (some without an
 `attempt_digest`) and one pairing. Made from `v16-empty.db` by the ignored
 generator `make_v28_dispatch_fixture` in
 `crates/musaic-db/tests/make_job_fixtures.rs` while the build's schema was v28.
-Frozen: the v29 upgrade tests copy it.
+Frozen: the v29 upgrade tests copy it, and nothing may regenerate it now that the schema is
+past v28.

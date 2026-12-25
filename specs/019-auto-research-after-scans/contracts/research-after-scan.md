@@ -11,7 +11,10 @@ All routes are desktop routes under the launch gate; each is one operation (rule
 
 Scan summary and records gain `research`: `{state: "none"|"owed"|"done"|"skipped",
 waitingReason?, reason?, queued?, leftOut?: {alreadyAsked, settled, missing, held,
-notAskable}, batchId?}`.
+notAskable}, batchId?}`. `leftOut.missing` counts the scan's new albums that are Missing,
+removed or merged into another album by the time of dispatch, and is named so on screen.
+`leftOut.alreadyAsked` also counts albums with a suggestion waiting for the collector's
+approval, and is named so too.
 
 Work summaries' `batchOrigin` gains `after_scan`, with `scanId`.
 

@@ -9,7 +9,8 @@ import { vi } from "vitest";
 
 import ResearchAllDialog from "@/components/ResearchAllDialog";
 import { makeAlbum } from "@/test/fixtures";
-import type { ResearchConfirmResult, ResearchAllPreview, ResearchScope } from "@/lib/types";
+import { afterScanStatus } from "@/test/researchAfterScan";
+import type { AfterScanStatus, ResearchConfirmResult, ResearchAllPreview, ResearchScope } from "@/lib/types";
 
 export const assistant = (name: string, may = true) => ({
   pairing_id: `p_${name}`,
@@ -101,6 +102,8 @@ export interface Options {
   work?: unknown[];
   /** The assistants that may take work, for the waiting words. */
   eligible?: string[];
+  /** Research after scans, as its status route answers. */
+  afterScan?: AfterScanStatus;
 }
 
 export function renderDialog(opts: Options = {}) {
@@ -114,6 +117,9 @@ export function renderDialog(opts: Options = {}) {
       if (url === "/api/research/preview") {
         const p = previews.length > 1 ? previews.shift()! : previews[0]!;
         return new Response(JSON.stringify(p), { headers: { "content-type": "application/json" } });
+      }
+      if (url === "/api/research/after-scan") {
+        return Response.json(opts.afterScan ?? afterScanStatus({ canEnable: false }));
       }
       if (url === "/api/research/work") return Response.json(opts.work ?? []);
       if (url === "/api/agent/research-readiness" && !opts.agent) {
@@ -145,6 +151,7 @@ export function renderDialog(opts: Options = {}) {
   return {
     qc,
     sent,
+    unmount: view.unmount,
     onClose,
     onCompare,
     close: () => view.rerender(ui(false)),

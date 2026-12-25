@@ -6,7 +6,7 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -30,7 +30,7 @@ const OLD: &str = "Mono Harbor - Sorted [FLAC]";
 /// The catalog services: answering with nothing found, unreachable, or
 /// failing.
 #[derive(Default)]
-struct Service(AtomicU8);
+struct Service(AtomicU8, AtomicUsize);
 
 const ANSWERS: u8 = 0;
 const OFFLINE: u8 = 1;
@@ -38,6 +38,7 @@ const BROKEN: u8 = 2;
 
 impl Transport for Service {
     fn send(&self, request: &Request) -> Result<Response, TransportError> {
+        self.1.fetch_add(1, Ordering::SeqCst);
         let status = match self.0.load(Ordering::SeqCst) {
             OFFLINE => {
                 return Err(TransportError::Dns {
@@ -72,6 +73,7 @@ type Act = Box<dyn FnMut(&DispatchPoint) -> bool + Send>;
 #[derive(Default)]
 struct Steps {
     seen: Mutex<Vec<DispatchPoint>>,
+    looks: AtomicUsize,
     /// Holds the dispatcher at its next look.
     hold: AtomicBool,
     held: AtomicBool,
@@ -84,7 +86,9 @@ impl Steps {
             self.held.store(true, Ordering::SeqCst);
             std::thread::sleep(Duration::from_millis(5));
         }
-        if *point != DispatchPoint::Look {
+        if *point == DispatchPoint::Look {
+            self.looks.fetch_add(1, Ordering::SeqCst);
+        } else {
             self.seen.lock().unwrap().push(point.clone());
         }
         self.act
@@ -119,6 +123,7 @@ struct World {
     service: Arc<Service>,
     steps: Arc<Steps>,
     wakes: bool,
+    online: bool,
 }
 
 fn build(
@@ -127,6 +132,7 @@ fn build(
     service: Arc<Service>,
     steps: Arc<Steps>,
     wakes: bool,
+    online: bool,
 ) -> App {
     App::builder(config)
         .secrets(Arc::new(MemoryStore::new()))
@@ -137,6 +143,7 @@ fn build(
         .pool_sleeper(Arc::new(common::NoSleep))
         .auto_snapshot(false)
         .check_sweep(true)
+        .sweep_network(online)
         .sweep_settle(Duration::from_millis(20))
         .dispatch_timing(DispatchTiming {
             recheck: Duration::from_millis(20),
@@ -204,6 +211,7 @@ impl World {
             service.clone(),
             steps.clone(),
             wakes,
+            true,
         );
         app.ops()
             .library()
@@ -224,7 +232,29 @@ impl World {
             service,
             steps,
             wakes,
+            online: true,
         }
+    }
+
+    /// The app started again as if it had been told to stay off the network.
+    fn go_offline(&mut self) {
+        self.online = false;
+        self.restart();
+    }
+
+    /// Record a completed lookup of the album as it is now.
+    fn looked_up(&self, album: &str) {
+        let id = self.id(album);
+        let conn = self.conn();
+        let digest = musaic_services::attempt::attempt_digest(&conn, &id)
+            .unwrap()
+            .unwrap();
+        conn.execute(
+            "INSERT INTO local_attempts(album_id, inputs_digest, outcome, cover, at)
+             VALUES (?1, ?2, 'no_match', NULL, 1)",
+            [&id, &digest],
+        )
+        .unwrap();
     }
 
     /// [`World::off_with`], consent given.
@@ -257,6 +287,7 @@ impl World {
             self.service.clone(),
             self.steps.clone(),
             self.wakes,
+            self.online,
         );
     }
 
@@ -383,6 +414,16 @@ impl World {
         self.app.bus().publish(&Event::BulkBatchCompleted);
         until("the dispatcher to be held", || {
             self.steps.held.load(Ordering::SeqCst).then_some(())
+        });
+    }
+
+    /// Wait until the dispatcher has made whole passes from now on: of the
+    /// looks begun after this call, the second has ended when a third begins.
+    fn passes(&self) {
+        let seen = self.steps.looks.load(Ordering::SeqCst);
+        self.app.bus().publish(&Event::BulkBatchCompleted);
+        until("further passes", || {
+            (self.steps.looks.load(Ordering::SeqCst) >= seen + 3).then_some(())
         });
     }
 
@@ -575,6 +616,69 @@ fn a_failing_service_is_tried_three_times() {
     let id = w.id(ONE);
     assert_eq!(w.steps.lookups(), [id.clone(), id.clone(), id]);
     assert!(w.asked().is_empty());
+}
+
+#[test]
+fn told_to_stay_offline_it_waits_without_trying() {
+    let mut w = World::on();
+    w.go_offline();
+    w.add(&[ONE, TWO]);
+    let scan = w.scan();
+    w.waiting(&scan, Waiting::LookupsIncomplete);
+    // Several more passes, each woken.
+    w.passes();
+    assert!(w.steps.lookups().is_empty(), "{:?}", w.steps.lookups());
+    assert_eq!(w.service.1.load(Ordering::SeqCst), 0, "no request");
+    assert_eq!(w.row(&scan).unwrap().state, State::Owed);
+}
+
+#[test]
+fn told_to_stay_offline_it_sends_what_was_already_looked_up() {
+    let mut w = World::on();
+    w.go_offline();
+    w.add(&[ONE, TWO]);
+    let scan = w.scan_then(|w| {
+        w.looked_up(ONE);
+        w.looked_up(TWO);
+    });
+    let row = w.ended(&scan);
+    assert_eq!((row.state, row.queued), (State::Done, 2), "{row:?}");
+    assert_eq!(w.service.1.load(Ordering::SeqCst), 0, "no request");
+}
+
+#[test]
+fn an_album_already_looked_up_as_it_is_is_not_looked_up_again() {
+    let w = World::on();
+    w.add(&[ONE, TWO]);
+    let scan = w.scan_then(|w| w.looked_up(ONE));
+    let row = w.ended(&scan);
+    assert_eq!(row.queued, 2, "{row:?}");
+    assert_eq!(w.steps.lookups(), [w.id(TWO)]);
+}
+
+#[test]
+fn a_failing_service_is_not_given_new_tries_by_a_restart() {
+    let mut w = World::on();
+    w.service.0.store(BROKEN, Ordering::SeqCst);
+    let lookups = Arc::new(AtomicUsize::new(0));
+    let seen = lookups.clone();
+    // The app dies as it is about to try for the third time.
+    w.steps.then(move |p| {
+        !matches!(p, DispatchPoint::Lookup(_)) || seen.fetch_add(1, Ordering::SeqCst) < 2
+    });
+    w.add(&[ONE]);
+    let scan = w.scan();
+    until("the third try", || {
+        (lookups.load(Ordering::SeqCst) == 3).then_some(())
+    });
+    w.restart();
+    let row = w.ended(&scan);
+    assert_eq!(
+        (row.state, row.left_out.not_askable),
+        (State::Done, 1),
+        "{row:?}"
+    );
+    assert_eq!(w.steps.lookups(), [w.id(ONE)], "two were used up before");
 }
 
 #[test]
@@ -796,7 +900,7 @@ fn a_running_writer_delays_it() {
         *slot.lock().unwrap() = w.app.gate().album_slot(&[&w.id(ONE)]);
     });
     // Looked at several times, and still owed.
-    std::thread::sleep(Duration::from_millis(300));
+    w.passes();
     assert_eq!(w.row(&scan).unwrap().state, State::Owed);
     assert!(w.asked().is_empty());
     slot.lock().unwrap().take();
@@ -835,7 +939,8 @@ fn it_waits_while_the_library_folder_is_absent() {
         w.checked();
         std::fs::rename(&w.lib, &away).unwrap();
     });
-    std::thread::sleep(Duration::from_millis(300));
+    // Several more passes, each woken.
+    w.passes();
     assert_eq!(w.row(&scan).unwrap().state, State::Owed);
     assert!(w.steps.lookups().is_empty() && w.asked().is_empty());
     std::fs::rename(&away, &w.lib).unwrap();
@@ -848,9 +953,16 @@ fn the_app_can_be_dropped_while_the_dispatcher_sleeps() {
     w.add(&[ONE]);
     let scan = w.scan();
     w.ended(&scan);
-    let World { app, scratch, .. } = w;
+    let World {
+        app,
+        scratch,
+        steps,
+        ..
+    } = w;
     app.shutdown();
     drop(app);
+    // The hook went with the dispatcher's thread, so the thread has ended.
+    assert_eq!(Arc::strong_count(&steps), 1);
     drop(scratch);
 }
 
@@ -991,4 +1103,52 @@ fn the_first_scan_of_a_library_is_sent_like_any_other() {
     let scan = w.scan();
     assert_eq!(w.ended(&scan).queued, 1);
     assert!(!status().never_scanned);
+}
+
+/// For quickstart.md and the timing of SC-006, run by hand on a scratch
+/// database, never a real one: records a completed lookup, "no match", for
+/// every new album of the scans still owed, as they are now. Offline no lookup
+/// completes, so nothing would otherwise be askable. Also times what a wake
+/// with nothing owed reads.
+///
+/// `MUSAIC_SEED_DB=<config>/library.db cargo test -p musaic-app --test
+/// research_dispatch -- --ignored --nocapture seed_recorded_lookups`
+#[test]
+#[ignore = "run by hand on a scratch database"]
+fn seed_recorded_lookups() {
+    let Some(db) = std::env::var_os("MUSAIC_SEED_DB").map(PathBuf::from) else {
+        panic!("set MUSAIC_SEED_DB to the scratch database");
+    };
+    let conn = musaic_db::open_connection(&db).unwrap();
+    let albums: Vec<String> = conn
+        .prepare(
+            "SELECT a.album_id FROM scan_dispatches d
+             JOIN scan_commit_albums a ON a.scan_id = d.scan_id AND a.kind = 'new'
+             WHERE d.state = 'owed'",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    let mut seeded = 0;
+    for album in &albums {
+        let digest = musaic_services::attempt::attempt_digest(&conn, album)
+            .unwrap()
+            .unwrap();
+        seeded += conn
+            .execute(
+                "INSERT OR REPLACE INTO local_attempts(album_id, inputs_digest, outcome, cover, at)
+                 VALUES (?1, ?2, 'no_match', NULL, 1)",
+                [album, &digest],
+            )
+            .unwrap();
+    }
+    println!("seeded {seeded} of {} new albums", albums.len());
+    let started = Instant::now();
+    for _ in 0..100 {
+        let conn = musaic_db::open_connection(&db).unwrap();
+        scan_dispatches::any_owed(&conn).unwrap();
+    }
+    println!("an idle wake's read: {:?}", started.elapsed() / 100);
 }

@@ -26,6 +26,9 @@ CREATE TABLE scan_dispatches (
     waiting_reason          TEXT CHECK (waiting_reason IN
         ('checks_incomplete','looking_up','lookups_incomplete')),
     updated_at              TEXT NOT NULL,
+    -- Lookups a catalog service failed, `{album id: [digest, count]}`, so a
+    -- restart grants no new tries.
+    lookup_failures         TEXT,
     CHECK ((state = 'skipped') = (reason IS NOT NULL)),
     CHECK (state = 'owed' OR waiting_reason IS NULL)
 );

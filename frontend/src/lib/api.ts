@@ -6,6 +6,7 @@
 import type { CleanupMode } from "./types";
 import type {
   Album,
+  AfterScanStatus,
   ListedScanRecord,
   ScanChecksInfo,
   ScanSummaryResponse,
@@ -1381,7 +1382,7 @@ export interface DelegatedWorkItem {
   /** Why it is queued again, failed or cancelled; null when it is not, or not tried yet. */
   endReason: "lease_expired" | "released" | "revoked" | "failed" | "apply_failed" | "stale_context" | "cancelled" | null;
   /** What queued its batch; null for a request made on its own. */
-  batchOrigin: "research_all" | "fix_all" | null;
+  batchOrigin: "research_all" | "fix_all" | "after_scan" | null;
   /** The job card (group) the request belongs to. */
   groupId?: string;
   /** The Fix all batch this request belongs to; null (or absent) for a
@@ -1402,8 +1403,10 @@ export type ResearchBatchState = DelegatedWorkState | "applied" | "discarded";
  * Counts are derived from the items; a batch has no state of its own. */
 export interface BatchSummary {
   batchId: string;
-  /** What made the batch: a Fix all run or "Research all". */
-  origin: "fix_all" | "research_all";
+  /** What made the batch: a Fix all run, "Research all" or a scan. */
+  origin: "fix_all" | "research_all" | "after_scan";
+  /** The scan a batch was made after. */
+  scanId?: string;
   /** The check a Fix all ran; null for "Research all". */
   checkId: string | null;
   startedAt: string;
@@ -1534,6 +1537,31 @@ export function getClaudeDesktopStatus(): Promise<ClaudeDesktopStatus> {
 
 /** The skill as a zip; the desktop window saves it like the database backup. */
 export const SKILL_ARCHIVE_URL = "/api/agent/skill-archive";
+
+// --- Research after scans (spec 019) ---
+
+export function getResearchAfterScan(signal?: AbortSignal): Promise<AfterScanStatus> {
+  return request("/api/research/after-scan", { signal });
+}
+
+export function enableResearchAfterScan(assistantsFingerprint: string): Promise<AfterScanStatus> {
+  return request("/api/research/after-scan/enable", {
+    method: "POST",
+    body: JSON.stringify({ assistantsFingerprint }),
+  });
+}
+
+export function disableResearchAfterScan(): Promise<AfterScanStatus> {
+  return request("/api/research/after-scan/disable", { method: "POST" });
+}
+
+/** Cancels the requests sent after scans that still wait; of one scan, or all. */
+export function cancelWaitingAfterScan(scanId?: string): Promise<{ cancelled: number }> {
+  return request("/api/research/after-scan/cancel-waiting", {
+    method: "POST",
+    body: JSON.stringify(scanId ? { scanId } : {}),
+  });
+}
 
 // --- What a scan found (spec 018) ---
 
