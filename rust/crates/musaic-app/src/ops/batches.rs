@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use musaic_events::Event;
 use musaic_resolve::compare::Art;
 use musaic_services::album_save;
-use musaic_services::album_save_record::same_root;
+use musaic_services::album_save_record::{SaveState, same_root};
 use musaic_services::approval::Parts;
 use musaic_services::batch_plan::{self, Left, Member, PlanInput};
 pub use musaic_services::batch_plan::{BatchKind, LeftOut, Totals};
@@ -24,7 +24,7 @@ use musaic_services::gate::{WorkGuard, WorkKind};
 use musaic_services::settings_patch::CleanupMode;
 use musaic_services::{library_ops, multi_disc_convert};
 
-use super::album_saves::with_env;
+use super::album_saves::{unaccounted, with_env};
 use super::error::{OpError, Subject};
 use super::review::{Filter, FilterKind, ReviewSnapshot, matching_albums};
 use crate::App;
@@ -387,6 +387,12 @@ impl Batches<'_> {
             CleanupMode::allow_several_albums(&conn)?;
         }
         let (asked, scope) = self.asked(request)?;
+        // Read before the library's folder: were another set in between, the
+        // batch would name the epoch that has gone and not stand.
+        let epoch = {
+            let _db = self.app.0.db_gate.read().unwrap_or_else(|e| e.into_inner());
+            musaic_db::delegated_work::epoch(&musaic_db::open_connection(self.app.db_path())?)?
+        };
         let library = library_ops::configured_library(self.app.library_dir())?;
         let review = self.app.ops().review().snapshot()?;
         let ids: Option<Vec<String>> = match &asked {
@@ -415,7 +421,6 @@ impl Batches<'_> {
         let skipped: BTreeSet<String> = request.skipped.iter().cloned().collect();
         let db = self.app.0.db_gate.read().unwrap_or_else(|e| e.into_inner());
         let conn = musaic_db::open_connection(self.app.db_path())?;
-        let epoch = musaic_db::delegated_work::epoch(&conn)?;
         let plan = batch_plan::plan(&PlanInput {
             conn: &conn,
             library_dir: &library,
@@ -662,11 +667,13 @@ impl Batches<'_> {
         if musaic_db::delegated_work::epoch(&conn)? != batch.epoch {
             return Err(OpError::conflict(Details::LibraryChanged));
         }
-        let totals = batch.totals();
+        // One reading of what is left out, for the digest and for the run: a
+        // tick that arrives meanwhile is not in what was approved.
+        let excluded = batch.excluded().clone();
+        let totals = batch_plan::totals(&batch.id, &batch.members, &excluded);
         if totals.digest != request.totals_digest {
             return Err(OpError::conflict(Details::TotalsChanged));
         }
-        let excluded = batch.excluded().clone();
         let members = batch_run::included(&batch.members, &excluded);
         if members.is_empty() {
             return Err(invalid("exclude", "Nothing is included."));
@@ -682,6 +689,13 @@ impl Batches<'_> {
             return Err(OpError::conflict(Details::BatchBusy));
         }
         let guard = self.app.gate().begin(WorkKind::AlbumSave)?;
+        // No other library can be set from here on; one set just before was
+        // not the one looked at above.
+        if self.app.library_dir().as_deref() != Some(library.as_str())
+            || musaic_db::delegated_work::epoch(&conn)? != batch.epoch
+        {
+            return Err(OpError::conflict(Details::LibraryChanged));
+        }
         drop(conn);
         drop(db);
 
@@ -929,6 +943,16 @@ fn start(app: App, job: Job, library: String, guard: WorkGuard) -> Result<(), Op
 
 /// The run has stopped without an account of where it got to.
 fn interrupted(app: &App, batch_id: &str) {
+    let saves = app.0.saves.list(None).0;
+    let mut saves = saves
+        .iter()
+        .filter(|s| s.batch_id.as_deref() == Some(batch_id))
+        .peekable();
+    let saved_any = saves.peek().is_some();
+    // Not running any more: to be accounted for from its files.
+    for save in saves.filter(|s| s.state == SaveState::Running) {
+        unaccounted(app, &save.save_id);
+    }
     if let Err(e) = app
         .0
         .batch_records
@@ -942,4 +966,8 @@ fn interrupted(app: &App, batch_id: &str) {
     app.bus().publish(&Event::AlbumBatchChanged {
         batch_id: batch_id.to_string(),
     });
+    // The albums' own events started no rerun.
+    if saved_any {
+        app.bus().publish(&Event::BulkBatchCompleted);
+    }
 }

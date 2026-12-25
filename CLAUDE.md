@@ -374,7 +374,9 @@ events refresh it (the key list is in `useLibraryEventsStream.ts`, through `refr
 many different events refresh it, and one arriving during an older read must cause a newer
 one, so the running read finishes and one more follows. It is neither reused as the answer nor
 cancelled: a fingerprinting run sends events faster than a large snapshot is read. An older
-`revision` is ignored.
+`revision` is ignored. `frontend/src/lib/refreshSteadily.ts` does this, for every list that
+events can ask for faster than it is read: after a read that was not quick the next one
+rests 2 to 8 seconds, and one read is owed however many events arrive.
 
 The Library list itself draws only a window of its albums (rows and tiles,
 `frontend/src/components/VirtualAlbums.tsx`; the arithmetic is `lib/virtualRange.ts` and

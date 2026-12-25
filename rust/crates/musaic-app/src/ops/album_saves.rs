@@ -305,7 +305,7 @@ fn as_asked(p: &PreviewRequest) -> Vec<String> {
 }
 
 /// The save has stopped without an account of what it did.
-fn unaccounted(app: &App, save_id: &str) {
+pub(super) fn unaccounted(app: &App, save_id: &str) {
     let Some(mut record) = app.0.saves.get(save_id) else {
         return;
     };

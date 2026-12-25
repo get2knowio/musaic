@@ -144,7 +144,7 @@ function Body({
     <>
       <Header title={title} />
       <p role="status" data-batch-status className="sr-only">
-        {[batch.notice, batch.counted].filter(Boolean).join(" ")}
+        {[batch.notice, batch.failed, batch.counted].filter(Boolean).join(" ")}
       </p>
       <div className="min-h-0 overflow-y-auto px-4 py-3 space-y-3 text-sm">
         {request.options.length > 1 && (
@@ -156,6 +156,7 @@ function Body({
               id={scopeId}
               className={SELECT}
               value={batch.scope}
+              disabled={batch.sending}
               onChange={(e) => batch.choose(e.target.value as BatchOption["key"])}
             >
               {request.options.map((o) => (

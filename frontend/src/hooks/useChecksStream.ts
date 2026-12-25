@@ -44,8 +44,10 @@ export function useChecksStream() {
     trackEventSource("checks", es);
 
     // The state as last taken: a batch sends the same one for every album it
-    // writes, and each taking draws every reader again.
+    // writes, and each taking draws every reader again. `held` is what the
+    // cache kept of it: a read of the checks may have put another there since.
     let taken: string | null = null;
+    let held: unknown;
     es.addEventListener("state", (ev) => {
       noteStreamLive("checks");
       let payload: { checks: CheckSummary[] };
@@ -55,9 +57,9 @@ export function useChecksStream() {
         return;
       }
       const data = (ev as MessageEvent).data as string;
-      if (data !== taken || !qc.getQueryData(CHECKS_QUERY_KEY)) {
+      if (data !== taken || !held || qc.getQueryData(CHECKS_QUERY_KEY) !== held) {
         taken = data;
-        qc.setQueryData(CHECKS_QUERY_KEY, payload.checks ?? []);
+        held = qc.setQueryData(CHECKS_QUERY_KEY, payload.checks ?? []);
       }
       // Findings may have changed; invalidate so consumers refetch lazily.
       // This comes once for every album a batch writes, so a read that runs

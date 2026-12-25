@@ -35,4 +35,22 @@ describe("the checks' state, again and again", () => {
     await act(async () => answers[1]!(1));
     await waitFor(() => expect(answers).toHaveLength(3));
   });
+
+  it("puts the same state back over an older answer that a read left", () => {
+    const qc = new QueryClient();
+    renderHook(() => useChecksStream(), {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+      ),
+    });
+    const es = MockEventSource.last!;
+    const now = { checks: [{ id: "c", state: "idle" }] };
+    act(() => es.emit("state", now));
+    const kept = qc.getQueryData(["checks"]);
+    act(() => es.emit("state", now));
+    expect(qc.getQueryData(["checks"]), "the same is not taken again").toBe(kept);
+    qc.setQueryData(["checks"], [{ id: "c", state: "running" }]);
+    act(() => es.emit("state", now));
+    expect(qc.getQueryData(["checks"])).toEqual(now.checks);
+  });
 });

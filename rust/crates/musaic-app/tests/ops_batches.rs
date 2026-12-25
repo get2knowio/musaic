@@ -45,6 +45,8 @@ struct Shared(Arc<Stub>, Arc<Gate>);
 struct Gate {
     url: Mutex<Option<String>>,
     reached: AtomicBool,
+    /// Panic on the next request.
+    panics: AtomicBool,
 }
 
 impl Gate {
@@ -76,6 +78,7 @@ impl Transport for Shared {
             self.1.reached.store(true, Ordering::SeqCst);
             std::thread::sleep(Duration::from_millis(5));
         }
+        assert!(!self.1.panics.swap(false, Ordering::SeqCst), "as asked");
         self.0.send(request)
     }
 }
@@ -1424,6 +1427,26 @@ fn a_run_with_an_unfinished_save_cannot_be_dismissed() {
         w.app.ops().batches().dismiss(&id),
         Err(OpError::Conflict { .. })
     ));
+}
+
+#[test]
+fn a_run_that_panics_ends_and_leaves_its_album_to_be_accounted_for() {
+    let w = world();
+    let page = w.all();
+    w.net.panics.store(true, Ordering::SeqCst);
+    let id = w.start(&page);
+    let run = w.ended(&id);
+    assert_eq!(run.run.state, BatchState::Interrupted);
+    let sunday = w.id(SUNDAY);
+    let save = w.app.ops().album_saves().current(&sunday).unwrap().unwrap();
+    assert_eq!(save.record.state, SaveState::Unfinished);
+    let save = when_free(|| w.app.ops().album_saves().reconcile(&save.record.save_id));
+    assert!(!save.record.state.open());
+    w.app.ops().batches().dismiss(&id).unwrap();
+    // Another batch can be approved.
+    let page = w.all();
+    let next = when_free(|| w.approve(&page.id, "batch-key-0002", &page.totals.digest));
+    assert_ne!(w.ended(&next.batch_id).run.state, BatchState::Interrupted);
 }
 
 #[test]

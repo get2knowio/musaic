@@ -235,7 +235,9 @@ fn turn(
                 Some(Details::AlbumBusy {
                     unfinished: Some(_),
                 }) => skip(member, "unfinished_save"),
-                Some(Details::AlbumBusy { unfinished: None }) => skip(member, "busy"),
+                // The slot is held here, so only a scan answers this. It may
+                // have ended since: the album is not to be passed over for it.
+                Some(Details::AlbumBusy { unfinished: None }) => Turn::Again,
                 _ => {
                     musaic_log::error(LOG, &format!("A batch member was not saved: {e}"));
                     Turn::Done(line(

@@ -43,7 +43,13 @@ export function useBatch(options: readonly BatchOption[], initial: BatchOption["
   const [failed, setFailed] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [counted, setCounted] = useState<string>("");
-  const [view, setView] = useState<{ offset: number; sort: BatchSort }>({ offset: 0, sort: "artist" });
+  const [view, setViewState] = useState<{ offset: number; sort: BatchSort }>({ offset: 0, sort: "artist" });
+  /** The view as last asked for: an answer can come long after its question. */
+  const viewNow = useRef(view);
+  const setView = (next: { offset: number; sort: BatchSort }) => {
+    viewNow.current = next;
+    setViewState(next);
+  };
   const [unanswered, setUnanswered] = useState(0);
   const [sending, setSending] = useState(false);
   const [approved, setApproved] = useState<string | null>(null);
@@ -63,7 +69,8 @@ export function useBatch(options: readonly BatchOption[], initial: BatchOption["
   const forget = () => {
     const { id, approved } = held.current;
     held.current = { id: null, approved: false };
-    if (id && !approved) void discardBatch(id).catch(() => {});
+    // One being approved is the app's now: dropping it could undo the press.
+    if (id && !approved && !busy.current) void discardBatch(id).catch(() => {});
   };
   const intended = () => new Map([...intent.current].map(([id, v]) => [id, v.included]));
 
@@ -106,7 +113,8 @@ export function useBatch(options: readonly BatchOption[], initial: BatchOption["
         const answer = await getBatchPage(id, { ...next, limit: BATCH_PAGE });
         if (mine === generation.current) apply(answer);
       } catch (e) {
-        if (mine !== generation.current) return;
+        // Approving takes the batch away: that is no loss.
+        if (mine !== generation.current || busy.current || held.current.approved) return;
         if (isGone(e)) again("This preview was no longer held, so it was prepared again.");
         else setNotice(words(e));
       }
@@ -114,11 +122,14 @@ export function useBatch(options: readonly BatchOption[], initial: BatchOption["
   };
 
   const show = (next: { offset: number; sort: BatchSort }) => {
+    if (busy.current) return;
     setView(next);
     read(next, (answer) => setPage({ ...answer, members: withIntent(answer.members, intended()) }));
   };
 
   const include = (changes: readonly string[], included: boolean) => {
+    // What is being approved is what was shown when Approve was pressed.
+    if (busy.current) return;
     const mine = generation.current;
     for (const id of changes) intent.current.set(id, { included, out: (intent.current.get(id)?.out ?? 0) + 1 });
     setPage((p) => p && { ...p, members: withIntent(p.members, intended()) });
@@ -146,7 +157,7 @@ export function useBatch(options: readonly BatchOption[], initial: BatchOption["
         setCounted(`${totalsText(totals)}.`);
       } else {
         // What the app holds is not known: ask.
-        read(view, (answer) => setPage({ ...answer, members: withIntent(answer.members, intended()) }));
+        read(viewNow.current, (answer) => setPage({ ...answer, members: withIntent(answer.members, intended()) }));
       }
     });
   };
@@ -154,6 +165,7 @@ export function useBatch(options: readonly BatchOption[], initial: BatchOption["
   const approve = async () => {
     if (!page || unanswered > 0 || page.totals.changes === 0 || busy.current) return;
     busy.current = true;
+    const mine = generation.current;
     setSending(true);
     setNotice(null);
     if (requestKey.current?.batch !== page.id) requestKey.current = { batch: page.id, key: newRequestKey() };
@@ -165,6 +177,10 @@ export function useBatch(options: readonly BatchOption[], initial: BatchOption["
       held.current.approved = true;
       setApproved(batch_id);
     } catch (e) {
+      busy.current = false;
+      // Closed meanwhile: nothing here to prepare or to say. The app drops an
+      // old preview by itself.
+      if (mine !== generation.current) return;
       const reason = bodyKey(e, "reason");
       if (isGone(e) || reason === "totals_changed" || reason === "shared_folder" || reason === "library_changed") {
         again(`Nothing was saved. ${words(e)} The preview was prepared again.`);

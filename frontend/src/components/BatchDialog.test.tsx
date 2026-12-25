@@ -164,6 +164,22 @@ describe("leaving albums out", () => {
     expect(h.prepares()).toHaveLength(1);
   });
 
+  it("asks for the page now shown after a tick that failed", async () => {
+    let answer!: (r: Response) => void;
+    const h = renderBatch({
+      pages: [acceptance({ member_count: 120 })],
+      selects: [new Promise<Response>((r) => (answer = r))],
+    });
+    await shown();
+    fireEvent.click(box("Include Sunday"));
+    fireEvent.click(screen.getByRole("button", { name: "Next albums" }));
+    await act(async () => answer(json({ detail: "no" }, 500)));
+    await waitFor(() => expect(h.pageReads()).toHaveLength(2));
+    await settle();
+    for (const r of h.pageReads()) expect(r.url).toContain("offset=50");
+    expect(dialog()).toHaveTextContent("Albums 51–");
+  });
+
   it("prepares anew for another scope, with everything ticked, and says the selection was reset", async () => {
     const two = acceptance({
       id: "b2",
@@ -267,6 +283,22 @@ describe("approval", () => {
     h.close();
     await settle();
     expect(h.discards().map((d) => d.url)).toEqual(["/api/review/batches/b1"]);
+  });
+
+  it("does not take the batch away when closed while Approve is on its way", async () => {
+    let answer!: (r: Response) => void;
+    const h = renderBatch({ approvals: [new Promise<Response>((r) => (answer = r))] });
+    await shown();
+    fireEvent.click(approve());
+    fireEvent.click(box("Include Sunday"));
+    h.close();
+    await settle();
+    expect(h.approvals()).toHaveLength(1);
+    expect(h.discards(), "it would undo the press").toHaveLength(0);
+    expect(h.selects(), "nothing changes what was approved").toHaveLength(0);
+    await act(async () => answer(refusal(409, { reason: "totals_changed" })));
+    await settle();
+    expect(h.prepares(), "closed: nothing is prepared again").toHaveLength(1);
   });
 
   it("does not stop or discard a run by closing", async () => {

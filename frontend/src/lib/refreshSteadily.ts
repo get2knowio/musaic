@@ -41,7 +41,9 @@ export function refreshSteadily(qc: QueryClient, queryKey: QueryKey): void {
       if (owed) refreshSteadily(qc, queryKey);
     };
     const took = Date.now() - started;
-    if (took < QUICK_MS) next();
+    // A read that nothing on screen waits for is not awaited above, so it can
+    // still run here: looked at again at once, that would never let it end.
+    if (took < QUICK_MS && qc.isFetching(filters) === 0) next();
     else setTimeout(next, Math.min(Math.max(4 * took, MIN_REST_MS), MAX_REST_MS));
   };
   // Nothing of its own to cancel when none runs; one that runs is let finish.

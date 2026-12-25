@@ -334,12 +334,21 @@ impl BatchRecords {
         Ok(())
     }
 
-    /// The run is over.
+    /// The run is over: so here even when it cannot be written, for a batch
+    /// that stays "running" in a process no longer working on it would refuse
+    /// every other. The next start reads such a header as interrupted.
     pub fn end(&self, id: &str, state: BatchState, at: &str) -> io::Result<()> {
-        self.change(id, |h| {
+        let ended = |h: &mut BatchHeader| {
             h.state = state;
             h.ended_at = Some(at.to_string());
-        })
+        };
+        let written = self.change(id, ended);
+        if written.is_err()
+            && let Some(record) = lock(&self.index).get_mut(id)
+        {
+            ended(&mut record.header);
+        }
+        written
     }
 
     pub fn dismiss(&self, id: &str, at: &str) -> io::Result<()> {
@@ -519,6 +528,22 @@ mod tests {
         again.append("b1", line("a2")).unwrap();
         let third = BatchRecords::open(&tmp.path().join("records"), START);
         assert_eq!(third.get("b1").unwrap().outcomes.len(), 2);
+    }
+
+    #[test]
+    fn an_end_that_cannot_be_written_is_still_the_end() {
+        let tmp = tempfile::tempdir().unwrap();
+        let records = BatchRecords::open(tmp.path(), START);
+        records.create(header("b1", 1)).unwrap();
+        // A folder where the header goes: it cannot be replaced.
+        let path = tmp.path().join("b1.json");
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("x"), "x").unwrap();
+        assert!(records.end("b1", BatchState::Stopped, START).is_err());
+        let r = records.get("b1").unwrap();
+        assert_eq!(r.header.state, BatchState::Stopped);
+        assert_eq!(r.header.ended_at.as_deref(), Some(START));
     }
 
     #[test]

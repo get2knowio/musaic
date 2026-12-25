@@ -40,7 +40,9 @@ restart, or when a fifth is prepared.
 `save_id`.
 
 States: `running` → `finished` \| `finished_with_problems` \| `stopped`; `running` found at
-start → `interrupted`.
+start → `interrupted`. A run that stops unexpectedly, or whose outcomes can no longer be
+recorded, is `interrupted` too, at once. A state that cannot be written still ends the run in
+the app, so the next batch is not refused; the next start reads the file.
 
 Outcomes: `saved`, `partly_saved`, `failed`, `skipped`, `not_reached`, `unfinished` (the save
 cannot be accounted for yet). Skip reasons: `changed`, `missing`, `busy`, `unfinished_save`,

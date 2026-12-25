@@ -730,6 +730,31 @@ fn a_run_waits_for_a_scan_and_stop_works_while_it_waits() {
     assert!(w.store.list(None).0.is_empty());
 }
 
+/// A scan seen only by the look `begin` takes at the end of accepting a save,
+/// and gone by the next one.
+#[test]
+fn a_scan_as_brief_as_one_look_passes_no_album_over() {
+    let mut w = world();
+    let prepared = w.prepare();
+    let job = w.approve(&prepared, &BTreeSet::new());
+    let store = w.store.clone();
+    let seen = Cell::new(false);
+    let scanning = || {
+        let accepting = store.list(None).0.iter().any(|s| s.state.open());
+        accepting && !seen.replace(true)
+    };
+    let state = w.run_with(
+        &job,
+        &AtomicBool::new(false),
+        Seams {
+            scanning: Some(&scanning),
+            ..Seams::default()
+        },
+    );
+    assert!(seen.get());
+    assert_eq!(state, BatchState::Finished, "{:?}", w.outcomes());
+}
+
 #[test]
 fn a_run_takes_no_other_path() {
     let mut w = world();
