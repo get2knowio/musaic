@@ -12,7 +12,9 @@ use musaic_events::Event;
 use musaic_events::context::with_bulk_run;
 
 use crate::album_save::{self, ApproveRequest, Begun, SaveEnv, begin};
-use crate::batch_plan::{self, BatchKind, Member, anchor_of, file_stats, shared_albums};
+use crate::batch_plan::{
+    self, BatchKind, Member, anchor_of, file_stats, same_folder, shared_albums,
+};
 use crate::batch_record::{
     BatchRecords, BatchState, MemberOutcome, OutcomeLine, member_key, outcome_of,
 };
@@ -161,7 +163,9 @@ fn request_of(job: &Job, m: &JobMember, library_approval: Approval) -> Option<Ap
 fn unchanged(env: &SaveEnv<'_>, member: &Member) -> Result<bool, OpError> {
     let anchor = anchor_of(env.conn, &member.album_id)?;
     let files = file_stats(&member.dir).ok();
-    Ok(anchor == member.frozen.anchor && files.as_ref() == Some(&member.frozen.files))
+    Ok(anchor == member.frozen.anchor
+        && same_folder(member)
+        && files.as_ref() == Some(&member.frozen.files))
 }
 
 fn turn(

@@ -491,6 +491,51 @@ fn a_member_that_changed_since_the_preview_is_skipped() {
     assert_eq!(w.run(&job), BatchState::Finished);
 }
 
+/// A folder can come to lie inside another member's without a scan, with files
+/// that read the same by name, size and time: it is not the folder previewed.
+#[cfg(unix)]
+#[test]
+fn a_folder_replaced_by_one_inside_another_member_is_skipped() {
+    let mut w = world();
+    let prepared = w.prepare();
+    let job = w.approve(&prepared, &BTreeSet::new());
+    let tides = album_dir(&w.lib, TIDES);
+    let inside = album_dir(&w.lib, BURN).join("inner");
+    let done = Cell::new(false);
+    let swap = |_: &str| {
+        if done.replace(true) {
+            return;
+        }
+        std::fs::create_dir(&inside).unwrap();
+        for e in std::fs::read_dir(&tides).unwrap() {
+            let e = e.unwrap();
+            let to = inside.join(e.file_name());
+            std::fs::copy(e.path(), &to).unwrap();
+            let time = e.metadata().unwrap().modified().unwrap();
+            let copy = std::fs::File::options().write(true).open(&to).unwrap();
+            copy.set_modified(time).unwrap();
+        }
+        std::fs::remove_dir_all(&tides).unwrap();
+        std::os::unix::fs::symlink(&inside, &tides).unwrap();
+    };
+    let state = w.run_with(
+        &job,
+        &AtomicBool::new(false),
+        Seams {
+            before_write: Some(&swap),
+            ..Seams::default()
+        },
+    );
+
+    assert!(done.get());
+    assert_eq!(state, BatchState::FinishedWithProblems);
+    assert_eq!(w.outcomes()[TIDES], skipped("changed"));
+    assert!(
+        !inside.join("cover.jpg").exists(),
+        "nothing of it was written"
+    );
+}
+
 #[test]
 fn a_member_that_cannot_be_saved_is_skipped_and_the_run_goes_on() {
     let mut w = world();

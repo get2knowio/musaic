@@ -28,6 +28,7 @@
 import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 
+import { refreshSteadily } from "@/lib/refreshSteadily";
 import { noteStreamLive, trackEventSource } from "@/lib/streamHealth";
 
 import { CHECKS_QUERY_KEY, FINDINGS_QUERY_KEY } from "./useChecks";
@@ -42,6 +43,9 @@ export function useChecksStream() {
     const es = new EventSource("/api/checks/stream");
     trackEventSource("checks", es);
 
+    // The state as last taken: a batch sends the same one for every album it
+    // writes, and each taking draws every reader again.
+    let taken: string | null = null;
     es.addEventListener("state", (ev) => {
       noteStreamLive("checks");
       let payload: { checks: CheckSummary[] };
@@ -50,14 +54,20 @@ export function useChecksStream() {
       } catch {
         return;
       }
-      qc.setQueryData(CHECKS_QUERY_KEY, payload.checks ?? []);
+      const data = (ev as MessageEvent).data as string;
+      if (data !== taken || !qc.getQueryData(CHECKS_QUERY_KEY)) {
+        taken = data;
+        qc.setQueryData(CHECKS_QUERY_KEY, payload.checks ?? []);
+      }
       // Findings may have changed; invalidate so consumers refetch lazily.
-      qc.invalidateQueries({ queryKey: FINDINGS_QUERY_KEY });
+      // This comes once for every album a batch writes, so a read that runs
+      // is let finish (lib/refreshSteadily).
+      refreshSteadily(qc, FINDINGS_QUERY_KEY);
       // The Health detail page reads findings off the per-check detail
       // response (CHECK_DETAIL_KEY), not the global findings cache —
       // invalidate that too so an open detail page refreshes when a
       // finding gets fixed/ignored from a dialog elsewhere.
-      qc.invalidateQueries({ queryKey: ["check"] });
+      refreshSteadily(qc, ["check"]);
       refreshReview(qc);
     });
 

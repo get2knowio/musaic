@@ -21,7 +21,7 @@ calls one operation of `musaic_app::ops::batches`. Errors use the existing error
 ```json
 {
   "id": "…", "scope": {"kind": "category", "filter": "check:no-cover-art", "label": "No cover art"},
-  "member_count": 4, "new_items_in_review": false,
+  "member_count": 4, "new_items_in_review": false, "not_listed": 1,
   "totals": {"albums": 4, "changes": 5, "music_files": 16, "cover_files": 2, "digest": "…"},
   "left_out": [{"album_id": "…", "artist": "…", "title": "…", "reason": "nothing_eligible"}],
   "offset": 0, "limit": 50,
@@ -35,6 +35,10 @@ calls one operation of `musaic_app::ops::batches`. Errors use the existing error
   ]
 }
 ```
+
+`not_listed` counts the members, on every page, that have no row in Review. Each record of
+`GET /api/album-batches` and `GET /api/album-batches/{id}` carries `other_library`: whether it
+was made in another library than the one open.
 
 `release_title` is from the held edition or the stored resolution, else null. No field holds a
 path. `left_out` is capped at 200 entries; `left_out_more` counts the rest.

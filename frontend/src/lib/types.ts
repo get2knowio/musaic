@@ -1152,3 +1152,123 @@ export interface ResearchConfirmResult {
   blocked_albums: { album_id: string; reason: string }[];
   failed_albums: { album_id: string; reason: string }[];
 }
+
+// --- A reviewed batch (spec 016) ---
+
+export type BatchScopeKind = "category" | "page" | "selection" | "all";
+
+/** What to prepare a batch for. `filter` with `category`, `album_ids` with
+ *  `page` and `selection`; `skipped` are rows set aside for now. */
+export interface PrepareBatch {
+  scope: BatchScopeKind;
+  filter?: string;
+  album_ids?: string[];
+  skipped?: string[];
+}
+
+export interface BatchScope {
+  kind: BatchScopeKind;
+  filter: string | null;
+  label: string;
+}
+
+export interface BatchTotals {
+  albums: number;
+  changes: number;
+  music_files: number;
+  cover_files: number;
+  /** What an approval echoes. */
+  digest: string;
+}
+
+export type BatchChangeKind = "match" | "cover";
+
+export interface BatchChange {
+  id: string;
+  kind: BatchChangeKind;
+  included: boolean;
+  release_title: string | null;
+  music_files: number;
+  cover_files: number;
+}
+
+export interface BatchMember {
+  album_id: string;
+  artist: string;
+  title: string;
+  tracks: number;
+  editions_compared: boolean;
+  listed_in_review: boolean;
+  changes: BatchChange[];
+}
+
+export type BatchLeftReason =
+  | "nothing_eligible"
+  | "missing"
+  | "unfinished_save"
+  | "proposal_waiting"
+  | "conversion_unfinished"
+  | "shared_folder"
+  | "skipped_for_now";
+
+export interface BatchLeft {
+  album_id: string;
+  artist: string;
+  title: string;
+  reason: BatchLeftReason;
+}
+
+export type BatchSort = "artist" | "album" | "kind";
+
+export interface BatchPage {
+  id: string;
+  scope: BatchScope;
+  member_count: number;
+  new_items_in_review: boolean;
+  /** Members Review did not list. */
+  not_listed: number;
+  totals: BatchTotals;
+  left_out: BatchLeft[];
+  left_out_more: number;
+  offset: number;
+  limit: number;
+  members: BatchMember[];
+}
+
+export type BatchState = "running" | "finished" | "finished_with_problems" | "stopped" | "interrupted";
+
+export type BatchOutcome = "saved" | "partly_saved" | "failed" | "skipped" | "not_reached" | "unfinished";
+
+/** An approved batch, as Activity lists it. */
+export interface AlbumBatch {
+  batch_id: string;
+  scope: BatchScope;
+  state: BatchState;
+  started_at: string;
+  ended_at: string | null;
+  dismissed: boolean;
+  other_library: boolean;
+  /** Nothing is left to see. */
+  resolved: boolean;
+  totals: BatchTotals;
+  member_count: number;
+  left_out_count: number;
+  counts: Partial<Record<BatchOutcome, number>>;
+}
+
+export interface BatchResult {
+  album_id: string;
+  artist: string;
+  title: string;
+  changes: BatchChangeKind[];
+  /** Null while the run has not reached it. */
+  outcome: BatchOutcome | null;
+  reason: string | null;
+  save_id: string | null;
+}
+
+export interface AlbumBatchDetail extends AlbumBatch {
+  members: BatchResult[];
+  excluded: string[];
+  left_out: BatchLeft[];
+}

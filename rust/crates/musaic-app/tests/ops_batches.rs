@@ -259,6 +259,16 @@ fn each_scope_names_its_own_members() {
     assert_eq!(w.titles(&all), set([SUNDAY, TIDES, BURN, HORIZON]));
     assert_eq!(all.member_count, 4);
     assert!(!w.member(&all, HORIZON).listed_in_review);
+    // Counted over every member, not the page's.
+    assert_eq!(all.not_listed, 1);
+    let one = w.page(
+        &all.id,
+        &PageQuery {
+            limit: Some(1),
+            ..PageQuery::default()
+        },
+    );
+    assert_eq!(one.not_listed, 1);
     assert!(w.member(&all, TIDES).listed_in_review);
     assert!(
         all.members
@@ -1414,4 +1424,58 @@ fn a_run_with_an_unfinished_save_cannot_be_dismissed() {
         w.app.ops().batches().dismiss(&id),
         Err(OpError::Conflict { .. })
     ));
+}
+
+#[test]
+fn a_batch_of_another_library_says_so() {
+    let w = world();
+    let page = w.all();
+    let id = w.start(&page);
+    let run = w.ended(&id);
+    assert!(!run.run.other_library);
+
+    let other = w.scratch.tmp.path().join("other");
+    std::fs::create_dir(&other).unwrap();
+    when_free(|| {
+        w.app
+            .ops()
+            .library()
+            .set_library_dir(other.to_str().unwrap())
+    });
+    assert!(w.run_of(&id).run.other_library);
+    assert!(w.app.ops().batches().list().unwrap()[0].other_library);
+
+    when_free(|| {
+        w.app
+            .ops()
+            .library()
+            .set_library_dir(w.lib.to_str().unwrap())
+    });
+    assert!(!w.run_of(&id).run.other_library, "back in its own library");
+}
+
+#[test]
+fn stop_is_obeyed_while_a_run_waits_for_a_scan() {
+    let w = world();
+    let page = w.all();
+    w.net.hold(&release_id(SUNDAY));
+    let id = w.start(&page);
+    w.net.wait();
+    let release = held_scan(&w);
+    w.net.release();
+    until("the album in hand", || {
+        w.outcomes(&w.run_of(&id)).len() == 1
+    });
+    w.app.ops().batches().stop(&id).unwrap();
+    // It ends while the scan is still going.
+    until("the stop", || {
+        w.run_of(&id).run.state != BatchState::Running
+    });
+    release.store(true, Ordering::SeqCst);
+    let run = w.ended(&id);
+    assert_eq!(run.run.state, BatchState::Stopped);
+    assert_eq!(
+        run.run.counts,
+        BTreeMap::from([(MemberOutcome::Saved, 1), (MemberOutcome::NotReached, 3)])
+    );
 }

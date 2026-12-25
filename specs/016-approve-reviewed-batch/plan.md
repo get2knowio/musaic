@@ -68,7 +68,7 @@ frontend/src/
   components/BatchDialog.tsx, BatchRow.tsx
   pages/Review.tsx       row ticks, the batch entries per scope
   components/ActivityPanel (the batch entry over its saves)
-docs/operations.md, CLAUDE.md, CHANGELOG.md, scripts/mac-checks/70-spec-016-batch.sh
+docs/operations.md, CLAUDE.md, CHANGELOG.md, scripts/mac-checks/80-spec-016-batch.sh
 ```
 
 ## Slices

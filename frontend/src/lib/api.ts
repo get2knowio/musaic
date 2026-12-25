@@ -6,7 +6,13 @@
 import type { CleanupMode } from "./types";
 import type {
   Album,
+  AlbumBatch,
+  AlbumBatchDetail,
   AlbumSave,
+  BatchPage,
+  BatchSort,
+  BatchTotals,
+  PrepareBatch,
   Approval,
   AlbumListResponse,
   AlbumResolution,
@@ -213,6 +219,60 @@ export function reconcileAlbumSave(saveId: string): Promise<{ save: AlbumSave }>
 
 export function dismissAlbumSave(saveId: string): Promise<{ save: AlbumSave }> {
   return request(`${savePath(saveId)}/dismiss`, { method: "POST" });
+}
+
+// --- A reviewed batch (spec 016) ---
+
+const batchPath = (id: string) => `/api/review/batches/${encodeURIComponent(id)}`;
+const runPath = (id: string) => `/api/album-batches/${encodeURIComponent(id)}`;
+
+/** Prepare a batch and answer its first page. Writes and asks nothing. */
+export function prepareBatch(body: PrepareBatch): Promise<BatchPage> {
+  return request("/api/review/batches", { method: "POST", body: JSON.stringify(body) });
+}
+
+export function getBatchPage(
+  id: string,
+  { offset, limit, sort }: { offset: number; limit: number; sort: BatchSort },
+): Promise<BatchPage> {
+  return request(`${batchPath(id)}?offset=${offset}&limit=${limit}&sort=${sort}`);
+}
+
+export function selectBatch(
+  id: string,
+  body: { exclude?: string[]; include?: string[] },
+): Promise<{ totals: BatchTotals }> {
+  return request(batchPath(id), { method: "PATCH", body: JSON.stringify(body) });
+}
+
+export function discardBatch(id: string): Promise<void> {
+  return request(batchPath(id), { method: "DELETE" });
+}
+
+export const batchCoverUrl = (id: string, albumId: string) =>
+  `${batchPath(id)}/covers/${encodeURIComponent(albumId)}`;
+
+export function approveBatch(
+  id: string,
+  body: { request_key: string; totals_digest: string },
+): Promise<{ batch_id: string }> {
+  return request(`${batchPath(id)}/approve`, { method: "POST", body: JSON.stringify(body) });
+}
+
+export function listAlbumBatches(signal?: AbortSignal): Promise<{ batches: AlbumBatch[] }> {
+  return request("/api/album-batches", { signal });
+}
+
+export function getAlbumBatch(id: string, signal?: AbortSignal): Promise<{ batch: AlbumBatchDetail }> {
+  return request(runPath(id), { signal });
+}
+
+export function stopAlbumBatch(id: string): Promise<{ batch_id: string }> {
+  return request(`${runPath(id)}/stop`, { method: "POST" });
+}
+
+export function dismissAlbumBatch(id: string): Promise<{ batch: AlbumBatchDetail }> {
+  return request(`${runPath(id)}/dismiss`, { method: "POST" });
 }
 
 /** Hold an image, from a file or a public address, as a candidate. */

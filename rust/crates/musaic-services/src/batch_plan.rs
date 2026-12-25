@@ -106,6 +106,8 @@ pub struct Member {
     pub title: String,
     pub sort_key: String,
     pub dir: PathBuf,
+    /// Which folder `dir` was, as the filesystem answered it.
+    pub(crate) folder: Option<FolderKey>,
     /// The FLACs in the folder.
     pub tracks: usize,
     /// Whether other editions of the stored release were looked up.
@@ -245,7 +247,7 @@ fn rows(conn: &Connection, library_dir: &str) -> Result<Vec<Row>, OpError> {
 /// Which folder a path is, as the filesystem answers it: links followed, and
 /// two spellings of one folder alike.
 #[cfg(unix)]
-type FolderKey = (u64, u64);
+pub(crate) type FolderKey = (u64, u64);
 
 #[cfg(unix)]
 fn folder_key(path: &Path) -> Option<FolderKey> {
@@ -256,11 +258,21 @@ fn folder_key(path: &Path) -> Option<FolderKey> {
 
 /// Where the standard library names no file identity, the system's final path.
 #[cfg(not(unix))]
-type FolderKey = PathBuf;
+pub(crate) type FolderKey = PathBuf;
 
 #[cfg(not(unix))]
 fn folder_key(path: &Path) -> Option<FolderKey> {
     std::fs::canonicalize(path).ok().filter(|p| p.is_dir())
+}
+
+/// Whether `dir` is still the folder `member` was prepared from. A link put in
+/// its place can lead to files that read alike, inside another album's folder
+/// (rule 3: the filesystem says which folder it is).
+pub(crate) fn same_folder(member: &Member) -> bool {
+    std::fs::canonicalize(&member.dir)
+        .ok()
+        .and_then(|real| folder_key(&real))
+        == member.folder
 }
 
 /// The albums whose folder is another album's, or lies inside it or holds it.
@@ -445,6 +457,9 @@ fn judge(input: &PlanInput<'_>, row: &Row) -> Result<Verdict, OpError> {
         title: row.title.clone(),
         sort_key: row.sort_key.clone(),
         dir: row.path.clone(),
+        folder: std::fs::canonicalize(&row.path)
+            .ok()
+            .and_then(|real| folder_key(&real)),
         tracks: flacs.len(),
         editions_compared: stored.is_some(),
         release_id,

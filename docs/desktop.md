@@ -95,6 +95,10 @@ next start, without holding up the window: each change is then listed as saved o
 saved, and nothing is written again. The album shows the unfinished save until it is
 accounted for, and a folder that cannot be read leaves it so.
 
+A batch counts as a save in the quit question. Told to quit, the app lets the album in hand
+finish, as above, and starts no further one. At the next start a batch that had not ended is
+shown as interrupted, with the albums it did not reach; it is never carried on.
+
 ## Security
 
 - **Loopback only.** The server binds `127.0.0.1`. musaic-api's Host / Origin
@@ -288,7 +292,7 @@ Corrections… and Add Cover… / Change Cover….
 
 | What | Where |
 |---|---|
-| Database, settings (including the theme and tile size), logs, thumbnails, trash, window state, the record of each multi-disc conversion (`conversions/`, one JSON file each; kept outside the database so a restore does not lose it), the record of each approved album save (`album-saves/`, one JSON file each, with the images it needs beside it; resolved ones are deleted after 90 days) | the config dir: `--config-dir`, else `MUSAIC_CONFIG_DIR`, else `~/.musaic` (Windows: `%USERPROFILE%\.musaic`) |
+| Database, settings (including the theme and tile size), logs, thumbnails, trash, window state, the record of each multi-disc conversion (`conversions/`, one JSON file each; kept outside the database so a restore does not lose it), the record of each approved album save (`album-saves/`, one JSON file each, with the images it needs beside it; resolved ones are deleted after 90 days), the record of each approved batch of saves (`album-save-batches/`, a JSON file and an outcomes file per batch, kept as long as the saves are) | the config dir: `--config-dir`, else `MUSAIC_CONFIG_DIR`, else `~/.musaic` (Windows: `%USERPROFILE%\.musaic`) |
 | API keys | the OS keyring, service name `musaic` |
 | Agent pairing secrets (one per pairing, plus an index of the active pairing ids; no key is ever written to a file) | the OS keyring, service name `musaic-agent`, account `<config dir id>:<pairing id>` (a development run with in-memory secrets writes `<config>/agent-dev-credentials/<pairing id>` at mode 0600 instead) |
 | Where an agent's CLI finds the running app (`{instanceId, port, pid, ...}`; holds no credential; written at start, removed at teardown only if it still names this instance) | `<config>/agent-instance.json`, mode 0600 (Windows: an access control list for the current user alone, not inherited) |

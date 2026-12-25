@@ -19,6 +19,10 @@ Change: `kind` (`match` \| `cover`), `id`, `effects` (music files, cover files).
 Frozen per member: the stored match (group, release, score, chosen, blocked), and name, size
 and modification time of its FLACs and cover files.
 
+Also frozen: which folder on disk the album's row named (its identity, not its spelling). At
+the member's turn a folder that is now another one, for example a link pointed into another
+member's folder, is skipped as changed.
+
 Totals (derived): `albums`, `changes`, `music_files`, `cover_files`, `digest` (over the batch
 id, the included change ids, their frozen values and the totals).
 

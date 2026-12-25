@@ -40,3 +40,8 @@ go offline.
 with a copy of the generated library; keyboard only, 720 × 480 and 1280 × 860, text at 200%:
 open Review, Preview batch, exclude, approve, stop, Activity. Record what could not be
 verified (screen reader, packaged window) in `evidence/checks.md` and add Mac checks.
+
+For covers to be held in the real app, `musaic-api/tests/batch_fixture.rs` writes these
+albums and their replayed answers (see `scripts/mac-checks/80-spec-016-batch.sh`); its
+`write_the_large_library` and `store_the_large_matches` make a 10,000-album batch of
+matches.

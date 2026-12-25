@@ -11,7 +11,14 @@ and a handler must follow are in `specs/001-operations-without-http/contracts/`
 and the per-route inventory.
 
 Groups: `system`, `library`, `scan`, `settings`, `database`, `tags`, `analyze`, `apply`,
-`checks`, `fixes`, `jobs`, `review`, `editions`, `album_saves`, `batches`, `agent`.
+`checks`, `fixes`, `jobs`, `review`, `editions`, `research`, `album_saves`, `batches`, `agent`.
+
+The `batches` group is a reviewed batch of album saves. A prepared batch is held in memory (four
+at most) and writes nothing; its totals and their digest are computed there, never by a face, and
+approval names the digest the collector saw. A page also answers `not_listed` (members with no row
+in Review). A run's record says `other_library` when it was made in another library than the one
+open. Each member is saved by the single-album save; no operation of this group writes a music or
+cover file itself.
 
 ## Placement decision
 

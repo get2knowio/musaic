@@ -350,6 +350,16 @@ impl Stub {
             .insert(request.replay_key(), response);
     }
 
+    /// Every answer with the key a replayed request is found by.
+    pub fn records(&self) -> Vec<(String, Response)> {
+        self.answers
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
+
     /// Every URL asked for, in order.
     pub fn sent(&self) -> Vec<String> {
         self.sent.lock().unwrap().clone()

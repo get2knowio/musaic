@@ -84,6 +84,8 @@ pub struct BatchPage {
     pub member_count: usize,
     /// Review has a row it did not have when the batch was prepared.
     pub new_items_in_review: bool,
+    /// Members Review did not list when the batch was prepared.
+    pub not_listed: usize,
     pub totals: Totals,
     pub left_out: Vec<BatchLeft>,
     pub left_out_more: usize,
@@ -137,6 +139,8 @@ pub struct BatchRun {
     pub started_at: String,
     pub ended_at: Option<String>,
     pub dismissed: bool,
+    /// It was approved in another library than the one set now.
+    pub other_library: bool,
     /// Nothing is left to see: finished, or dismissed.
     pub resolved: bool,
     pub totals: Totals,
@@ -541,6 +545,11 @@ impl Batches<'_> {
             scope: batch.scope.clone(),
             member_count: batch.members.len(),
             new_items_in_review,
+            not_listed: batch
+                .members
+                .iter()
+                .filter(|m| !batch.listed.contains(&m.album_id))
+                .count(),
             totals: batch.totals(),
             left_out,
             left_out_more: batch.left_out.len().saturating_sub(LEFT_OUT_SHOWN),
@@ -743,7 +752,31 @@ impl Batches<'_> {
             })
     }
 
-    fn summary(&self, record: &BatchRecord) -> (BatchRun, Vec<MemberResult>) {
+    /// Whether `record` was approved in another library than the one set now,
+    /// as its saves say; with none saved, whether this catalog has none of its
+    /// albums (an album's id is its folder's).
+    fn of_another_library(&self, members: &[MemberResult], catalog: &BTreeSet<String>) -> bool {
+        let current = library_ops::configured_library(self.app.library_dir()).ok();
+        let mut saved = members
+            .iter()
+            .filter_map(|m| self.app.0.saves.get(m.save_id.as_deref()?));
+        match saved.next() {
+            Some(save) => !same_root(&save.library.root, current.as_deref()),
+            None => !members.iter().any(|m| catalog.contains(&m.member.album_id)),
+        }
+    }
+
+    fn catalog_ids(&self) -> Result<BTreeSet<String>, OpError> {
+        let _db = self.app.0.db_gate.read().unwrap_or_else(|e| e.into_inner());
+        let conn = musaic_db::open_connection(self.app.db_path())?;
+        Ok(musaic_db::albums::all_ids(&conn)?)
+    }
+
+    fn summary(
+        &self,
+        record: &BatchRecord,
+        catalog: &BTreeSet<String>,
+    ) -> (BatchRun, Vec<MemberResult>) {
         let members = record.results(&self.app.0.saves);
         let mut counts = BTreeMap::new();
         for outcome in members.iter().filter_map(|m| m.outcome) {
@@ -757,6 +790,7 @@ impl Batches<'_> {
             started_at: h.started_at.clone(),
             ended_at: h.ended_at.clone(),
             dismissed: h.dismissed_at.is_some(),
+            other_library: self.of_another_library(&members, catalog),
             resolved: record.resolved_at().is_some(),
             totals: h.totals.clone(),
             members: h.members.len(),
@@ -766,9 +800,9 @@ impl Batches<'_> {
         (run, members)
     }
 
-    fn detail(&self, record: &BatchRecord) -> BatchRunDetail {
-        let (run, members) = self.summary(record);
-        BatchRunDetail {
+    fn detail(&self, record: &BatchRecord) -> Result<BatchRunDetail, OpError> {
+        let (run, members) = self.summary(record, &self.catalog_ids()?);
+        Ok(BatchRunDetail {
             run,
             members,
             excluded: record.header.excluded.clone(),
@@ -783,7 +817,7 @@ impl Batches<'_> {
                     reason: l.reason,
                 })
                 .collect(),
-        }
+        })
     }
 
     /// Start no further album. A run that has ended is left as it is.
@@ -796,6 +830,7 @@ impl Batches<'_> {
     /// The runs kept, newest first.
     pub fn list(&self) -> Result<Vec<BatchRun>, OpError> {
         let now = self.app.now_iso();
+        let catalog = self.catalog_ids()?;
         Ok(self
             .app
             .0
@@ -803,12 +838,12 @@ impl Batches<'_> {
             .list()
             .iter()
             .filter(|r| !r.expired(&now))
-            .map(|r| self.summary(r).0)
+            .map(|r| self.summary(r, &catalog).0)
             .collect())
     }
 
     pub fn get(&self, batch_id: &str) -> Result<BatchRunDetail, OpError> {
-        Ok(self.detail(&self.record(batch_id)?))
+        self.detail(&self.record(batch_id)?)
     }
 
     /// Mark a run and its ended saves as seen. `NotFound`; `Conflict` while
@@ -844,7 +879,7 @@ impl Batches<'_> {
         self.app.bus().publish(&Event::AlbumBatchChanged {
             batch_id: batch_id.to_string(),
         });
-        Ok(self.detail(&self.record(batch_id)?))
+        self.detail(&self.record(batch_id)?)
     }
 }
 
