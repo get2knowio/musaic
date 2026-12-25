@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { useCreateAgentPairing } from "@/hooks/useAgents";
 import type { AgentKind, AgentPairingCreated } from "@/lib/api";
@@ -12,13 +12,20 @@ const RESEARCH_RIGHTS: AgentKind[] = ["library.read", "proposal.submit"];
 export default function ResearchPairForm({ onCreated }: { onCreated: (p: AgentPairingCreated) => void }) {
   const create = useCreateAgentPairing();
   const [name, setName] = useState("");
+  // `isPending` comes a render later: a second Enter before it would add two.
+  const sent = useRef(false);
   return (
     <form
       aria-label="Add an assistant"
       className="rounded border border-line bg-panel-2 p-3 space-y-2"
       onSubmit={(e) => {
         e.preventDefault();
-        create.mutate({ name: name.trim(), scopes: RESEARCH_RIGHTS }, { onSuccess: onCreated });
+        if (sent.current) return;
+        sent.current = true;
+        create.mutate(
+          { name: name.trim(), scopes: RESEARCH_RIGHTS },
+          { onSuccess: onCreated, onSettled: () => (sent.current = false) },
+        );
       }}
     >
       <div>

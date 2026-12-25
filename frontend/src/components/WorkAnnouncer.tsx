@@ -47,7 +47,9 @@ export default function WorkAnnouncer() {
   const { data } = useDelegatedWork();
   const { pathname } = useLocation();
   const [seen, setSeen] = useState<{ data: unknown; states: Map<string, string> } | null>(null);
-  const [text, setText] = useState("");
+  // Numbered: the same words for another change are a new line, or the live
+  // region, unchanged, would say nothing.
+  const [said, setSaid] = useState({ n: 0, text: "" });
 
   if (Array.isArray(data) && data !== seen?.data) {
     setSeen({ data, states: new Map(data.map((i) => [i.workId, stateOf(i)])) });
@@ -59,14 +61,14 @@ export default function WorkAnnouncer() {
       if (!i.batchId && (i.state === "awaiting_review" || i.state === "failed")) return false;
       // Review says a returned suggestion itself.
       if (pathname === "/review" && i.state === "awaiting_review") return false;
-      return !(i.state === "cancelled" && wasOwnCancel(i.batchId));
+      return !(i.state === "cancelled" && i.endReason !== "stale_context" && wasOwnCancel(i.batchId));
     });
-    if (changed.length > 0) setText(sentence(changed));
+    if (changed.length > 0) setSaid({ n: said.n + 1, text: sentence(changed) });
   }
 
   return (
     <p role="status" aria-label="Research progress" aria-live="polite" className="sr-only">
-      {text}
+      {said.text && <span key={said.n}>{said.text}</span>}
     </p>
   );
 }

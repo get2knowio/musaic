@@ -51,6 +51,7 @@ import { clearFinishedBulkRuns, stopBulkRun, type BulkRun } from "@/lib/bulkRuns
 import { reviewUrl } from "@/lib/reviewLinks";
 import { cancelRunningScan, isScanActive } from "@/lib/scanActivity";
 import type { Job } from "@/lib/types";
+import { albumChanged } from "@/lib/workWords";
 
 /** Finished jobs listed before "Show all N". */
 const HISTORY_LIMIT = 20;
@@ -636,7 +637,7 @@ function WorkLine({ item, onNavigate }: { item: DelegatedWorkItem; onNavigate: (
       </Link>
       <span className="text-fg-3">{KIND_LABEL[item.kind] ?? item.kind}</span>
       <span className="ml-auto">{item.state === "cancelled" ? <CancelledPill /> : null}</span>
-      {item.state === "cancelled" && (
+      {item.state === "cancelled" && !albumChanged(item) && (
         <button
           type="button"
           className={QUIET_BUTTON}
@@ -678,6 +679,7 @@ function JobLine({
   const history = isHistoryOnlyJob(job);
   // A card whose requests were all cancelled did not fail.
   const cancelled = work.length > 0 && work.every((w) => w.state === "cancelled");
+  const resendable = work.filter((w) => !albumChanged(w));
   const excerpt = history && job.status === "failed" ? (job.result?.failure_excerpt ?? null) : null;
   const focus = useKeptFocus<HTMLLIElement>();
   return (
@@ -712,12 +714,12 @@ function JobLine({
             See in Review
           </Link>
         )}
-        {cancelled && work[0] && (
+        {cancelled && resendable.length > 0 && (
           <button
             type="button"
             className={`ml-auto ${QUIET_BUTTON}`}
             disabled={again.busy}
-            onClick={() => work.forEach(again.send)}
+            onClick={() => resendable.forEach(again.send)}
             aria-label={`Send to assistant again: ${job.album_title || "this album"}`}
           >
             Send to assistant again

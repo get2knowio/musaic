@@ -854,3 +854,51 @@ fn an_answer_awaiting_review_stays_when_the_album_changes() {
     );
     assert_eq!(row(&w, WORK).state, "awaiting_review");
 }
+
+/// A conversion moves an album's files before its row: in between the album
+/// only looks changed, and its request must outlive the conversion.
+#[test]
+fn an_album_of_an_unfinished_conversion_keeps_its_request() {
+    let w = agent_world_scanned();
+    let (album_id, _) = seed(&w, "metadata.identify");
+    let p = w.login(&w.pair("Researcher", RESEARCH).pairing.id);
+    let folder = album_dir(&w, &album_id).to_string_lossy().into_owned();
+    let logs = musaic_services::multi_disc_convert::log_dir(&w.scratch.config);
+    std::fs::create_dir_all(&logs).unwrap();
+    let mut record = musaic_fsops::conversion_log::Record {
+        path: logs.join("invented.json"),
+        kind: "folder".into(),
+        started_at: "2030-01-01T00:00:00Z".into(),
+        finished_at: None,
+        library_path: w.app.library_dir().unwrap(),
+        album_id_before: album_id.clone(),
+        album_id_expected: album_id.clone(),
+        album_id_after: None,
+        folder_before: folder,
+        folder_name_before: "x".into(),
+        folder_name_after: "x".into(),
+        template: String::new(),
+        dir_template: String::new(),
+        track_total: 0,
+        files: Vec::new(),
+        attempts: Vec::new(),
+        members: Vec::new(),
+        folders: Vec::new(),
+        orphan_rows: Vec::new(),
+        abandoned_at: None,
+    };
+    record.save().unwrap();
+    change_album(&w, &album_id);
+    assert_eq!(
+        code(w.call(&p, "musaic_work_claim", claim_body("held-claim"))),
+        Code::StaleContext
+    );
+    assert_eq!(row(&w, WORK).state, "queued");
+    record.finished_at = Some("2030-01-01T00:00:02Z".into());
+    record.save().unwrap();
+    assert_eq!(
+        code(w.call(&p, "musaic_work_claim", claim_body("free-claim"))),
+        Code::StaleContext
+    );
+    assert_ended_as_stale(&w);
+}

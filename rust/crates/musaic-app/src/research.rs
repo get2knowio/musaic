@@ -110,7 +110,8 @@ pub(crate) fn context_of(app: &App, conn: &Connection, work: &WorkRow) -> Contex
         return Context::Current;
     }
     // Only an album that was read and differs ends a request. After a rename
-    // the request still holds the old id's facts until it is re-derived.
+    // the request still holds the old id's facts until it is re-derived. While
+    // a save or a conversion holds the album its files and row need not agree.
     let changed = delegated_work::epoch(conn).is_ok_and(|epoch| epoch == work.library_epoch)
         && serde_json::from_str::<WorkContext>(&work.input_json)
             .is_ok_and(|asked| asked.album_id == work.album_id)
@@ -119,6 +120,7 @@ pub(crate) fn context_of(app: &App, conn: &Connection, work: &WorkRow) -> Contex
                 row.missing_since.is_none()
                     && Path::new(&row.album.path).is_dir()
                     && agent_read::revision_of(&row) != work.base_revision
+                    && !app.holds(&work.album_id, &row.album.path)
             },
         );
     if changed {

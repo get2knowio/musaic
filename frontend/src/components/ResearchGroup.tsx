@@ -323,6 +323,7 @@ export function ResearchGroup({
   highlight = false,
   missing = false,
   embedded = false,
+  onCompare,
 }: {
   /** The job card of the group. A batched request has none. */
   job?: Job;
@@ -334,6 +335,8 @@ export function ResearchGroup({
   missing?: boolean;
   /** Inside a row that already names the album. */
   embedded?: boolean;
+  /** Compare the album's editions by hand; whoever shows the group owns the dialog. */
+  onCompare?: (albumId: string) => void;
 }) {
   const q = useQuery({
     queryKey: ["research", groupId],
@@ -412,6 +415,13 @@ export function ResearchGroup({
         <ResearchAllDialog
           request={{ scope: { kind: "album", album_id: albumId }, title: "Research this album" }}
           onClose={() => setAsking(false)}
+          onCompare={
+            onCompare &&
+            ((id) => {
+              setAsking(false);
+              onCompare(id);
+            })
+          }
         />
       )}
     </div>

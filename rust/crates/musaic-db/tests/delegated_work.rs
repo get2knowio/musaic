@@ -1446,3 +1446,38 @@ fn releasing_what_a_principal_holds_requeues_or_fails_it_and_fences_the_lease() 
     .unwrap()
     .unwrap();
 }
+
+/// The rights are read before the claim's transaction, so a revoke can commit
+/// in between: the claim itself must see it, or a removed assistant holds work.
+#[test]
+fn a_revoked_pairing_takes_no_work() {
+    let (_dir, db) = db();
+    let c = db.connection();
+    queue::enqueue(c, &[item("one")], NOW).unwrap();
+    c.execute(
+        "INSERT INTO agent_pairings(id,name,secret_fingerprint,scopes,created_at,revoked_at)
+         VALUES ('gone','gone','f','[]','2030-01-01T00:00:00Z','2030-01-01T00:00:01Z')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        queue::claim(c, claim("one", "gone", NOW)).unwrap(),
+        Err(Refusal::PolicyDenied)
+    );
+    let many = queue::claim_many_with_context(
+        c,
+        queue::ClaimMany {
+            principal_id: "gone",
+            idempotency_key: "many",
+            request_digest: "d",
+            batch_id: None,
+            kind: None,
+            max: 5,
+            now: NOW,
+        },
+        |_| "hash".into(),
+        |_, _| Ok(queue::Context::Current),
+    );
+    assert_eq!(many.unwrap(), Err(Refusal::PolicyDenied));
+    assert_eq!(queue::get(c, "one").unwrap().unwrap().state, "queued");
+}

@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { ResearchGroup } from "./ResearchGroup";
 import type { Job } from "@/lib/types";
 import type { ResearchItem } from "@/lib/api";
+import { preview } from "@/components/ResearchAllDialog/harness";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -191,7 +192,11 @@ it.each([
   expect(screen.queryByRole("button", { name: "Undo change" })).toBeNull();
 });
 
-const shown = (items: ResearchItem[], extra: (url: string, init?: RequestInit) => Response | undefined = () => undefined) => {
+const shown = (
+  items: ResearchItem[],
+  extra: (url: string, init?: RequestInit) => Response | undefined = () => undefined,
+  onCompare?: (albumId: string) => void,
+) => {
   const sent: { url: string; body: unknown }[] = [];
   vi.stubGlobal(
     "fetch",
@@ -206,7 +211,7 @@ const shown = (items: ResearchItem[], extra: (url: string, init?: RequestInit) =
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <MemoryRouter>
-        <ResearchGroup job={job} />
+        <ResearchGroup job={job} onCompare={onCompare} />
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -265,6 +270,19 @@ it("says a changed album in words, and asks again through a new preview, not a r
   await waitFor(() => expect(sent.map((s) => s.url)).toContain("/api/research/preview"));
   expect(sent[0]!.body).toMatchObject({ scope: { kind: "album", album_id: "album" } });
   expect(sent.some((s) => s.url.endsWith("/decision"))).toBe(false);
+});
+
+it("offers the comparison by hand when asking again finds no assistant", async () => {
+  const onCompare = vi.fn();
+  shown(
+    [{ ...metadata, state: "cancelled", digest: null, result: null, note: "stale_context" }],
+    (url) => (url === "/api/research/preview" ? Response.json(preview({ assistants: [] })) : undefined),
+    onCompare,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Ask again" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Compare editions/ }));
+  expect(onCompare).toHaveBeenCalledWith("album");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });
 
 it("gives the assistant's note as the assistant's", async () => {

@@ -138,7 +138,9 @@ Each note of `tasks.md` was settled with its recommended resolution.
 - N8: a claim or completion refused because the album's facts changed cancels that request.
   "Changed" means the album's row reads, its folder is there, the revision differs and the
   request's context names the album's present id. The last condition keeps a rename, in the
-  moment before its subscriber re-derives the request, from cancelling it.
+  moment before its subscriber re-derives the request, from cancelling it. An album that an
+  unfinished save or conversion holds is not judged: its files and row need not agree yet.
+  A request held while its album was renamed is re-derived when it is back in the queue.
 - N9: `hosts` and `pairings` refresh the readiness key, the work list and the batches.
 - N10, N11, N12: the dialog keeps its unticked ids across the preview after setup; the
   preview takes `compare_with` and, then only, tolerates a selected album that has gone. The

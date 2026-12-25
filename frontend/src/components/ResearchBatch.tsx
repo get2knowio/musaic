@@ -19,7 +19,7 @@ import {
   batchTitle,
   cancellableCount,
 } from "@/lib/researchBatches";
-import { STATE_NAME, waitingWords } from "@/lib/workWords";
+import { albumChanged, STATE_NAME, waitingWords } from "@/lib/workWords";
 
 const BUTTON =
   "h-7 px-2.5 border border-line rounded text-xs hover:bg-bg-3 transition disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent";
@@ -175,7 +175,8 @@ function BatchItems({ id, batchId, onNavigate }: { id: string; batchId: string; 
     <div id={id}>
       <ul aria-label="Requests in this batch" className="mt-1 rounded border border-line bg-panel divide-y divide-line">
         {shown.map((i) => {
-          const retryable = (i.state === "failed" || i.state === "cancelled") ? current.get(i.workId) : undefined;
+          const retryable =
+            (i.state === "failed" || i.state === "cancelled") && !albumChanged(i) ? current.get(i.workId) : undefined;
           return (
             <li key={i.workId} data-work-id={i.workId} className="px-2 py-1.5 text-xs flex flex-wrap items-center gap-x-3 gap-y-0.5">
               <Link to={`/library/${encodeURIComponent(i.albumId)}`} onClick={onNavigate} className={`font-medium ${LINK}`}>

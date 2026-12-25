@@ -87,6 +87,24 @@ describe("announcing changes of research", () => {
     await waitFor(() => expect(said().textContent).toBe("Album 1: failed."));
   });
 
+  // A live region says only what changes in it.
+  it("says the same words again for a second change, as a new line", async () => {
+    const view = open([item(1), item(2), item(3), item(4)]);
+    await view.read([claimed(1), claimed(2), item(3), item(4)]);
+    await waitFor(() => expect(said().textContent).toBe("2 requests claimed."));
+    const first = said().firstElementChild;
+    await view.read([claimed(1), claimed(2), claimed(3), claimed(4)]);
+    await waitFor(() => expect(said().firstElementChild).not.toBe(first));
+    expect(said().textContent).toBe("2 requests claimed.");
+  });
+
+  it("says that an album changed, also in a batch the collector cancelled", async () => {
+    const view = open([claimed(1)]);
+    noteOwnCancel("b");
+    await view.read([item(1, { state: "cancelled", endReason: "stale_context", waitingForAgent: false })]);
+    await waitFor(() => expect(said().textContent).toBe("Album 1: cancelled because the album changed."));
+  });
+
   it("does not say again what the collector's own cancel said", async () => {
     const view = open([item(1)]);
     noteOwnCancel("b");

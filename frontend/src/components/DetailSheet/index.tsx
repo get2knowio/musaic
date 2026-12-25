@@ -545,9 +545,16 @@ function SheetBody({
         {/* In-flight request banner — shown while a request for THIS album
             is waiting or in progress. Cancel cancels the research behind
             the card (POST /api/ai/jobs/{id}/cancel), never deletes it. */}
-        {activeJob?.result?.delegated && <ResearchGroup job={activeJob} missing={isMissing} />}
+        {activeJob?.result?.delegated && <ResearchGroup job={activeJob} missing={isMissing} onCompare={onCompare} />}
         {batchedDecisions.map((id) => (
-          <ResearchGroup key={id} groupId={id} albumId={album.id} title={displayAlbum.title} missing={isMissing} />
+          <ResearchGroup
+            key={id}
+            groupId={id}
+            albumId={album.id}
+            title={displayAlbum.title}
+            missing={isMissing}
+            onCompare={onCompare}
+          />
         ))}
         {/* Waiting requests with no banner of their own say so once, here. */}
         {!(!activeJob && batchedWaiting.length > 0) && (
@@ -592,7 +599,7 @@ function SheetBody({
         {/* Failed-request banner — surfaces the most recent failure for
             this album inline, instead of navigating to Review and finding
             the row. */}
-        {recentFailedJob?.result?.delegated && <ResearchGroup job={recentFailedJob} missing={isMissing} />}
+        {recentFailedJob?.result?.delegated && <ResearchGroup job={recentFailedJob} missing={isMissing} onCompare={onCompare} />}
         {recentFailedJob && !recentFailedJob.result?.delegated && (
           <div className="mx-4 my-3 rounded-md border border-err/40 bg-err-soft p-3 text-sm flex items-start gap-2.5">
             <AlertTriangle className="w-4 h-4 text-err shrink-0 mt-0.5" />

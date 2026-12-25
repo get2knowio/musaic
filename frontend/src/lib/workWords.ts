@@ -142,3 +142,8 @@ export function workWords(item: WorkFacts, names: readonly string[] | null): Wor
       return { words: STATE_NAME[item.state as ResearchBatchState] ?? item.state, detail: [], next: null };
   }
 }
+
+/** Ended because its album changed: the same request cannot be sent again, the
+ *  album has to be asked about anew ("Ask again" on the album). */
+export const albumChanged = (i: { state: string; endReason: DelegatedWorkItem["endReason"] }): boolean =>
+  i.state === "cancelled" && i.endReason === "stale_context";

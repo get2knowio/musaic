@@ -1,6 +1,6 @@
 /** Setting up an assistant for research (spec 017): reuse, grant, create, connect. */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import ConnectAssistant from "@/components/ConnectAssistant";
@@ -97,6 +97,18 @@ describe("connecting an assistant", () => {
     expect(view.writes()).toEqual([
       { url: "/api/agent/pairings", method: "POST", body: { name: "New one", scopes: ["library.read", "proposal.submit"] } },
     ]);
+  });
+
+  it("adds one assistant however fast the form is sent twice", async () => {
+    const view = open([]);
+    const form = await screen.findByRole("form", { name: "Add an assistant" });
+    fireEvent.change(within(form).getByLabelText("Assistant name"), { target: { value: "New one" } });
+    act(() => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await waitFor(() => expect(view.onCreated).toHaveBeenCalled());
+    expect(view.writes()).toHaveLength(1);
   });
 
   it("opens the form when there is no assistant yet, and gives the command and manual steps outside the desktop app", async () => {

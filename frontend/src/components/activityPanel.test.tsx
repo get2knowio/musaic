@@ -642,6 +642,14 @@ describe("research requests moved from Review", () => {
     expect(spy).not.toHaveBeenCalled();
   });
 
+  it("offers no resend of a request whose album changed: it would be refused", async () => {
+    stubFetch();
+    const ended = { state: "cancelled", endReason: "stale_context" } as const;
+    const { panel } = await open([card("g1", "failed")], [work(ended), work({ ...ended, workId: "solo", groupId: "g7" })]);
+    expect(panel.textContent).toContain("album changed");
+    expect(within(panel).queryAllByRole("button", { name: /^Send to assistant again/ })).toEqual([]);
+  });
+
   it("lists a waiting or cancelled request that no listed card names", async () => {
     stubFetch();
     const { panel } = await open([], [work({ workId: "solo", state: "cancelled" }), work({ workId: "w9", groupId: "g9", waitingForAgent: true })]);

@@ -208,7 +208,7 @@ export function ReviewAlbumRow({
         </div>
       )}
       {expanded && (
-        <ExpandedItems id={itemsId} row={row} items={items} album={album} highlightItem={highlightItem} ctx={ctx} />
+        <ExpandedItems id={itemsId} row={row} items={items} album={album} highlightItem={highlightItem} onCompare={onCompare} ctx={ctx} />
       )}
     </li>
   );
@@ -220,6 +220,7 @@ function ExpandedItems({
   items,
   album,
   highlightItem,
+  onCompare,
   ctx,
 }: {
   id: string;
@@ -227,6 +228,7 @@ function ExpandedItems({
   items: readonly RowItem[];
   album: Album | null;
   highlightItem: string | null;
+  onCompare: () => void;
   ctx: RowContext;
 }) {
   // The list of all findings stops at a limit: what it does not hold is read
@@ -259,6 +261,7 @@ function ExpandedItems({
                 missing={row.missing}
                 highlight={highlighted}
                 embedded
+                onCompare={onCompare}
               />
             </li>
           );

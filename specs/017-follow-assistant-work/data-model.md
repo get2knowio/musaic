@@ -72,8 +72,11 @@ raised, or fails when attempts are spent.
 - A revoke returns the pairing's held requests to the queue, or fails them when attempts are
   spent, in its own transaction (N7).
 - A claim or completion refused because the album's facts changed cancels that one request
-  (`stale_context`). A Missing or unreadable album, and a rename whose context is not yet
-  re-derived, leave it queued (N8).
+  (`stale_context`). A Missing or unreadable album, an album held by an unfinished save or
+  conversion, and a rename whose context is not yet re-derived, leave it queued (N8). A
+  request held during a rename is re-derived when it is back in the queue.
+- A claim reads in its own transaction whether the pairing was revoked, so a revoke that
+  commits first leaves the pairing nothing (N7).
 - Setup writes only: a pairing (existing operation), the two research rights (new
   operation, which widens the pairing's scope when it lacks one and sets the policy to
   Allow, in one transaction; N2), what the host installation flow already writes.

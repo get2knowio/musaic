@@ -885,6 +885,16 @@ impl App {
         &self.0.log
     }
 
+    /// Whether an unfinished conversion or save holds the album ([`held`]).
+    pub(crate) fn holds(&self, album_id: &str, path: &str) -> bool {
+        let held = held(
+            &musaic_services::multi_disc_convert::log_dir(self.config_dir()),
+            &self.0.saves,
+            self.library_dir().as_deref(),
+        );
+        held.ids.contains(album_id) || held.paths.contains(path)
+    }
+
     /// The restore gate.
     pub fn gate(&self) -> &Arc<WorkGate> {
         &self.0.gate

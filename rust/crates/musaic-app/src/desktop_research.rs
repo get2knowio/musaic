@@ -120,7 +120,8 @@ pub(crate) fn subscribe_legacy_hydration(app: &App) {
 /// the album row with its old path, so without this every claim would be
 /// refused as stale. The hint is the request's own. A held request is left to
 /// the claim and completion rules (its result is checked against the album
-/// as it is now). An album that cannot be read now keeps its old context.
+/// as it is now), and is derived again once it is back in the queue
+/// (`agent::delegation`). An album that cannot be read now keeps its old context.
 /// A request migrated from an old job and not yet hydrated (empty
 /// `base_revision`, input `{}`) is left to [`hydrate`]: its hint is in the
 /// old job's history record, not in its input, and deriving it here would

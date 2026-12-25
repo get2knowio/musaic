@@ -712,6 +712,20 @@ pub fn queued_for_album(conn: &Connection, album_id: &str) -> Result<Vec<WorkRow
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// The albums of queued requests that an attempt gave back and whose context
+/// names another album id: held while their album was renamed, they were not
+/// derived again with the queued ones.
+pub fn returned_under_old_id(conn: &Connection) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT album_id FROM delegated_work WHERE state='queued'
+           AND claim_generation>0 AND base_revision<>'' AND json_valid(input_json)
+           AND json_extract(input_json,'$.albumId')<>album_id
+           AND library_epoch=(SELECT epoch FROM library_epoch WHERE singleton=1)",
+    )?;
+    let rows = stmt.query_map([], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// Writes a queued request's context derived again from its album as it is
 /// now (after the album's id or path changed, the old `base_revision` would
 /// refuse every claim as stale). Only a request still queued in the current
@@ -991,6 +1005,17 @@ pub fn claim_replay(
     replay(conn, principal, "claim", key, request_digest)
 }
 
+/// Whether the claimant was removed. Its rights were read before the claim's
+/// transaction, and a revoke that committed since has released what it held:
+/// it must not take more.
+fn revoked(conn: &Connection, principal: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM agent_pairings WHERE id=?1 AND revoked_at IS NOT NULL)",
+        [principal],
+        |r| r.get(0),
+    )?)
+}
+
 pub fn claim(conn: &Connection, claim: Claim<'_>) -> QueueResult<ClaimRow> {
     claim_with_context(conn, claim, |_, _| Ok(Context::Current))
 }
@@ -1001,6 +1026,9 @@ pub fn claim_with_context(
     context_current: impl FnOnce(&Connection, &WorkRow) -> Result<Context>,
 ) -> QueueResult<ClaimRow> {
     let tx = immediate(conn)?;
+    if revoked(&tx, claim.principal_id)? {
+        return Ok(Err(Refusal::PolicyDenied));
+    }
     match claim_replay(
         &tx,
         claim.principal_id,
@@ -1126,6 +1154,9 @@ pub fn claim_many_with_context(
     mut context_current: impl FnMut(&Connection, &WorkRow) -> Result<Context>,
 ) -> QueueResult<ClaimManyRow> {
     let tx = immediate(conn)?;
+    if revoked(&tx, claim.principal_id)? {
+        return Ok(Err(Refusal::PolicyDenied));
+    }
     match claim_many_replay(
         &tx,
         claim.principal_id,

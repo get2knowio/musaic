@@ -504,7 +504,7 @@ fn dispatch(app: &App, principal: &Principal, call: ToolCall) -> Result<ToolOutp
         principal,
         conn: musaic_db::open_connection(app.db_path()).map_err(database_error)?,
     };
-    db::expire(&s.conn, now_ms(app)).map_err(database_error)?;
+    expire(app, &s.conn).map_err(database_error)?;
     let output = match call {
         ToolCall::WorkList(i) => s.list(i),
         ToolCall::WorkGet(i) => s.get(i),
@@ -624,13 +624,23 @@ pub(crate) fn publish_pending(app: &App, conn: &Connection) {
     }
 }
 
+/// Ends the leases that ran out, and derives again the requests that came back
+/// to the queue after their album was renamed (a held one is left alone then).
+fn expire(app: &App, conn: &Connection) -> musaic_db::Result<()> {
+    db::expire(conn, now_ms(app))?;
+    for album in db::returned_under_old_id(conn)? {
+        crate::desktop_research::rederive_after_rename(app, conn, &album)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn tick(app: &App) {
     let Ok(_guard) = app.gate().begin_work() else {
         return;
     };
     let result = (|| -> musaic_db::Result<()> {
         let conn = musaic_db::open_connection(app.db_path())?;
-        db::expire(&conn, now_ms(app))?;
+        expire(app, &conn)?;
         publish_pending(app, &conn);
         crate::agent::events::prune(app, &conn);
         Ok(())
