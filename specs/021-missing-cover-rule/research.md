@@ -144,3 +144,23 @@ reviewed batches; Fix all. One known difference is left and filed as a follow-up
 catalog's `has_embedded_cover` looks at the first track only (`musaic-scan/src/scan.rs:240`),
 so Review may list an album as lacking a cover that the rule leaves out because a later
 track carries a picture; the list names that reason.
+
+## Amendments after the task list's check against the code (2026-12-26)
+
+- **D3 replaced**: separate tables `cover_runs` and `cover_run_albums` (v31). The existing
+  run tables would have to be rebuilt to change their CHECK lists, with a cascade over
+  decisions, and a dozen queries would need a rule filter. Spec 020's tables are untouched.
+- **D6 / D5 sharpened**: the add-only write never saves in place. It copies the file's
+  blocks as raw bytes, adds the picture, writes a temporary file, syncs, records the new
+  file's digest, then renames. The existing in-place save can leave a file that is neither
+  before nor after a crash.
+- **D8 changed**: the folder probe writes, so it runs only at an approved turn.
+- **D9**: free space needs a new crate (candidate `fs4`); its licence and API are checked
+  when it is added, and Musaic's own code stays free of `unsafe`.
+- **D11**: the work gate gains a hook so albums named by an unfinished cover run are refused
+  to other writers after a restart too.
+- **D12 changed**: lists are prepared on the after-scan thread; an approved run has its own
+  thread, so a scan's lookups cannot stall it and it cannot stall them.
+- **Partly done albums**: the ways out are restore, or "keep as it is" (accept what is
+  there, end the hold); the album can be listed again only once it has no art.
+- **Contract**: two more routes (the list's image; keep as it is); an unknown run is 404.

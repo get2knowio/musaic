@@ -144,8 +144,8 @@ files themselves; no write is repeated without a new approval.
    album is shown as partly done with each file's state, and stays held from other writers
    until reconciled.
 3. **Given** a partly done album, **When** the collector chooses, **Then** it is either
-   restored (verified effects only) or offered again in a new list; the old approval is
-   never reused.
+   restored (verified effects only), after which it can appear in a new list, or kept as it
+   is; the old approval is never reused.
 4. **Given** a lapse of consent while a list runs, **Then** it stops before the next album.
 
 ---
@@ -209,8 +209,9 @@ album or a reviewed batch works exactly as before.
 - One track of an album has an embedded picture of any type: the album is left out.
 - A `cover.jpg`, `Folder.JPG` or `front.png` exists: left out. A file appears between the
   list and the turn: left out at the turn.
-- The image changed at the source between the list and the turn (its digest differs): not
-  written; the album is offered again in a later list.
+- The image kept for a list no longer matches the digest the list names (damaged, replaced
+  or removed): not written. The source is not asked again at the turn; a later list
+  downloads afresh.
 - A track or the folder is read-only: left out before any write, with the reason.
 - Recovery storage is full, or free space cannot be read: nothing is written for that album.
 - A track is replaced by another file under the same name between list and turn: left out.
@@ -225,7 +226,9 @@ album or a reviewed batch works exactly as before.
   recorded as gone.
 - The same album appears in an unfinished single-album save, conversion or batch: it is held
   and left out.
-- Two tracks are the same file (hard link): left out.
+- Two tracks are the same file, or a track is a symbolic link or has another hard link
+  where that can be told: left out. Where the platform cannot count links, the rebuild
+  replaces the name in the album folder only.
 
 ## Requirements *(mandatory)*
 
@@ -251,11 +254,13 @@ album or a reviewed batch works exactly as before.
 **Eligibility**
 
 - **FR-007**: An album qualifies only if all hold: it is Present; its match is chosen with a
-  release id; the front image of that release is verified; every track is readable and
-  carries no picture of any type; no cover, folder or front image file exists in the folder;
-  every track and the folder can be written; `cover.jpg` is not present under any spelling;
-  the album is not held by a save, conversion or batch; the checks for it have finished and
-  none could not look at it; recovery capacity is sufficient.
+  release id; the front image of that release is verified; every track is readable, is
+  a plain file of a layout that can be rebuilt exactly, and carries no picture of any type;
+  no cover, folder or front image file exists in the folder under any spelling; every track
+  can be opened for writing; the album is not held by a save, conversion or batch; the
+  checks that ran for it could all look at it (for a scan's list, the scan's checks have
+  finished); recovery capacity is sufficient. Whether the folder accepts a new file is
+  tested only at the album's approved turn, because the test itself writes.
 - **FR-008**: Any unknown (a file that cannot be read, a failed request, free space that
   cannot be determined) MUST count as not qualifying.
 - **FR-009**: The rule MUST never replace or remove existing art, and MUST never write any
@@ -266,30 +271,36 @@ album or a reviewed batch works exactly as before.
 **Lists and approval**
 
 - **FR-011**: With the rule active, a completed scan with new albums MUST lead to at most
-  one prepared list for that scan; "Prepare now" MUST accept the library, a scan or chosen
+  one prepared list for that scan (several lists, of different scans or requests, may wait at
+  once); "Prepare now" MUST accept the library, a scan or chosen
   albums. Preparing writes nothing to the library.
 - **FR-012**: A list MUST show, per album, its release, the image, the track count and the
   space needed, and per album left out its reason.
 - **FR-013**: Approval MUST name the list by digest and MAY name a subset; an approval of a
   list that changed MUST be refused.
-- **FR-014**: An approval MUST NOT outlive the process that showed the list, and an
-  interrupted run MUST NOT be continued without a new approval.
+- **FR-014**: An approval MUST NOT outlive the process that received it: a list may wait
+  across a restart, but is shown again before it can be approved, and an interrupted run is
+  never continued without a new approval.
 
 **Writing**
 
 - **FR-015**: Before the first write to an album, recovery information for every track MUST
   be stored durably, read back and compared; if that fails, nothing of the album is written.
 - **FR-016**: Immediately before each file's write, its identity (same file) and exact
-  content MUST be compared with what was approved; a difference refuses that write.
+  content MUST be compared with what was approved; a difference refuses that write. The few
+  system calls between that comparison and the write are the only window left, and an edit
+  landing there is detected afterwards: the file's recorded result will not match.
 - **FR-017**: At each album's turn the consent, the album's presence, the destinations, the
   absence of art, the image digest and the capacity MUST be checked again.
-- **FR-018**: Writes MUST go through the existing file services, hold the album as its one
-  writer, add the picture without altering any other block's content, and be read back.
+- **FR-018**: Writes MUST go through the file services (an add-only write made for this
+  rule, which always writes a new file and renames it into place), hold the album as its one
+  writer, add the picture without altering any other block's bytes, and be read back. The
+  digest of the file to be written MUST be recorded before it replaces the original.
 - **FR-019**: Every outcome (written, left out with reason, partly done, restored) MUST be
   recorded outside the database so that a database restore does not lose it.
 - **FR-020**: A run MUST work one album at a time, yield to scans and restores, wait when
   the library folder is absent, and publish the ordinary events for what it wrote with one
-  library-wide refresh per run.
+  library-wide refresh each time a run ends or has to stop.
 - **FR-021**: After a crash, what was done MUST be read back from the files; no recorded
   write is carried out again.
 
@@ -297,6 +308,7 @@ album or a reviewed batch works exactly as before.
 
 - **FR-022**: Restore MUST rebuild a track only when its current content is exactly what the
   run left, and MUST remove `cover.jpg` only when it is still the file the run wrote.
+  "As it was" means the file's bytes; modification times and hard links are not restored.
 - **FR-023**: Restore MUST verify the recovery information before using it and the result
   after writing it; a track whose result does not match the recorded prior digest is
   reported.
@@ -347,7 +359,8 @@ album or a reviewed batch works exactly as before.
 - **SC-006**: Before an approval, and with the rule paused, lapsed or off, zero library files
   change across all modes.
 - **SC-007**: With 10,000 albums, turning the rule on, opening its status and opening Review
-  stay as quick as before the feature (Review's read within 10% of its earlier time).
+  stay as quick as before the feature (Review's read within 10% of its earlier time; measured
+  by hand, recorded in the evidence).
 
 ## Assumptions
 
