@@ -48,6 +48,8 @@ musaic-testdata = { path = "../musaic-testdata" }
 jsonschema = { version = "0.33", default-features = false }
 # Statement tracing: one test counts what a read asks the database.
 rusqlite = { workspace = true, features = ["trace"] }
+# Invented cover images for the cover rule's tests.
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [lints]
 workspace = true

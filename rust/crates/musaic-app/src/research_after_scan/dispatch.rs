@@ -31,6 +31,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use musaic_db::automation_runs::{self, RunState};
+use musaic_db::cover_runs;
 use musaic_db::delegated_work::{self as db, BatchOrigin, Once};
 use musaic_db::local_attempts::{self, FailReason, Outcome};
 use musaic_db::scan_commits::{self, Kind, ScanRecord};
@@ -74,6 +75,8 @@ pub enum DispatchPoint {
     RuleEffect(String),
     /// The rule's confirmation is committed and not yet announced.
     RuleCommitted(String),
+    /// A cover list is about to look at an album.
+    CoverLookup(String),
 }
 
 /// Called at each [`DispatchPoint`]; `false` ends the dispatcher there, as a
@@ -246,7 +249,9 @@ impl Dispatcher {
         shared.ctl().wake = musaic_db::open_connection(app.db_path())
             .and_then(|c| {
                 automation_runs::interrupt_evaluating(&c, &app.now_iso())?;
-                Ok(scan_dispatches::any_owed(&c)? || automation_runs::any_unfinished(&c)?)
+                Ok(scan_dispatches::any_owed(&c)?
+                    || automation_runs::any_unfinished(&c)?
+                    || cover_runs::any_preparing(&c)?)
             })
             .unwrap_or(true);
         let worker = Worker {
@@ -435,7 +440,8 @@ impl Worker {
         }
         let conn = musaic_db::open_connection(app.db_path())?;
         let dispatches = scan_dispatches::any_owed(&conn)?;
-        if !dispatches && !automation_runs::any_unfinished(&conn)? {
+        let covers = cover_runs::any_preparing(&conn)?;
+        if !dispatches && !covers && !automation_runs::any_unfinished(&conn)? {
             return Ok(None);
         }
         // With the folder absent (an unmounted drive) nothing can be read, and
@@ -446,23 +452,37 @@ impl Worker {
         let resolved = musaic_scan::py_resolve(Path::new(&library))
             .to_string_lossy()
             .into_owned();
-        let ruled = self.rule.pass(&Host {
+        let reach = |point| self.reach(point);
+        let interrupted = || self.shared.interrupted();
+        let host = Host {
             app,
             conn: &conn,
             library: &library,
             resolved: &resolved,
             transport: &self.transport,
             timing: self.timing,
-            reach: &|point| self.reach(point),
-            interrupted: &|| self.shared.interrupted(),
-        })?;
-        let mut again: Option<Duration> = match ruled {
-            Pass::Idle => None,
+            reach: &reach,
+            interrupted: &interrupted,
+        };
+        let again_of = |pass| match pass {
+            Pass::Idle | Pass::Stopped => None,
             // One album a pass; the next at once.
             Pass::Progressed => Some(Duration::ZERO),
             Pass::Waits(d) => Some(d),
-            Pass::Stopped => return Ok(None),
         };
+        let ruled = self.rule.pass(&host)?;
+        if matches!(ruled, Pass::Stopped) {
+            return Ok(None);
+        }
+        let mut again: Option<Duration> = again_of(ruled);
+        // After the rule, so that what it confirms is on the scan's list.
+        if covers {
+            let listed = app.0.cover_preparer.pass(&host)?;
+            if matches!(listed, Pass::Stopped) {
+                return Ok(None);
+            }
+            again = [again, again_of(listed)].into_iter().flatten().min();
+        }
         if !dispatches {
             return Ok(again);
         }

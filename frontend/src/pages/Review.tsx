@@ -15,7 +15,9 @@ import BatchEntry from "@/components/BatchEntry";
 import { closeAlbumChanges, openAlbumChanges, useAlbumChanges } from "@/lib/albumChanges";
 import { ReviewGroupRow } from "@/components/ReviewGroupRow";
 import AutomationRunNowDialog from "@/components/AutomationRunNowDialog";
+import CoverListDialog from "@/components/CoverListDialog";
 import { useAutomationStatus } from "@/hooks/useAutomation";
+import { useCoverRuleStatus } from "@/hooks/useCoverRule";
 import ResearchAllDialog, { type ResearchRequest } from "@/components/ResearchAllDialog";
 import { useAgentApprovals } from "@/hooks/useAgents";
 import { useAlbumsSnapshot } from "@/hooks/useAlbumsSnapshot";
@@ -542,6 +544,11 @@ export default function ReviewPage() {
   const ruleStatus = useAutomationStatus(intelligent && selection !== null).data;
   const ruleActive = ruleStatus?.status === "active";
   const [ruleRun, setRuleRun] = useState<string[] | null>(null);
+  // ---- the cover rule, over the selection (spec 021) ----
+  // Read from the cache only: WorkAnnouncer, mounted with the app, keeps the
+  // status, and ticking an album asks the server nothing.
+  const coversActive = useCoverRuleStatus(false).data?.state === "active";
+  const [coverScope, setCoverScope] = useState<string[] | null>(null);
 
   // ---- a batch ----
   // The dialog belongs to the page, as the comparison of editions does.
@@ -1203,6 +1210,15 @@ export default function ReviewPage() {
                       Run the rule on the selected…
                     </button>
                   )}
+                  {coversActive && selection.scope.kind === "selected" && (
+                    <button
+                      type="button"
+                      className={`${QUIET_BUTTON} h-auto min-h-7 py-1`}
+                      onClick={() => setCoverScope(selection.scope.kind === "selected" ? selection.scope.album_ids : [])}
+                    >
+                      Add covers to the selected…
+                    </button>
+                  )}
                   <button type="button" className={QUIET_BUTTON} onClick={clearSelection}>
                     Clear selection
                   </button>
@@ -1509,6 +1525,12 @@ export default function ReviewPage() {
         scope={{ albums: ruleRun ?? [] }}
         count={ruleRun?.length ?? 0}
         onClose={() => setRuleRun(null)}
+      />
+      <CoverListDialog
+        open={coverScope !== null}
+        runId={null}
+        scope={{ albums: coverScope ?? [] }}
+        onClose={() => setCoverScope(null)}
       />
       <ResearchAllDialog
         request={research}

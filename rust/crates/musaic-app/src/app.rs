@@ -46,6 +46,7 @@ use musaic_services::analyze::{Analyzer, DspAnalyzer};
 use musaic_services::batch_record::{self, BatchRecords};
 use musaic_services::check_fixes::FixSources;
 use musaic_services::check_sweep::{CheckSweeper, SweepDeps};
+use musaic_services::cover_record::CoverStore;
 use musaic_services::fingerprint_pool::{FingerprintPool, PoolDeps, PoolSleeper, RealSleeper};
 use musaic_services::gate::WorkKind;
 use musaic_services::startup;
@@ -61,6 +62,7 @@ use musaic_services::production::{
 };
 use musaic_services::thumb_pool::ThumbPool;
 
+pub use crate::covers::{CoverHook, CoverPoint, FreeSpace};
 use crate::logging::{AppLog, LogSink, MaskingStore, Masks};
 pub use crate::research_after_scan::{DispatchHook, DispatchPoint, DispatchTiming};
 
@@ -129,6 +131,8 @@ pub struct AppBuilder {
     host_env: Option<crate::agent::claude_desktop::HostEnv>,
     host_cleanup: bool,
     dispatch_hook: Option<DispatchHook>,
+    cover_hook: Option<crate::covers::CoverHook>,
+    free_space: Option<crate::covers::FreeSpace>,
     dispatch_timing: DispatchTiming,
     dispatch_wakes: bool,
 }
@@ -206,6 +210,8 @@ impl AppBuilder {
             host_env: None,
             host_cleanup: false,
             dispatch_hook: None,
+            cover_hook: None,
+            free_space: None,
             dispatch_timing: DispatchTiming::default(),
             dispatch_wakes: true,
         }
@@ -215,6 +221,19 @@ impl AppBuilder {
     /// can end there.
     pub fn dispatch_hook(mut self, hook: DispatchHook) -> Self {
         self.dispatch_hook = Some(hook);
+        self
+    }
+
+    /// Test seam: called at each point of a cover run or restore, which it
+    /// can end there.
+    pub fn cover_hook(mut self, hook: crate::covers::CoverHook) -> Self {
+        self.cover_hook = Some(hook);
+        self
+    }
+
+    /// Test seam: how the cover rule reads free space.
+    pub fn free_space(mut self, probe: crate::covers::FreeSpace) -> Self {
+        self.free_space = Some(probe);
         self
     }
 
@@ -593,10 +612,27 @@ impl AppBuilder {
         let checks_online = self
             .sweep_network
             .unwrap_or(!matches!(network, Network::Offline));
+        let cover_store =
+            CoverStore::open(&config.dir().join(crate::ops::cover_rule::RECOVERY_DIR));
+        for unreadable in cover_store.unreadable() {
+            log.warn(
+                "musaic.covers",
+                &format!("a cover run record could not be read: {}", unreadable),
+            );
+        }
         let state = App(Arc::new(AppInner {
             checks_online,
             review_revision: std::sync::Mutex::new(0),
             automation: Default::default(),
+            covers: Default::default(),
+            cover_store,
+            cover_runner: Default::default(),
+            cover_preparer: Default::default(),
+            cover_hook: self.cover_hook,
+            free_space: self
+                .free_space
+                .unwrap_or_else(|| Arc::new(musaic_services::free_space::available)),
+            cover_recheck: self.dispatch_timing.recheck,
             research_choice: Default::default(),
             dispatcher: Default::default(),
             research_previews: std::sync::Mutex::default(),
@@ -664,13 +700,42 @@ impl AppBuilder {
         let logs = musaic_services::multi_disc_convert::log_dir(state.config_dir());
         let saves = state.0.saves.clone();
         let config = state.0.config.clone();
+        let covers = state.0.cover_store.clone();
+        let db = state.0.db_path.clone();
         state.0.scan.set_held(Arc::new(move || {
-            held(&logs, &saves, config.load().library_dir.as_deref())
+            let library = config.load().library_dir;
+            let library = library.as_deref();
+            let mut held = held_by_others(&logs, &saves, library);
+            // A Missing album that a cover write left in between is the scan's
+            // to find again: held, it would stay Missing, and a Missing album
+            // cannot be restored. Every other writer is still refused.
+            let conn = musaic_db::open_connection(&db).ok();
+            let missing = |id: &str| {
+                conn.as_ref().is_some_and(|conn| {
+                    musaic_db::albums::missing_since(conn, id)
+                        .is_ok_and(|m| m.is_some_and(|m| !m.is_empty()))
+                })
+            };
+            extend_held(&mut held, covers.held_but(library, missing));
+            held
+        }));
+        // An album an unfinished cover write holds takes no other writer,
+        // after a restart too.
+        let covers = state.0.cover_store.clone();
+        let config = state.0.config.clone();
+        state.0.gate.set_cover_held(Arc::new(move |id| {
+            covers
+                .held(config.load().library_dir.as_deref())
+                .ids
+                .contains(id)
         }));
         subscribe_save_renames(&state);
+        subscribe_cover_renames(&state);
         state.0.saves.retain(&state.now_iso());
         state.0.batch_records.retain(&state.now_iso());
         crate::ops::album_saves::reconcile_at_start(&state);
+        // Before anything that may prepare or write a list starts.
+        crate::covers::reconcile::at_start(&state);
         // Pool passes in the log (fingerprint_pool.py's INFO lines).
         let weak = Arc::downgrade(&state.0);
         state.0.pool.changed().add_listener(Arc::new(move || {
@@ -695,6 +760,8 @@ impl AppBuilder {
         crate::automation::wire(&state);
         // A consent the database or folder no longer matches lapses now.
         crate::automation::check(&state);
+        crate::covers::wire(&state);
+        crate::covers::check(&state);
         crate::agent::start_expiry_ticker(&state);
         if self.check_sweep {
             state.start_check_sweep(
@@ -710,6 +777,7 @@ impl AppBuilder {
             crate::research_after_scan::subscribe(&state);
         }
         state.start_dispatcher(&network, self.dispatch_timing, self.dispatch_hook);
+        state.0.cover_runner.start(&state, state.0.cover_recheck);
         Ok(state)
     }
 }
@@ -738,6 +806,45 @@ fn subscribe_save_renames(app: &App) {
         })
         .priority(255)
         .name("album_save_records"),
+    );
+}
+
+/// The records of cover runs follow their album too.
+fn subscribe_cover_renames(app: &App) {
+    let weak = Arc::downgrade(&app.0);
+    app.0.bus.register(
+        Topic::Kind(EventKind::AlbumRenamed),
+        Subscriber::from_fn(move |ev| {
+            if let (
+                Some(inner),
+                Event::AlbumRenamed {
+                    old_album_id,
+                    new_album_id,
+                },
+            ) = (weak.upgrade(), ev)
+            {
+                let conn = open_conn(&inner.db_path)?;
+                let row = musaic_db::renames::rename_plan_row(&conn, new_album_id)?;
+                if let Some(path) = row.and_then(|r| r.path) {
+                    let logs = musaic_services::multi_disc_convert::log_dir(inner.config.dir());
+                    // The conversion's record is unfinished until its last step.
+                    if old_album_id != new_album_id
+                        && musaic_fsops::conversion_log::gathers_away(&logs, old_album_id)
+                    {
+                        inner
+                            .cover_store
+                            .album_merged(old_album_id, new_album_id, &path);
+                    } else {
+                        inner
+                            .cover_store
+                            .album_renamed(old_album_id, new_album_id, &path);
+                    }
+                }
+            }
+            Ok(())
+        })
+        .priority(255)
+        .name("cover_run_records"),
     );
 }
 
@@ -787,18 +894,36 @@ fn retry_once(inner: &AppInner) -> Option<ScrubOutcome> {
 }
 
 /// The albums no other writer may touch and research does not ask about: those
-/// of an unfinished multi-disc conversion, and of a running or unfinished save
-/// of the library.
+/// of an unfinished multi-disc conversion, of a running or unfinished save
+/// of the library, and those a cover run or restore has left in between.
 pub(crate) fn held(
+    conversions: &std::path::Path,
+    saves: &SaveStore,
+    covers: &CoverStore,
+    library: Option<&str>,
+) -> musaic_services::scan::HeldAlbums {
+    let mut held = held_by_others(conversions, saves, library);
+    extend_held(&mut held, covers.held(library));
+    held
+}
+
+/// [`held`] without what a cover run or restore holds.
+fn held_by_others(
     conversions: &std::path::Path,
     saves: &SaveStore,
     library: Option<&str>,
 ) -> musaic_services::scan::HeldAlbums {
     let mut held = musaic_services::multi_disc_convert::held_albums(conversions);
-    let saving = saves.held(library);
-    held.ids.extend(saving.ids);
-    held.paths.extend(saving.paths);
+    extend_held(&mut held, saves.held(library));
     held
+}
+
+fn extend_held(
+    held: &mut musaic_services::scan::HeldAlbums,
+    more: musaic_services::scan::HeldAlbums,
+) {
+    held.ids.extend(more.ids);
+    held.paths.extend(more.paths);
 }
 
 /// The application's parts. Fields are public so a host (musaic-api's
@@ -834,6 +959,16 @@ pub struct AppInner {
     pub(crate) saves: Arc<SaveStore>,
     /// The consent to the automation rule (spec 020).
     pub(crate) automation: crate::automation::Choice,
+    /// The consent to the cover rule (spec 021).
+    pub(crate) covers: crate::covers::Choice,
+    /// The records of approved cover runs, outside the database.
+    pub(crate) cover_store: Arc<CoverStore>,
+    pub(crate) cover_runner: crate::covers::run::CoverRunner,
+    pub(crate) cover_preparer: crate::covers::prepare::Preparer,
+    pub(crate) cover_hook: Option<crate::covers::CoverHook>,
+    pub(crate) free_space: crate::covers::FreeSpace,
+    /// How long a cover run that waits sleeps.
+    pub(crate) cover_recheck: Duration,
     /// The consent to research after scans (spec 019).
     pub(crate) research_choice: crate::research_after_scan::Choice,
     /// What sends what scans owe.
@@ -945,6 +1080,7 @@ impl App {
         held(
             &musaic_services::multi_disc_convert::log_dir(self.config_dir()),
             &self.0.saves,
+            &self.0.cover_store,
             self.library_dir().as_deref(),
         )
     }
@@ -960,6 +1096,17 @@ impl App {
 
     pub fn now(&self) -> SystemTime {
         (self.0.clock)()
+    }
+
+    /// The database file's lock for reading, or `None` while a restore has
+    /// it: for what must not wait for a restore to end, such as turning a rule
+    /// off.
+    pub(crate) fn database_now(&self) -> Option<std::sync::RwLockReadGuard<'_, ()>> {
+        match self.0.db_gate.try_read() {
+            Ok(guard) => Some(guard),
+            Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
     }
 
     pub fn now_iso(&self) -> String {
@@ -1076,8 +1223,9 @@ impl App {
     /// the work itself ([`Self::shutdown`] does what the lifespan does).
     pub fn begin_shutdown(&self) {
         self.0.shutting_down.send_replace(true);
-        // A batch starts no further album.
+        // A batch, and a cover run, start no further album.
         self.0.batches.stop(None);
+        self.0.cover_runner.quit();
         // A parked event poll holds its HTTP request open for up to 25 s;
         // woken now it sees the flag and answers, so the server's graceful
         // drain is not held up by it.
@@ -1142,6 +1290,7 @@ impl App {
         // not done by then is accounted for at the next start (N25). A batch
         // ends with the album in hand.
         self.0.batches.stop(None);
+        self.0.cover_runner.quit();
         let deadline = std::time::Instant::now() + SHUTDOWN_SAVE_WAIT;
         while self
             .0
@@ -1159,6 +1308,12 @@ impl App {
                 break;
             }
             std::thread::sleep(Duration::from_millis(20));
+        }
+        if !self.0.cover_runner.stop_within(SHUTDOWN_SWEEP_WAIT) {
+            self.0.log.warn(
+                SHUTDOWN_TARGET,
+                "a cover run is still writing; closing without waiting for it",
+            );
         }
         self.0
             .net_cancel

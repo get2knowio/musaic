@@ -10,9 +10,11 @@ rust-version.workspace = true
 musaic-log = { path = "../musaic-log" }
 musaic-core = { path = "../musaic-core" }
 musaic-scan = { path = "../musaic-scan" }
+thiserror.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 jpeg-encoder = "0.7"
 same-file = "1"
+sha2 = "0.11"
 
 # Extended attributes carried over when a save rewrites the file
 # (src/preserve.rs). Windows has no xattrs; its alternate data streams are
@@ -24,7 +26,6 @@ xattr = "1.6"
 musaic-testdata = { path = "../musaic-testdata" }
 base64 = "0.23"
 serde_json = "1"
-sha2 = "0.11"
 tempfile = "3"
 
 [lints]

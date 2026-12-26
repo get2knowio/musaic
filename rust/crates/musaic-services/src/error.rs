@@ -22,6 +22,8 @@ pub enum Subject {
     Batch,
     /// A run of the automation rule.
     AutomationRun,
+    /// A list or run of the cover rule, or an album of one.
+    CoverRun,
 }
 
 /// Which "no library" it is.
@@ -108,6 +110,9 @@ pub enum Details {
     /// Why the automation rule's consent or a run of it was not changed
     /// (spec 020), as a code.
     Automation { reason: &'static str },
+    /// Why the cover rule's consent, a list or a restore of it was not
+    /// changed (spec 021), as a code.
+    CoverRule { reason: &'static str },
 }
 
 /// An operation's failure. Every variant carries `message`, a plain sentence

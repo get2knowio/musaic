@@ -10,6 +10,7 @@ pub mod apply;
 pub mod automation;
 pub mod batches;
 pub mod checks;
+pub mod cover_rule;
 pub mod database;
 pub mod editions;
 pub mod error;
@@ -73,6 +74,9 @@ impl Ops {
     }
     pub fn automation(&self) -> automation::Automation<'_> {
         automation::Automation { app: &self.app }
+    }
+    pub fn cover_rule(&self) -> cover_rule::CoverRule<'_> {
+        cover_rule::CoverRule { app: &self.app }
     }
     pub fn research(&self) -> research::Research<'_> {
         research::Research { app: &self.app }

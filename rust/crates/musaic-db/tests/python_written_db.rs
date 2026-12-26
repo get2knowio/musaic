@@ -566,6 +566,7 @@ fn delegation_tables(conn: &Connection) -> Vec<(String, i64)> {
         .chain(delegation_schema::V28_OBJECTS)
         .chain(delegation_schema::V29_OBJECTS)
         .chain(delegation_schema::V30_OBJECTS)
+        .chain(delegation_schema::V31_OBJECTS)
         .filter(|(ty, name, _)| *ty == "table" && *name != "research_history")
         .map(|(_, table, _)| {
             let expected = match *table {
@@ -738,6 +739,7 @@ fn v20_is_migrated_to_current_without_a_backup() {
         let c = db.connection();
         c.execute_batch(
             "DROP TABLE research_history; DROP TABLE local_attempts;
+             DROP TABLE cover_run_albums; DROP TABLE cover_runs;
              DROP TABLE automation_decisions; DROP TABLE automation_runs;
              DROP TABLE release_confirmations;
              DROP TABLE scan_dispatches;

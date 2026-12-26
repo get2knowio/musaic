@@ -4,9 +4,10 @@
  */
 import { scanResearchSentence } from "@/lib/afterScanWords";
 import { scanAutomationSentence } from "@/lib/automationWords";
+import { scanCoversSentence } from "@/lib/coverWords";
 import type { ScanActivity } from "@/lib/scanActivity";
 import { countsText, scanTime } from "@/lib/scanSummary";
-import type { ScanAutomation, ScanCheckState, ScanRecordInfo, ScanResearch } from "@/lib/types";
+import type { ScanAutomation, ScanCheckState, ScanCovers, ScanRecordInfo, ScanResearch } from "@/lib/types";
 
 export type ScanStatusKind =
   | "none"
@@ -33,6 +34,8 @@ export interface ShownScanStatus {
   reviewNew?: { id: string; count: number } | null;
   /** The scan whose incomplete checks can be run again. */
   retry?: string | null;
+  /** The covers list of the scan that waits to be approved (spec 021). */
+  coverList?: string | null;
   /** The scans that Dismiss dismisses: every one the status names. */
   dismissIds?: string[];
   /** What is announced once; the counts may move under it. */
@@ -55,6 +58,8 @@ export interface ScanFound {
   researchWaiting?: number;
   /** The automation rule's run of the scan (spec 020). */
   automation?: ScanAutomation | null;
+  /** The cover rule's list of the scan (spec 021). */
+  covers?: ScanCovers | null;
 }
 
 export interface ScanStatusInput {
@@ -159,6 +164,7 @@ function fromRecord(input: ScanStatusInput, found: ScanFound): ShownScanStatus {
     running ? "Checks are still running for the new albums, so the count is not final." : null,
     incomplete ? `Could not finish: ${found.unfinished.join(", ")}.` : null,
     scanAutomationSentence(found.automation),
+    scanCoversSentence(found.covers),
     scanResearchSentence(found.research, found.researchWaiting),
     waits,
   ]
@@ -174,6 +180,8 @@ function fromRecord(input: ScanStatusInput, found: ScanFound): ShownScanStatus {
     // The albums it opens: those with something to review.
     reviewNew: !scan.firstScan && found.needReview ? { id: scan.id, count: found.needReview } : null,
     retry: incomplete ? scan.id : null,
+    coverList:
+      found.covers?.state === "awaiting_approval" && found.covers.eligible > 0 ? found.covers.runId : null,
     dismissIds: later ? [scan.id, found.latestId] : [scan.id],
     announceKey: `scan:${found.latestId}:${found.state}`,
   };

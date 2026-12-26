@@ -39,6 +39,12 @@ import type {
   AutomationRun,
   AutomationRunDetail,
   AutomationStatus,
+  CoverRestored,
+  CoverRulePreview,
+  CoverRuleStatus,
+  CoverRun,
+  CoverRunDetail,
+  CoverScope,
   RunNowScope,
 } from "./types";
 import type { ReviewSnapshot } from "./reviewSnapshot";
@@ -1637,4 +1643,77 @@ export function approveRunNow(id: string, digest: string): Promise<AutomationRun
 
 export function cancelRunNow(id: string): Promise<AutomationRun> {
   return request(`/api/automation/runs/${encodeURIComponent(id)}/cancel`, { method: "POST" });
+}
+
+// --- The cover rule (spec 021) ---
+
+const COVER_RULE = "/api/cover-rule";
+const coverRun = (id: string) => `${COVER_RULE}/runs/${encodeURIComponent(id)}`;
+const coverAlbum = (id: string, album: string) => `${coverRun(id)}/albums/${encodeURIComponent(album)}`;
+const posted = (body?: unknown): RequestInit =>
+  body === undefined ? { method: "POST" } : { method: "POST", body: JSON.stringify(body) };
+
+export function getCoverRuleStatus(signal?: AbortSignal): Promise<CoverRuleStatus> {
+  return request(COVER_RULE, { signal });
+}
+
+export function getCoverRulePreview(signal?: AbortSignal): Promise<CoverRulePreview> {
+  return request(`${COVER_RULE}/preview`, { signal });
+}
+
+export function activateCoverRule(digest: string): Promise<CoverRuleStatus> {
+  return request(`${COVER_RULE}/activate`, posted({ digest }));
+}
+
+export function pauseCoverRule(): Promise<CoverRuleStatus> {
+  return request(`${COVER_RULE}/pause`, posted());
+}
+
+export function resumeCoverRule(): Promise<CoverRuleStatus> {
+  return request(`${COVER_RULE}/resume`, posted());
+}
+
+export function deactivateCoverRule(): Promise<CoverRuleStatus> {
+  return request(`${COVER_RULE}/deactivate`, posted());
+}
+
+export function getCoverRuns(signal?: AbortSignal): Promise<{ runs: CoverRun[] }> {
+  return request(`${COVER_RULE}/runs`, { signal });
+}
+
+export function getCoverRun(id: string, signal?: AbortSignal): Promise<CoverRunDetail> {
+  return request(coverRun(id), { signal });
+}
+
+export function prepareCoverList(scope: CoverScope): Promise<CoverRunDetail> {
+  return request(`${COVER_RULE}/prepare`, posted({ scope }));
+}
+
+export function approveCoverList(id: string, digest: string, albums?: string[]): Promise<CoverRun> {
+  return request(`${coverRun(id)}/approve`, posted(albums ? { digest, albums } : { digest }));
+}
+
+export function cancelCoverList(id: string): Promise<CoverRun> {
+  return request(`${coverRun(id)}/cancel`, posted());
+}
+
+export function stopCoverRun(id: string): Promise<CoverRun> {
+  return request(`${coverRun(id)}/stop`, posted());
+}
+
+export function keepCoverAlbum(id: string, album: string): Promise<CoverRun> {
+  return request(`${coverAlbum(id, album)}/keep`, posted());
+}
+
+export function restoreCoverAlbum(id: string, album: string): Promise<CoverRestored> {
+  return request(`${coverAlbum(id, album)}/restore`, posted());
+}
+
+export function discardCoverRecovery(id: string): Promise<CoverRun> {
+  return request(`${coverRun(id)}/discard-recovery`, posted({ confirm: true }));
+}
+
+/** The kept image of a listed album: what would be, or was, embedded. */
+export function coverImageUrl(id: string, album: string): string {
+  return `${coverAlbum(id, album)}/image`;
 }

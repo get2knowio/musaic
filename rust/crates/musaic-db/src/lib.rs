@@ -20,8 +20,10 @@ pub mod albums;
 pub mod automation_runs;
 pub mod backup;
 pub mod check_inputs;
+pub mod cover_runs;
 pub mod delegated_work;
 pub mod delegation_events;
+mod file;
 pub mod findings;
 pub mod fingerprints_ext;
 pub mod local_attempts;
@@ -56,7 +58,7 @@ pub use musaic_core::album_id;
 pub use python_chain::OLDEST_SCHEMA_VERSION;
 
 /// Schema version this build reads and writes.
-pub const SCHEMA_VERSION: i64 = 30;
+pub const SCHEMA_VERSION: i64 = 31;
 /// Last schema version written by the Python app.
 pub const PYTHON_SCHEMA_VERSION: i64 = 16;
 
@@ -133,10 +135,23 @@ pub fn configure_connection(conn: &Connection) -> Result<()> {
 /// database once with [`Db::open`] / [`Db::open_or_create`] first, which
 /// leaves it in WAL mode. Other crates that need their own connection (worker
 /// threads, background pools) should use this rather than `Connection::open`.
+/// It never creates the file, and while a restore replaces it, it waits for
+/// that alone (`file.rs`): not for the rest of the restore.
 pub fn open_connection(path: impl AsRef<Path>) -> Result<Connection> {
-    let conn = Connection::open(path.as_ref())?;
+    let path = path.as_ref();
+    let _opening = file::opening(path);
+    let conn = open_existing(path)?;
     configure_connection(&conn)?;
     Ok(conn)
+}
+
+/// `Connection::open` without its flag to create a file that is not there.
+fn open_existing(path: &Path) -> Result<Connection> {
+    use rusqlite::OpenFlags;
+    Ok(Connection::open_with_flags(
+        path,
+        OpenFlags::default() & !OpenFlags::SQLITE_OPEN_CREATE,
+    )?)
 }
 
 /// What [`checkpoint_on_close`] found.
@@ -165,6 +180,7 @@ pub fn checkpoint_on_close(
     busy_timeout: Duration,
 ) -> Result<CloseCheckpoint> {
     let path = path.as_ref();
+    let _opening = file::opening(path);
     if !path.is_file() {
         return Ok(CloseCheckpoint::NoDatabase);
     }
@@ -252,8 +268,14 @@ impl Db {
     /// out then has [`configure_connection`]'s state. A refused
     /// file is not touched.
     pub fn open(path: impl AsRef<Path>) -> Result<(Self, Opened)> {
-        let path = path.as_ref().to_path_buf();
-        let mut conn = Connection::open(&path)?;
+        let _opening = file::opening(path.as_ref());
+        Self::open_held(path.as_ref())
+    }
+
+    /// [`Db::open`] for a caller that keeps a replacement of the file out.
+    fn open_held(path: &Path) -> Result<(Self, Opened)> {
+        let path = path.to_path_buf();
+        let mut conn = open_existing(&path)?;
         configure_connection(&conn)?;
         let found = schema_version(&conn, &path)?;
         let opened = if found > SCHEMA_VERSION {
@@ -299,13 +321,14 @@ impl Db {
     /// refused with [`Error::NotALibrary`]).
     pub fn open_or_create(path: impl AsRef<Path>) -> Result<(Self, Opened)> {
         let path = path.as_ref().to_path_buf();
+        let _opening = file::opening(&path);
         let fresh = match std::fs::metadata(&path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
             Err(e) => return Err(e.into()),
             Ok(m) => m.len() == 0 || is_blank(&path)?,
         };
         if !fresh {
-            return Self::open(&path);
+            return Self::open_held(&path);
         }
         let mut conn = Connection::open(&path)?;
         configure_connection(&conn)?;

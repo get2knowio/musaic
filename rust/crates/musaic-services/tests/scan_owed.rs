@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use common::{connect, flac_bytes, fresh_db, recording_bus};
 use musaic_db::automation_runs::{self, RunState, ScanRunOwed, SkipReason as RunSkip};
+use musaic_db::cover_runs::{self, CoverRunOwed, RunState as CoverState, SkipReason as CoverSkip};
 use musaic_db::scan_commits::{self, Origin};
 use musaic_db::scan_dispatches::{self, Dispatch, Research, SkipReason, State};
 use musaic_events::{Bus, Event};
@@ -47,6 +48,8 @@ struct World {
     asked: Arc<AtomicUsize>,
     /// What the rule's hook would answer now.
     rule: Arc<Mutex<Option<ScanRunOwed>>>,
+    /// What the cover rule's hook would answer now.
+    covers: Arc<Mutex<Option<CoverRunOwed>>>,
 }
 
 impl World {
@@ -70,6 +73,7 @@ impl World {
             consent: Arc::new(Mutex::new(on("c1"))),
             asked: Arc::default(),
             rule: Arc::default(),
+            covers: Arc::default(),
         }
     }
 
@@ -85,6 +89,8 @@ impl World {
         }));
         let rule = self.rule.clone();
         svc.set_automation_owed(Arc::new(move |_| rule.lock().unwrap().clone()));
+        let covers = self.covers.clone();
+        svc.set_covers_owed(Arc::new(move |_| covers.lock().unwrap().clone()));
         svc
     }
 
@@ -472,4 +478,106 @@ fn the_run_is_owed_whatever_research_says() {
     w.scan();
     assert_eq!(w.row(), skipped(SkipReason::Off));
     assert_eq!(w.run_of_newest(), Some((RunState::Owed, None, 1)));
+}
+
+// -- the cover rule (spec 021) -------------------------------------------
+
+fn covers(paused: bool) -> Option<CoverRunOwed> {
+    Some(CoverRunOwed {
+        consent_id: "k1".into(),
+        skipped: paused.then_some(CoverSkip::Paused),
+    })
+}
+
+impl World {
+    fn set_covers(&self, covers: Option<CoverRunOwed>) {
+        *self.covers.lock().unwrap() = covers;
+    }
+
+    /// The newest record's cover run: state, reason and how many albums it
+    /// lists undecided.
+    fn cover_run_of_newest(&self) -> Option<(CoverState, Option<CoverSkip>, usize)> {
+        let c = self.conn();
+        let record = scan_commits::list(&c).unwrap().remove(0);
+        let run = cover_runs::for_scan(&c, &record.id).unwrap()?;
+        let pending = cover_runs::albums(&c, &run.id)
+            .unwrap()
+            .iter()
+            .filter(|a| a.outcome.is_none() && a.album_id.is_some())
+            .count();
+        Some((run.state, run.reason, pending))
+    }
+}
+
+#[test]
+fn an_active_cover_rule_owes_one_run_for_a_scan_with_new_albums() {
+    let w = World::new(3);
+    w.set_covers(covers(false));
+    w.scan();
+    assert_eq!(w.cover_run_of_newest(), Some((CoverState::Owed, None, 3)));
+    assert_eq!(w.count("cover_runs"), 1);
+    assert_eq!(w.count("automation_runs"), 0);
+
+    // The run and its albums are written with the record, or nothing is.
+    build(&w.lib, 5);
+    w.conn()
+        .execute_batch(
+            "CREATE TRIGGER stop BEFORE INSERT ON cover_run_albums
+             BEGIN SELECT RAISE(ABORT, 'injected'); END",
+        )
+        .unwrap();
+    assert_eq!(w.run(&w.service(), Origin::Desktop, None), "error");
+    assert_eq!((w.count("scan_commits"), w.count("cover_runs")), (1, 1));
+}
+
+#[test]
+fn a_scan_without_new_albums_owes_no_cover_run() {
+    let w = World::new(2);
+    w.scan();
+    w.set_covers(covers(false));
+    w.scan();
+    assert_eq!(w.count("cover_runs"), 0);
+}
+
+#[test]
+fn a_paused_cover_rule_records_the_run_as_skipped() {
+    let w = World::new(2);
+    w.set_covers(covers(true));
+    w.scan();
+    assert_eq!(
+        w.cover_run_of_newest(),
+        Some((CoverState::Skipped, Some(CoverSkip::Paused), 0))
+    );
+}
+
+#[test]
+fn an_interrupted_scan_owes_no_cover_run() {
+    let w = World::new(12);
+    w.scan();
+    build(&w.lib, 20);
+    w.set_covers(covers(false));
+    for i in 0..6 {
+        std::fs::remove_dir_all(w.lib.join(dir_name(i))).unwrap();
+    }
+    assert_eq!(w.run(&w.service(), Origin::Desktop, None), "aborted");
+    assert_eq!(w.count("cover_runs"), 0);
+}
+
+#[test]
+fn an_assistants_scan_owes_no_cover_run() {
+    let w = World::new(1);
+    w.set_covers(covers(false));
+    assert_eq!(w.run(&w.service(), Origin::Assistant, None), "done");
+    assert_eq!(w.count("cover_runs"), 0);
+}
+
+#[test]
+fn both_rules_owe_their_own_run() {
+    let w = World::new(2);
+    w.set_rule(rule(false));
+    w.set_covers(covers(false));
+    w.scan();
+    assert_eq!((w.count("automation_runs"), w.count("cover_runs")), (1, 1));
+    assert_eq!(w.run_of_newest(), Some((RunState::Owed, None, 2)));
+    assert_eq!(w.cover_run_of_newest(), Some((CoverState::Owed, None, 2)));
 }

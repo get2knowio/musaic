@@ -4,6 +4,7 @@ pub mod analyze;
 pub mod automation;
 pub mod batches;
 pub mod checks;
+pub mod cover_rule;
 pub mod editions;
 pub mod fixes;
 pub mod jobs;

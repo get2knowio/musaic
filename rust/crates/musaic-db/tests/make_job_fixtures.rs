@@ -929,3 +929,209 @@ fn make_v29_automation_fixture() {
     .unwrap();
     save(&conn, "v29-matches.db");
 }
+
+/// `v30-rules.db`: a v30 database for the cover-rule upgrade tests (spec
+/// 021): albums in each state a match can be in (none, a chosen release
+/// confirmed by the collector and by the release rule, a Missing one), scan
+/// records with dispatches, a run of the release rule in every state of both
+/// kinds, a decision of every outcome and a research request in each state.
+#[test]
+#[ignore = "regenerates rust/testdata/db/v30-rules.db; only while the build's schema is v30"]
+fn make_v30_cover_fixture() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = fresh_v16(&dir.path().join("v30.db"));
+    musaic_db::migrate::upgrade_to(&mut conn, 30).unwrap();
+    conn.execute(
+        "INSERT OR IGNORE INTO libraries(path, scanned_at) VALUES (?1, '2026-01-01T00:00:00Z')",
+        [LIBRARY],
+    )
+    .unwrap();
+    let epoch: String = conn
+        .query_row("SELECT epoch FROM library_epoch", [], |r| r.get(0))
+        .unwrap();
+    let group = "11111111-1111-4111-8111-111111111111";
+    let release = "22222222-2222-4222-8222-222222222222";
+    // (number, name, release chosen, missing since)
+    let albums: [(u32, &str, bool, Option<&str>); 6] = [
+        (1, "No Match", false, None),
+        (2, "Collector Confirmed", true, None),
+        (3, "Rule Confirmed", true, None),
+        (4, "Chosen Unrecorded", true, None),
+        (5, "Undecided", false, None),
+        (6, "Missing", true, Some("2026-02-01T00:00:00Z")),
+    ];
+    for (n, name, chosen, missing) in albums {
+        let dir_name = format!("Synthetic Artist - {name} [FLAC]");
+        conn.execute(
+            "INSERT INTO albums(id, library_path, path, dir_name, title, artist, track_count,
+                 mb_release_group_mbid, mb_release_mbid, mb_anchor_chosen, missing_since)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'Synthetic Artist', 2, ?6, ?7, ?8, ?9)",
+            params![
+                format!("f00000000000000{n}"),
+                LIBRARY,
+                format!("{LIBRARY}/{dir_name}"),
+                dir_name,
+                name,
+                chosen.then_some(group),
+                chosen.then_some(release),
+                chosen,
+                missing,
+            ],
+        )
+        .unwrap();
+    }
+    for (album, by, rule) in [
+        (2, "collector", None),
+        (3, "rule", Some("confirm-unique-release")),
+        (6, "collector", None),
+    ] {
+        conn.execute(
+            "INSERT INTO release_confirmations(album_id, release_mbid, release_group_mbid,
+                 confirmed_by, rule_id, confirmed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, '2026-01-03T00:00:00Z')",
+            params![format!("f00000000000000{album}"), release, group, by, rule],
+        )
+        .unwrap();
+    }
+    for (seq, id, dispatch) in [
+        (1, "scan-owed", Some("owed")),
+        (2, "scan-running", Some("done")),
+        (3, "scan-done", Some("skipped")),
+        (4, "scan-skipped", None),
+    ] {
+        conn.execute(
+            "INSERT INTO scan_commits(seq, id, library_path, library_epoch, committed_at,
+                 first_scan, album_count, new_count, changed_count, returned_count,
+                 missing_count, last_check_run_id)
+             VALUES (?1, ?2, ?3, ?4, '2026-01-02T00:00:00Z', 0, 6, 1, 0, 0, 0, 0)",
+            params![seq, id, LIBRARY, epoch],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO scan_commit_albums(scan_id, album_id, kind)
+             VALUES (?1, 'f000000000000005', 'new')",
+            [id],
+        )
+        .unwrap();
+        if let Some(state) = dispatch {
+            conn.execute(
+                "INSERT INTO scan_dispatches(scan_id, state, reason, consent_id, updated_at)
+                 VALUES (?1, ?2, ?3, 'synthetic-consent', '2026-01-02T00:00:00Z')",
+                params![id, state, (state == "skipped").then_some("off")],
+            )
+            .unwrap();
+        }
+    }
+    let runs: [(&str, &str, Option<&str>, &str); 10] = [
+        ("run-scan-owed", "scan", Some("scan-owed"), "owed"),
+        ("run-scan-running", "scan", Some("scan-running"), "running"),
+        ("run-scan-done", "scan", Some("scan-done"), "done"),
+        ("run-scan-skipped", "scan", Some("scan-skipped"), "skipped"),
+        ("run-now-evaluating", "run_now", None, "evaluating"),
+        ("run-now-awaiting", "run_now", None, "awaiting_approval"),
+        ("run-now-running", "run_now", None, "running"),
+        ("run-now-done", "run_now", None, "done"),
+        ("run-now-cancelled", "run_now", None, "cancelled"),
+        ("run-now-interrupted", "run_now", None, "interrupted"),
+    ];
+    for (id, kind, scan, state) in runs {
+        let finished = matches!(state, "done" | "skipped" | "cancelled" | "interrupted");
+        conn.execute(
+            "INSERT INTO automation_runs(id, kind, scan_id, scope, consent_id, rule_id,
+                 library_path, library_epoch, state, reason, list_digest, created_at,
+                 updated_at, ended_at)
+             VALUES (?1, ?2, ?3, ?4, 'synthetic-consent', 'confirm-unique-release', ?5, ?6, ?7,
+                 ?8, ?9, '2026-01-02T00:00:00Z', '2026-01-02T00:00:00Z', ?10)",
+            params![
+                id,
+                kind,
+                scan,
+                (kind == "run_now").then_some("library"),
+                LIBRARY,
+                epoch,
+                state,
+                (state == "skipped").then_some("paused"),
+                (state == "awaiting_approval").then_some("synthetic-list-digest"),
+                finished.then_some("2026-01-02T00:00:00Z"),
+            ],
+        )
+        .unwrap();
+    }
+    for (i, outcome) in [
+        None,
+        Some("confirmed"),
+        Some("would_confirm"),
+        Some("not_unique"),
+        Some("incomplete"),
+        Some("no_fit"),
+        Some("excluded"),
+        Some("gone"),
+        Some("could_not_evaluate"),
+        Some("changed"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // Spread over runs; one album a run.
+        let run = runs[i].0;
+        let album = (outcome != Some("gone")).then(|| format!("f00000000000000{}", i % 5 + 1));
+        conn.execute(
+            "INSERT INTO automation_decisions(id, run_id, album_id, title, artist, outcome,
+                 tries, refreshed, decided_at)
+             VALUES (?1, ?2, ?3, 'Synthetic', 'Synthetic Artist', ?4, 0, 0, ?5)",
+            params![
+                format!("decision-{i}"),
+                run,
+                album,
+                outcome,
+                outcome.map(|_| "2026-01-02T00:00:00Z"),
+            ],
+        )
+        .unwrap();
+    }
+    for (i, state) in [
+        "queued",
+        "claimed",
+        "running",
+        "awaiting_review",
+        "applied",
+        "discarded",
+        "failed",
+        "cancelled",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let n = i + 1;
+        let leased = matches!(state, "claimed" | "running");
+        conn.execute(
+            "INSERT INTO delegated_work(id, group_id, kind, album_id, library_epoch,
+                 base_revision, state, input_json, input_digest, created_at, updated_at,
+                 available_at, principal_id, lease_token_hash, lease_expires_at, attempts,
+                 max_attempts, attempt_digest, question_digest)
+             VALUES (?1, ?1, 'metadata.identify', ?2, ?3, 'rev', ?4, '{}', ?5, 1000, 1000, 1000,
+                 ?6, ?7, ?8, 0, 3, ?9, ?10)",
+            params![
+                format!("work-{n}"),
+                format!("f00000000000000{}", i % 5 + 1),
+                epoch,
+                state,
+                format!("digest-{n}"),
+                leased.then_some("p_both"),
+                leased.then_some("hash"),
+                leased.then_some(4_000_000_000_000_i64),
+                format!("attempt-{n}"),
+                format!("question-{n}"),
+            ],
+        )
+        .unwrap();
+    }
+    conn.execute(
+        "INSERT INTO agent_pairings(id, name, scopes, secret_fingerprint, created_at)
+         VALUES ('p_both', 'p_both', '[\"library.read\",\"proposal.submit\"]', 'synthetic',
+             '2026-01-01T00:00:00Z')",
+        [],
+    )
+    .unwrap();
+    save(&conn, "v30-rules.db");
+}

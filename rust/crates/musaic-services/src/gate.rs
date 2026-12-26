@@ -48,9 +48,14 @@ pub const RESTORE_REFUSED: &str = "Cannot restore the database while a scan, che
 /// 409 detail when work is refused because a restore is running.
 pub const WORK_REFUSED: &str = "A database restore is in progress. Try again when it finishes.";
 
-/// The database file's lock: a restore replaces the file and takes it for
-/// writing; every other database user takes it for reading (a poisoned lock
-/// is used as is). Held by musaic-app's `App` as `db_gate`.
+/// The lock of a restore over the database: held for writing from before the
+/// file is replaced until what follows from it is done (the scrub, the lapses
+/// of the consents). Who reads for longer than one operation, or must not see
+/// the state in between, takes it for reading (a poisoned lock is used as is).
+/// Most readers do not: that no connection is opened while the file itself is
+/// replaced is `musaic_db::open_connection`'s own doing, for everybody. Not
+/// reentrant, and taken before a consent's lock. Held by musaic-app's `App` as
+/// `db_gate`.
 pub type DbGate = RwLock<()>;
 
 /// What a [`WorkGuard`] is held for (the desktop shell names the work a
@@ -123,11 +128,17 @@ pub struct DeferredRerun {
 /// were refused during the restore.
 pub type AfterRestore = Arc<dyn Fn(DeferredRerun) + Send + Sync>;
 
+/// Whether an album is in between because of an unfinished cover write (spec
+/// 021): a record that outlives the process, unlike an [`AlbumSlot`]. No
+/// other writer may take such an album, after a restart too.
+pub type CoverHeld = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 /// The gate. Shared through an `Arc` so guards can outlive the request.
 #[derive(Default)]
 pub struct WorkGate {
     state: Mutex<State>,
     after_restore: OnceLock<AfterRestore>,
+    cover_held: OnceLock<CoverHeld>,
 }
 
 impl std::fmt::Debug for WorkGate {
@@ -253,9 +264,31 @@ impl WorkGate {
         ids.iter().any(|id| s.albums.contains(*id))
     }
 
+    /// The hook [`album_slot`](Self::album_slot) asks about unfinished cover
+    /// writes. Set once (later calls are ignored).
+    pub fn set_cover_held(&self, hook: CoverHeld) {
+        let _ = self.cover_held.set(hook);
+    }
+
     /// The writer's place for every one of `ids`, or for none of them when
-    /// one already has a writer.
+    /// one already has a writer or is held by an unfinished cover write.
     pub fn album_slot(self: &Arc<Self>, ids: &[&str]) -> Option<AlbumSlot> {
+        let slot = self.cover_album_slot(ids)?;
+        // Asked with the place taken: a cover write that ends in between would
+        // otherwise leave the album held and let this writer in. Not under the
+        // lock: the hook reads records and folders.
+        if let Some(held) = self.cover_held.get()
+            && ids.iter().any(|id| held(id))
+        {
+            return None;
+        }
+        Some(slot)
+    }
+
+    /// [`album_slot`](Self::album_slot) for what may act on an album an
+    /// unfinished cover write holds: that write's run, its reconciliation, a
+    /// restore, "keep as it is", and the removal of the album.
+    pub fn cover_album_slot(self: &Arc<Self>, ids: &[&str]) -> Option<AlbumSlot> {
         let mut s = self.lock();
         if ids.iter().any(|id| s.albums.contains(*id)) {
             return None;
@@ -410,6 +443,21 @@ mod tests {
         assert!(g.begin(WorkKind::QuickFixAll).is_err());
         drop(rg);
         assert_eq!(g.snapshot(), (0, false));
+    }
+
+    // A cover write that becomes partly done as another writer asks: the
+    // question is asked with the place taken, so nothing can finish between.
+    #[test]
+    fn a_held_album_is_asked_about_with_its_place_taken() {
+        let g = WorkGate::new();
+        let weak = Arc::downgrade(&g);
+        g.set_cover_held(Arc::new(move |id| {
+            assert!(weak.upgrade().unwrap().has_writer(&[id]));
+            id == "held"
+        }));
+        assert!(g.album_slot(&["held"]).is_none());
+        assert!(!g.album_held("held"), "the place is given back");
+        assert!(g.album_slot(&["free"]).is_some());
     }
 
     // One writer per album: all the asked albums or none, freed on drop.

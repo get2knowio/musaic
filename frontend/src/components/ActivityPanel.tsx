@@ -24,6 +24,8 @@ import { AlbumSavesSection } from "@/components/AlbumSaves";
 import { ResultsList, RunOutcome } from "@/components/BulkQuickFixDialog";
 import AutomationRuns from "@/components/AutomationRuns";
 import AutomationRunNowDialog from "@/components/AutomationRunNowDialog";
+import CoverListDialog from "@/components/CoverListDialog";
+import CoverRuns from "@/components/CoverRuns";
 import { ResearchBatchEntry } from "@/components/ResearchBatch";
 import { useResearchBatches } from "@/hooks/useResearchBatches";
 import { useReviewSnapshot } from "@/hooks/useReviewSnapshot";
@@ -53,8 +55,10 @@ import { clearFinishedBulkRuns, stopBulkRun, type BulkRun } from "@/lib/bulkRuns
 import { useCancelWaitingAfterScan } from "@/hooks/useResearchAfterScan";
 import { useScanRecords } from "@/hooks/useScanRecords";
 import { useAutomationStatus } from "@/hooks/useAutomation";
+import { useCoverRuleStatus } from "@/hooks/useCoverRule";
 import { scanResearchText } from "@/lib/afterScanWords";
 import { scanAutomationSentence } from "@/lib/automationWords";
+import { scanCoversSentence } from "@/lib/coverWords";
 import { countsText, scanTime } from "@/lib/scanSummary";
 import { reviewUrl } from "@/lib/reviewLinks";
 import { cancelRunningScan, isScanActive } from "@/lib/scanActivity";
@@ -154,7 +158,7 @@ export default function ActivityPanel() {
             </Dialog.Close>
           </div>
           <Dialog.Description className="sr-only">
-            Batches, album saves, scans, background checks, fingerprinting, bulk fixes and research requests. Press Escape to close.
+            Batches, album saves, scans, cover lists, background checks, fingerprinting, bulk fixes and research requests. Press Escape to close.
           </Dialog.Description>
           <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-3">
             <ActivityBody onNavigate={onNavigate} markedJob={panel.job} />
@@ -174,6 +178,7 @@ function ActivityBody({ onNavigate, markedJob }: { onNavigate: () => void; marke
       <ScanCard summary={a.scan.summary} active={isScanActive(a.scan.data.phase)} phase={a.scan.data.phase} missing={a.scan.data.markedMissing} onNavigate={onNavigate} />
       <RecentScans onNavigate={onNavigate} />
       <AutomationRuns onNavigate={onNavigate} />
+      <CoverRuns onNavigate={onNavigate} />
       {a.bulk.length > 0 && <BulkSection runs={a.bulk} onNavigate={onNavigate} />}
       <Card id="checks" title="Background checks" summary={a.sweep.summary}>
         {a.sweep.summary.state === "completed" && (
@@ -407,6 +412,9 @@ function RecentScan({
   const rule = scanAutomationSentence(r.automation);
   const active = useAutomationStatus().data?.status === "active";
   const [running, setRunning] = useState(false);
+  const covers = scanCoversSentence(r.coverRule);
+  const coversOn = useCoverRuleStatus().data?.state === "active";
+  const [listing, setListing] = useState<{ runId: string | null } | null>(null);
   const batches = useResearchBatches().data;
   const batch = (Array.isArray(batches) ? batches : []).find((b) => b.batchId === r.research?.batchId);
   const waiting = batch?.counts.queued ?? 0;
@@ -439,6 +447,23 @@ function RecentScan({
         </Link>
       )}
       {rule && <span className="basis-full break-words">{rule}</span>}
+      {covers && <span className="basis-full break-words">{covers}</span>}
+      {r.coverRule?.state === "awaiting_approval" && r.coverRule.eligible > 0 && (
+        <button type="button" className={QUIET_BUTTON} onClick={() => setListing({ runId: r.coverRule!.runId })}>
+          Review the covers list…<span className="sr-only"> of the scan of {scanTime(r.committedAt)}</span>
+        </button>
+      )}
+      {coversOn && r.current && r.counts.new > 0 && !r.coverRule && (
+        <button type="button" className={QUIET_BUTTON} onClick={() => setListing({ runId: null })}>
+          Prepare covers for these…<span className="sr-only"> new albums of the scan of {scanTime(r.committedAt)}</span>
+        </button>
+      )}
+      <CoverListDialog
+        open={listing !== null}
+        runId={listing?.runId ?? null}
+        scope={{ scan: r.id }}
+        onClose={() => setListing(null)}
+      />
       {research && <span className="basis-full break-words">{research}</span>}
       {active && r.current && r.counts.new > 0 && (
         <button type="button" className={QUIET_BUTTON} onClick={() => setRunning(true)}>

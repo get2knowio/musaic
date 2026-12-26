@@ -1082,6 +1082,26 @@ describe("recent scans (spec 018)", () => {
     localStorage.clear();
   });
 
+  it("says how a scan's covers list stands and opens it (spec 021)", async () => {
+    stubFetch((url) =>
+      url === "/api/scan/records"
+        ? json({
+            records: [
+              scanned("s1", {
+                coverRule: { runId: "c1", state: "awaiting_approval", eligible: 1, written: 0, leftOut: 1 },
+              }),
+            ],
+          })
+        : undefined,
+    );
+    renderApp("/review");
+    act(() => openActivityPanel());
+    const list = await screen.findByRole("list", { name: "Recent scans" });
+    expect(list).toHaveTextContent("1 new album is ready for a cover and 1 was left out.");
+    fireEvent.click(within(list).getByRole("button", { name: /Review the covers list/ }));
+    expect(await screen.findByRole("dialog", { name: "Add missing covers" })).toBeVisible();
+  });
+
   it("the scan card counts from the record the scan wrote", () => {
     let s = reduceScan(IDLE_SCAN, { type: "album", album: { _status: "fresh" } as never }, 1);
     s = reduceScan(s, { type: "done", count: 9, marked_missing_count: 1, scanned_at: "x", scan_id: "s", new_count: 3, changed_count: 0 }, 2);

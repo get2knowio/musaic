@@ -294,6 +294,7 @@ fn is_rerun_finished(ev: &Event) -> bool {
             | EventKind::AlbumBatchChanged
             | EventKind::ScanResearchChanged
             | EventKind::AutomationChanged
+            | EventKind::CoverRuleChanged
     )
 }
 
