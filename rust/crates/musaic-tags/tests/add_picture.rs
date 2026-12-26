@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 
 use invented::{Flac, odd_layouts};
 use musaic_tags::FlacFile;
-use musaic_tags::add_picture::{AddError, commit, stage, stage_lead};
+use musaic_tags::add_picture::{AddError, commit, stage};
+#[cfg(unix)]
+use musaic_tags::add_picture::stage_lead;
 use musaic_tags::cover::front_picture_block;
 use musaic_tags::lead::{Lead, read_lead};
 use sha2::{Digest, Sha256};
@@ -217,6 +219,7 @@ fn an_edit_between_the_stage_and_the_commit_is_refused() {
 }
 
 /// Everything before the audio of a written file.
+#[cfg(unix)]
 fn lead_of(flac: &Flac, bytes: &[u8]) -> Vec<u8> {
     bytes[..bytes.len() - flac.audio.len()].to_vec()
 }
