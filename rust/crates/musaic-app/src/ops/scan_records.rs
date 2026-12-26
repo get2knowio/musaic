@@ -22,8 +22,10 @@ use musaic_services::scan_checks::{self, Conditions};
 pub use musaic_services::scan_checks::{CheckReason, CheckState, IncompleteCheck, ScanChecks};
 use rusqlite::Connection;
 
+use super::automation::{RunReason, Waiting as RunWaiting, waiting};
 use super::error::OpError;
 use super::scan::Scan;
+use crate::App;
 
 /// The automation rule's run of one scan (spec 020).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,14 +35,24 @@ pub struct ScanAutomation {
     pub confirmed: usize,
     /// Decided, and not confirmed.
     pub not_confirmed: usize,
+    /// Why it was skipped.
+    pub reason: Option<RunReason>,
+    /// What it waits for while unfinished.
+    pub waiting: Option<RunWaiting>,
 }
 
-fn automation_of(conn: &Connection, scan_id: &str) -> Result<Option<ScanAutomation>, OpError> {
+fn automation_of(
+    app: &App,
+    conn: &Connection,
+    scan_id: &str,
+) -> Result<Option<ScanAutomation>, OpError> {
     let Some(run) = automation_runs::for_scan(conn, scan_id)? else {
         return Ok(None);
     };
     let c = automation_runs::counts(conn, &run.id)?;
     Ok(Some(ScanAutomation {
+        waiting: waiting(app, conn, &run)?,
+        reason: run.reason,
         run_id: run.id,
         state: run.state,
         confirmed: c.confirmed,
@@ -202,7 +214,7 @@ impl Scan<'_> {
         let (checks, _) = self.checks_of(&conn, &record)?;
         Ok(Some(ScanSummary {
             research: scan_dispatches::get(&conn, &record.id)?,
-            automation: automation_of(&conn, &record.id)?,
+            automation: automation_of(self.app, &conn, &record.id)?,
             record,
             latest,
             checks,
@@ -222,7 +234,7 @@ impl Scan<'_> {
                 };
                 Ok(ListedScan {
                     research: scan_dispatches::get(&conn, &record.id)?,
-                    automation: automation_of(&conn, &record.id)?,
+                    automation: automation_of(self.app, &conn, &record.id)?,
                     record,
                     current,
                 })

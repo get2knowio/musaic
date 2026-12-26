@@ -143,3 +143,100 @@ routes and were not seen failing against their absence.
 - `automation_acceptance` and `automation_http` repeated 10 times; the acceptance,
   `automation_run_now` and `ops_automation` 4 more with 8 busy loops on 4 cores: no
   failure.
+
+## Phase 7: the UI
+
+Failing first: the new tests for the event refreshes, the scan's sentence, the three modes,
+the announcements and each settings state failed (24 tests), and the suites of
+`AutomationRuns`, `AutomationRuleDialog`, `AutomationRunNowDialog` and `automationWords`
+failed to import their module. The two tests of the ticks across modes in
+`AlbumChangesDialog` were not seen failing.
+
+`a_waiting_run_says_why` (`musaic-app`) did not compile first: no `Waiting`, no field
+`waiting`. It came with the UI, which must say why a run is waiting
+(`contracts/automation.md`).
+
+`useCleanupMode.test.tsx` changed on purpose: the disabled "automatic" choice is replaced
+by the third mode.
+
+## Phase 8: the real app
+
+`musaic-api` with the built UI in headless Chromium, on copies of generated albums, secrets
+in memory, offline, then the replay transport with the invented answers that
+`write_replay_folder` (`automation_acceptance.rs`, ignored) writes. Driven by script; no
+screenshot or script is kept.
+
+By keyboard in the page: choosing the third mode, the preview, activate, pause, resume,
+turn off, the lapses after a folder change, a mode change and a restore (the restore itself
+was asked over HTTP), the offline wording, the runs and their albums in Activity, and Run
+now from a recent scan and from the albums selected in Review (cancel and approve). Window
+sizes 1280 x 860, 720 x 480, 640 x 430 and 360 x 240 (the last two stand for 200% text),
+and root font size 200% on settings and Activity. Not every flow ran at every size. Focus
+rings and positions were read by the script, and a few screenshots looked at.
+
+Over HTTP, files hashed before and after: pause during a run of 60 albums (nothing decided
+while paused; each decided once after resume); the process killed mid-run and started again
+(60 decisions, 60 distinct); the six runs of three modes with research after scans off and
+on (confirmations only in Intelligent automation, the same with research on and off). With
+research on, the research itself stayed owed ("lookups incomplete"): the replay folder has
+no answers for its lookups. A completion reported twice is covered by the tests only.
+
+Found and fixed, each with a test: the Run now dialog called the list it had just prepared
+"already being worked on"; Pause and Resume in Activity lost the focus.
+
+## Phase 8: 10,000 albums
+
+`gen_bench_library.py`, release `musaic-api`, offline, Linux container. "Before" is
+`aad247d`. `GET /api/review`, 15 reads of an idle server:
+
+| | median | longest |
+|---|---|---|
+| before | 212 ms | 282 ms |
+| rule off | 195 ms | 260 ms |
+| active, no run | 206 ms | 245 ms |
+| active, a scan's run waiting (offline) and an interrupted list of 10,001 | 214 ms | 286 ms |
+| paused, the same runs | 220 ms | 246 ms |
+
+`GET /api/automation/preview`: median 40 ms, longest 64 ms (SC-007: under 2 s).
+Activation 8 ms; preparing a list of the library 339 ms. Status 5 ms, runs 14 ms, the
+10,001-album run's detail 27 ms (medians). Idle CPU over 90 s: 0.03 to 0.05 s in every
+state, 0.03 s before. An online run over 10,000 albums was not measured.
+
+## By requirement
+
+| Requirements | How |
+|---|---|
+| FR-001 to FR-009, SC-003 | `ops_automation`, `automation_consent`, `automation_http`; settings and dialog tests; real app |
+| FR-010 to FR-016, SC-001 | `unique_fit`, `automation_rule`, `automation_listing`, `automation_after_scan`, `automation_acceptance` |
+| FR-017, FR-018 | `v30_migration`, `release_confirmations`, `automation_runs`, `merge_album_rows` |
+| FR-019 to FR-023, SC-004, SC-005 | `automation_after_scan`, `scan_owed`; pause and restart mid-run in the real app |
+| FR-024, FR-025 | `automation_run_now`, `AutomationRunNowDialog` tests; real app |
+| FR-026 to FR-029, SC-002 | `automation_after_scan` (the matrix), `research_dispatch` |
+| FR-030, FR-031, SC-006 | `ops_automation`, Activity, scan-sentence and announcer tests; real app |
+| FR-032 | component tests and the real app, with the limits above |
+| FR-033 | `release_confirmations`, `ops_automation`, the settings "unavailable" test (not produced in the real app) |
+| SC-007 | the table above |
+
+## Final gate
+
+- `cargo fmt --all --check` clean; `clippy -p musaic-app -p musaic-api --all-targets
+  -- -D warnings` clean (the other crates are unchanged since Phase 6); `catalog --check`
+  clean.
+- `cargo test --no-fail-fast` per crate, all 23, as root, `unwritable_config_dir_exits_1`
+  skipped: 2778 passed, 17 failed (exactly the baseline's), 21 ignored.
+- Desktop boot test (`--ignored`, under xvfb): 2 passed.
+- Frontend: `lint` 0 errors, 39 warnings (the baseline's count); `typecheck`,
+  `typecheck:test` clean; `npm test` 134 files, 1763 passed; `build` clean.
+- `scripts/validate_on_mac.sh --list` names the four `spec-020-*` checks.
+
+## Not verified
+
+- Anything in a macOS or Windows window; VoiceOver or another screen reader
+  (`scripts/mac-checks/97-spec-020-intelligent-automation.sh`).
+- Live MusicBrainz answers: every evaluation used invented ones.
+- The "unavailable" state in the real app.
+
+## Follow-ups
+
+To be filed by the parent: withdrawing a rule's confirmation in one step without a
+rejection; telling pressings with the same tracklist apart.

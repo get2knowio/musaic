@@ -3,9 +3,10 @@
  * contracts/scan-status.md). Pure: the first row that matches wins.
  */
 import { scanResearchSentence } from "@/lib/afterScanWords";
+import { scanAutomationSentence } from "@/lib/automationWords";
 import type { ScanActivity } from "@/lib/scanActivity";
 import { countsText, scanTime } from "@/lib/scanSummary";
-import type { ScanCheckState, ScanRecordInfo, ScanResearch } from "@/lib/types";
+import type { ScanAutomation, ScanCheckState, ScanRecordInfo, ScanResearch } from "@/lib/types";
 
 export type ScanStatusKind =
   | "none"
@@ -52,6 +53,8 @@ export interface ScanFound {
   research?: ScanResearch | null;
   /** How many of its requests still wait for an assistant. */
   researchWaiting?: number;
+  /** The automation rule's run of the scan (spec 020). */
+  automation?: ScanAutomation | null;
 }
 
 export interface ScanStatusInput {
@@ -155,6 +158,7 @@ function fromRecord(input: ScanStatusInput, found: ScanFound): ShownScanStatus {
       : null,
     running ? "Checks are still running for the new albums, so the count is not final." : null,
     incomplete ? `Could not finish: ${found.unfinished.join(", ")}.` : null,
+    scanAutomationSentence(found.automation),
     scanResearchSentence(found.research, found.researchWaiting),
     waits,
   ]

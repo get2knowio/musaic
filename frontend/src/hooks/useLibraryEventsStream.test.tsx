@@ -41,8 +41,14 @@ const allKeysOf = (spy: { mock: { calls: unknown[][] } }) =>
  *  which have their own cases below. */
 const keysOf = (spy: { mock: { calls: unknown[][] } }) =>
   allKeysOf(spy).filter(
-    (k) => k[0] !== "review" && k[0] !== "research-after-scan" && !String(k[0]).startsWith("scan-"),
+    (k) =>
+      k[0] !== "review" &&
+      k[0] !== "research-after-scan" &&
+      !String(k[0]).startsWith("scan-") &&
+      !String(k[0]).startsWith("automation"),
   );
+const automationKeysOf = (spy: { mock: { calls: unknown[][] } }) =>
+  [...new Set(allKeysOf(spy).map((k) => String(k[0])).filter((k) => k.startsWith("automation")))].sort();
 const scanKeysOf = (spy: { mock: { calls: unknown[][] } }) =>
   allKeysOf(spy)
     .map((k) => String(k[0]))
@@ -609,5 +615,30 @@ describe("research after scans (spec 019)", () => {
       expect(refreshed(invalidate), name).toContain(AFTER);
       unmount();
     }
+  });
+
+  it.each(["AutomationChanged", "SettingsChanged", "LibraryScanCompleted", "BulkBatchCompleted", "open"])(
+    "%s refreshes the rule's status and runs",
+    (name) => {
+      const { invalidate, es } = setup();
+      es.emit(name, {});
+      expect(automationKeysOf(invalidate)).toEqual(["automation", "automation-runs"]);
+    },
+  );
+
+  it("AutomationChanged refreshes what the scans found", () => {
+    const { invalidate, es } = setup();
+    es.emit("AutomationChanged", { run_id: "r1" });
+    expect(scanKeysOf(invalidate)).toEqual(["scan-record-albums", "scan-records", "scan-summary"]);
+  });
+
+  it("no event touches what is about to be approved or activated", () => {
+    const { invalidate, remove, es } = setup();
+    for (const name of ["AutomationChanged", "SettingsChanged", "AlbumMbAnchorSet", "open"]) {
+      es.emit(name, { album_id: "a1" });
+    }
+    const keys = [...allKeysOf(invalidate), ...allKeysOf(remove)].map((k) => String(k[0]));
+    expect(keys).not.toContain("automation-run-now");
+    expect(keys).not.toContain("automation-preview");
   });
 });

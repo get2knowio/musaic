@@ -24,7 +24,7 @@ import { useAlbumSave, useCurrentSave } from "@/hooks/useAlbumSaves";
 import { useAlbumsSnapshot } from "@/hooks/useAlbumsSnapshot";
 import { ApiError, approveChanges, getAlbumEditions, getAlbumResolution, previewChanges, type PlanSource, type PreviewArgs } from "@/lib/api";
 import { BUTTON } from "./style";
-import { useCleanupMode } from "@/hooks/useCleanupMode";
+import { MODE_LABEL, useCleanupMode } from "@/hooks/useCleanupMode";
 import type { ChangesSource } from "@/lib/albumChanges";
 import { announcement as saveAnnouncement, forgetSave, newRequestKey, rememberedSave, rememberSave, staleText } from "@/lib/albumSave";
 import { NO_TICKS, toggle, toggleOnly, untickedFor, type Ticks } from "@/lib/editionPlan";
@@ -161,10 +161,12 @@ function Session({ openedFor, opened }: { openedFor: string; opened: ChangesSour
   const mode = useCleanupMode();
   const manual = mode === "manual";
   // Ticks not yet submitted belong to the mode they were made in.
-  const [ticksMode, setTicksMode] = useState(mode);
+  // Assisted and Intelligent automation propose alike, so only entering or
+  // leaving Manual changes what a tick means.
+  const [ticksManual, setTicksManual] = useState(manual);
   const [modeChanged, setModeChanged] = useState(false);
-  if (ticksMode !== mode) {
-    setTicksMode(mode);
+  if (ticksManual !== manual) {
+    setTicksManual(manual);
     setTicks(NO_TICKS);
     setWanted(null);
     setModeChanged(true);
@@ -408,7 +410,7 @@ function Session({ openedFor, opened }: { openedFor: string; opened: ChangesSour
             : failure
             ? `The changes could not be worked out: ${failure}`
             : modeChanged
-              ? `Cleanup mode is now ${manual ? "Manual" : "Assisted"}. Your ticks were cleared.`
+              ? `Cleanup mode is now ${MODE_LABEL[mode]}. Your ticks were cleared.`
               : plan
                 ? "Preview ready. Nothing has been written."
                 : "";

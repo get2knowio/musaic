@@ -99,6 +99,9 @@ pub fn summary(r: &RunSummary) -> Value {
     if let Some(reason) = r.reason {
         out["reason"] = json!(reason.as_str());
     }
+    if let Some(waiting) = r.waiting {
+        out["waiting"] = json!(waiting.as_str());
+    }
     if let Some(at) = &r.ended_at {
         out["endedAt"] = json!(at);
     }

@@ -213,7 +213,7 @@ the SSE relay). Callers never call those directly.
   `AlbumCoverChanged`, `AlbumRenamed`, `AlbumMbAnchorSet`, `TrackFingerprinted`,
   `AlbumDeleted`, `AlbumMarkedMissing`, `LibraryScanCompleted`, `BulkBatchCompleted`,
   `LibraryScanStopped`, `SettingsChanged`, `ChecksRerunFinished`, `AgentStateChanged`,
-  `AlbumSaveChanged`, `AlbumBatchChanged`). Only a scan that saved
+  `AlbumSaveChanged`, `AlbumBatchChanged`, `AutomationChanged`). Only a scan that saved
   its snapshot publishes `LibraryScanCompleted` (post-scan reruns, fingerprint pool
   kick-off); an aborted, cancelled or failed scan publishes `LibraryScanStopped(reason)`
   and starts nothing.
@@ -242,7 +242,8 @@ the SSE relay). Callers never call those directly.
   (spec 020): no rerun subscriber. A run is owed by the snapshot save, works one album at a
   time on the research dispatcher's thread, and confirms a release (`AlbumMbAnchorSet` with
   source `rule`, under `in_bulk_run`; one `BulkBatchCompleted` for the run) only under an
-  active consent. It writes no music file and contacts no assistant; research about a scan
+  active consent. One lock covers reading the consent and writing, and pause and every lapse
+  take it (`musaic-app/src/automation.rs`). It writes no music file and contacts no assistant; research about a scan
   waits for the rule's run of it.
 - `ScanResearchChanged(scan_id)` is the same kind of report for the research after a scan
   (spec 019): no rerun subscriber, and the dispatcher does not subscribe to it. The
@@ -414,6 +415,13 @@ Research after scans (spec 019) is `["research-after-scan"]`
 `SettingsChanged`, `LibraryScanCompleted`, `BulkBatchCompleted` and `AgentStateChanged` of
 `pairings`; `ScanResearchChanged` also refreshes the three keys of what the scans found.
 
+The automation rule (spec 020) is `["automation"]` and `["automation-runs"]`, one run's
+detail under the second (`frontend/src/hooks/useAutomation.ts`), refreshed by
+`AutomationChanged`, `SettingsChanged`, scans, bulk runs, renames and removals, and the
+runs also by `ChecksRerunFinished`. The activation preview and the list "Run now" asks to
+have approved are outside the map: neither may move under the reader, and an approval the
+server refuses because the list changed is read again and asked again.
+
 What the scans found (spec 018) is three keys, `["scan-summary"]`, `["scan-records"]` and
 `["scan-record-albums", id]` (`hooks/useScanRecords.ts`), refreshed by
 `LibraryScanCompleted`, `BulkBatchCompleted`, `SettingsChanged`, work changes, renames,
@@ -440,7 +448,9 @@ nothing and nobody is marked Missing from a partial walk.
   save, in its transaction (`musaic-db/src/scan_commits.rs`), with, for a scan that lists
   new albums, whether it owes research or why not (`scan_dispatches.rs`, spec 019): an
   interrupted scan records
-  nothing. The save also forgets what the checks recorded about an album it finds new, so a
+  nothing. With the rule active the same transaction writes the run it owes for the new
+  albums (`automation_runs`), whatever research says; a record with an unfinished run is not
+  trimmed. The save also forgets what the checks recorded about an album it finds new, so a
   removed album that returns is checked again. A record belongs to one library folder and
   database epoch; after a restore or a change of folder it is refused (`scan_gone`). A view
   or operation given a scan names only that scan's new albums, and the set never grows. A
@@ -498,6 +508,9 @@ nothing and nobody is marked Missing from a partial walk.
   on.
 - A merge drops the recorded lookup attempts of every row it folds, the survivor's included:
   one disc's answer says nothing about the set.
+- A merge keeps the confirmation of the release it keeps, a collector's before the rule's
+  (the rule's never outranks a collector's choice); an undecided decision of a merged row
+  ends as `gone`, a decided one becomes the survivor's history.
 - A merge keeps the collector's chosen match (`mb_anchor_chosen`); two different chosen
   releases clear the release and the mark, and are reported.
 

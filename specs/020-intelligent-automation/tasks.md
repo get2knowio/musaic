@@ -215,38 +215,39 @@ Found while implementing Slices 4 and 5:
 
 ### Failing tests first
 
-- [ ] T066 [US1] `hooks/useCleanupMode.test.tsx`: replace "shows both modes and an automatic one that cannot be chosen" with "shows three modes and stores the third"; "an unknown value reads as Assisted". `components/AlbumChangesDialog/preview.test.tsx`: "Assisted to Intelligent automation keeps the ticks and says nothing"; "to Manual still clears them" (N15).
-- [ ] T067 [P] [US1] `pages/settingsAutomation.test.tsx` (new), one test per state: off, not activated, active, paused, lapsed for each of the four reasons, unreadable, unavailable; each with its words and only the actions that apply; "focus stays in the section after each action".
-- [ ] T068 [P] [US1] `components/AutomationRuleDialog.test.tsx` (new): shows eligible, exclusions with counts, timing, effects, never, lookups and stops; "opening it activates nothing"; "Enter in a text field never activates"; "only the Activate button does"; "a changed preview is shown again and not activated"; "the text can be scrolled by keyboard"; "focus returns to the button that opened it".
-- [ ] T069 [P] [US4] `components/ActivityPanel.automation.test.tsx` (new): a run with rule, time, state and counts; its albums with outcome, reason and evidence in plain words; a row opens the album; an album no longer in the library is named and has no link; pause and resume; "1 album" and "2 albums".
-- [ ] T070 [P] [US5] `components/AutomationRunNowDialog.test.tsx` (new): offered only while active; the three scopes; progress; the list with what would and would not be confirmed; cancel; approve; "Enter in a text field never approves"; "events do not move the open list"; "a refused digest asks to prepare again".
-- [ ] T071 [P] [US4] `lib/automationWords.test.ts` (new), `lib/scanStatus.test.ts` and `components/workAnnouncer.test.tsx`: one sentence with true counts and plurals for 0, 1 and many; waiting, paused and lapsed runs; "a finished run is announced once"; "a refetch or a reload announces nothing again" (FR-031).
-- [ ] T072 [P] `hooks/useLibraryEventsStream.test.tsx`: `AutomationChanged`, `SettingsChanged`, `LibraryScanCompleted`, `BulkBatchCompleted` and a resync refresh `["automation"]` and `["automation-runs"]`; `AutomationChanged` refreshes the three scan-record keys (N29).
+- [X] T066 [US1] `hooks/useCleanupMode.test.tsx`: replace "shows both modes and an automatic one that cannot be chosen" with "shows three modes and stores the third"; "an unknown value reads as Assisted". `components/AlbumChangesDialog/preview.test.tsx`: "Assisted to Intelligent automation keeps the ticks and says nothing"; "to Manual still clears them" (N15).
+- [X] T067 [P] [US1] `pages/settingsAutomation.test.tsx` (new), one test per state: off, not activated, active, paused, lapsed for each of the four reasons, unreadable, unavailable; each with its words and only the actions that apply; "focus stays in the section after each action".
+- [X] T068 [P] [US1] `components/AutomationRuleDialog.test.tsx` (new): shows eligible, exclusions with counts, timing, effects, never, lookups and stops; "opening it activates nothing"; "Enter in a text field never activates"; "only the Activate button does"; "a changed preview is shown again and not activated"; "the text can be scrolled by keyboard"; "focus returns to the button that opened it".
+- [X] T069 [P] [US4] `components/ActivityPanel.automation.test.tsx` (new): a run with rule, time, state and counts; its albums with outcome, reason and evidence in plain words; a row opens the album; an album no longer in the library is named and has no link; pause and resume; "1 album" and "2 albums".
+- [X] T070 [P] [US5] `components/AutomationRunNowDialog.test.tsx` (new): offered only while active; the three scopes; progress; the list with what would and would not be confirmed; cancel; approve; "Enter in a text field never approves"; "events do not move the open list"; "a refused digest asks to prepare again".
+- [X] T071 [P] [US4] `lib/automationWords.test.ts` (new), `lib/scanStatus.test.ts` and `components/workAnnouncer.test.tsx`: one sentence with true counts and plurals for 0, 1 and many; waiting, paused and lapsed runs; "a finished run is announced once"; "a refetch or a reload announces nothing again" (FR-031).
+- [X] T072 [P] `hooks/useLibraryEventsStream.test.tsx`: `AutomationChanged`, `SettingsChanged`, `LibraryScanCompleted`, `BulkBatchCompleted` and a resync refresh `["automation"]` and `["automation-runs"]`; `AutomationChanged` refreshes the three scan-record keys (N29).
 
 ### Implementation
 
-- [ ] T073 `lib/types.ts` (`CleanupMode` with `"intelligent"`, the contract's shapes), `lib/api.ts`, `hooks/useCleanupMode.ts` (N15).
-- [ ] T074 `hooks/useAutomation.ts` (`staleTime: Infinity`; no `invalidateQueries` in a mutation) and the map, resync list and doc comment in `hooks/useLibraryEventsStream.ts` (N29).
-- [ ] T075 `lib/automationWords.ts`: every state, reason, outcome, evidence fact and preview key in plain words, with plurals from `counted`.
-- [ ] T076 [US1] `pages/SettingsCleanupMode.tsx` (the third radio replaces the disabled one; status and actions) and `components/AutomationRuleDialog.tsx`; the mode comparison in `components/AlbumChangesDialog/index.tsx` (N15).
-- [ ] T077 [US4] `components/ActivityPanel.tsx` (runs, details, pause and resume) in a component of its own, `components/AutomationRuns.tsx`; the run in each recent scan.
-- [ ] T078 [US4] The sentence in `lib/scanStatus.ts` and `components/ScanStatus.tsx`; the news in `components/WorkAnnouncer.tsx`, remembered as `useAfterScanNews` does.
-- [ ] T079 [US5] `components/AutomationRunNowDialog.tsx`, opened from settings (library), a recent scan and the albums selected in Review (`pages/Review.tsx`).
-- [ ] T080 Checkpoint: run the Gate (with the frontend line); record it in `evidence/checks.md`.
+- [X] T073 `lib/types.ts` (`CleanupMode` with `"intelligent"`, the contract's shapes), `lib/api.ts`, `hooks/useCleanupMode.ts` (N15).
+- [X] T074 `hooks/useAutomation.ts` (`staleTime: Infinity`; no `invalidateQueries` in a mutation) and the map, resync list and doc comment in `hooks/useLibraryEventsStream.ts` (N29).
+- [X] T075 `lib/automationWords.ts`: every state, reason, outcome, evidence fact and preview key in plain words, with plurals from `counted`.
+- [X] T076 [US1] `pages/SettingsCleanupMode.tsx` (the third radio replaces the disabled one; status and actions) and `components/AutomationRuleDialog.tsx`; the mode comparison in `components/AlbumChangesDialog/index.tsx` (N15).
+- [X] T077 [US4] `components/ActivityPanel.tsx` (runs, details, pause and resume) in a component of its own, `components/AutomationRuns.tsx`; the run in each recent scan.
+- [X] T078 [US4] The sentence in `lib/scanStatus.ts` and `components/ScanStatus.tsx`; the news in `components/WorkAnnouncer.tsx`, remembered as `useAfterScanNews` does.
+- [X] T079 [US5] `components/AutomationRunNowDialog.tsx`, opened from settings (library), a recent scan and the albums selected in Review (`pages/Review.tsx`).
+- [X] T080 Checkpoint: run the Gate (with the frontend line); record it in `evidence/checks.md`.
 
 ## Phase 8: Slice 7 - Documentation, verification and close
 
-- [ ] T081 [P] `CLAUDE.md`: crate map (schema v30 and what it adds, the new modules, the `automation` ops group), rule 1 (the event list, `AutomationChanged` as a report, what a run publishes), rule 5 (the new keys), rule 6 (the run's row in the snapshot save, what a merge does to confirmations and decisions).
-- [ ] T082 [P] `docs/operations.md`: check the eleven rows and the totals against `operations_inventory.rs`; describe the group.
-- [ ] T083 [P] `docs/agents.md` line 135: "in either cleanup mode" becomes "in any cleanup mode"; say that no assistant can activate, pause or run the rule.
-- [ ] T084 [P] `CHANGELOG.md`, Unreleased, Added: what the third mode does, that it is off until activated, that it asks MusicBrainz without a button press once activated, and that it never writes a file. `README.md` where it names the modes, if it does.
-- [ ] T085 [P] `rust/testdata/db/README.md`: check T003's paragraph against the committed file.
-- [ ] T086 [P] `scripts/mac-checks/97-spec-020-intelligent-automation.sh`, shaped like `96-spec-019-research-after-scans.sh`: activation and one run in the packaged window, a quit mid-run, VoiceOver says a finished run once, keyboard and enlarged text. `scripts/validate_on_mac.sh --list` names them.
-- [ ] T087 Real app: the server with the built UI, `--verification-memory-secrets`, a scratch config dir, `--network offline`, then `--network replay --replay-dir` with the synthetic answers for the evaluating steps (N30). Walk quickstart steps 1 to 10 by keyboard only at 720 × 480 and 1280 × 860, at 100% and 200% text: focus visible, nothing cut off, each state's words. Fix what is found, each with a test.
-- [ ] T088 10,000 albums (`scripts/bench/gen_bench_library.py`, release build, offline): the time of `GET /api/automation/preview` (under 2 s), and the longest `GET /api/review` idle with the rule off, active and paused, before and after this feature (SC-007).
-- [ ] T089 Finish `specs/020-intelligent-automation/evidence/checks.md`: for each FR and SC what was verified and how, the measurements, and plainly what was not verified (macOS and Windows windows, VoiceOver, live catalog answers).
-- [ ] T090 File follow-up issues with `gh api repos/get2knowio/musaic/issues`, under the public-text rule, and record their numbers in `evidence/checks.md` and `spec.md`'s out-of-scope text: withdrawing a rule's confirmation in one step without a rejection; telling pressings with the same tracklist apart; and anything else deferred on the way.
-- [ ] T091 Run the Gate from a clean checkout state, compare `git status` with the never-commit list, and mark every task done or say why not.
+- [X] T081 [P] `CLAUDE.md`: crate map (schema v30 and what it adds, the new modules, the `automation` ops group), rule 1 (the event list, `AutomationChanged` as a report, what a run publishes), rule 5 (the new keys), rule 6 (the run's row in the snapshot save, what a merge does to confirmations and decisions).
+- [X] T082 [P] `docs/operations.md`: check the eleven rows and the totals against `operations_inventory.rs`; describe the group.
+- [X] T083 [P] `docs/agents.md` line 135: "in either cleanup mode" becomes "in any cleanup mode"; say that no assistant can activate, pause or run the rule.
+- [X] T084 [P] `CHANGELOG.md`, Unreleased, Added: what the third mode does, that it is off until activated, that it asks MusicBrainz without a button press once activated, and that it never writes a file. `README.md` where it names the modes, if it does.
+- [X] T085 [P] `rust/testdata/db/README.md`: check T003's paragraph against the committed file.
+- [X] T086 [P] `scripts/mac-checks/97-spec-020-intelligent-automation.sh`, shaped like `96-spec-019-research-after-scans.sh`: activation and one run in the packaged window, a quit mid-run, VoiceOver says a finished run once, keyboard and enlarged text. `scripts/validate_on_mac.sh --list` names them.
+- [X] T087 Real app: the server with the built UI, `--verification-memory-secrets`, a scratch config dir, `--network offline`, then `--network replay --replay-dir` with the synthetic answers for the evaluating steps (N30). Walk quickstart steps 1 to 10 by keyboard only at 720 × 480 and 1280 × 860, at 100% and 200% text: focus visible, nothing cut off, each state's words. Fix what is found, each with a test.
+- [X] T088 10,000 albums (`scripts/bench/gen_bench_library.py`, release build, offline): the time of `GET /api/automation/preview` (under 2 s), and the longest `GET /api/review` idle with the rule off, active and paused, before and after this feature (SC-007).
+- [X] T089 Finish `specs/020-intelligent-automation/evidence/checks.md`: for each FR and SC what was verified and how, the measurements, and plainly what was not verified (macOS and Windows windows, VoiceOver, live catalog answers).
+- [X] T090 File follow-up issues with `gh api repos/get2knowio/musaic/issues`, under the public-text rule, and record their numbers in `evidence/checks.md` and `spec.md`'s out-of-scope text: withdrawing a rule's confirmation in one step without a rejection; telling pressings with the same tracklist apart; and anything else deferred on the way.
+  Filed: #490 (withdraw a rule's confirmation in one step), #491 (tell pressings apart). Also filed during the run: #488 (flaky folder-choice test), #489 (research waiting behind an offline rule).
+- [X] T091 Run the Gate from a clean checkout state, compare `git status` with the never-commit list, and mark every task done or say why not.
 - [ ] T092 The pull request (left to the parent session).
 
 ## Dependencies

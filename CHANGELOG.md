@@ -15,6 +15,15 @@ Security.
 
 ### Added
 
+- **Intelligent automation.** A third cleanup mode with one rule: when exactly one release
+  fits an album, Musaic records it as the album's confirmed match, by itself. The mode does
+  nothing until you read what the rule does and activate it for the library. Once active it
+  runs after each scan you start and on Run now (which shows the list and waits for your
+  approval), and it asks MusicBrainz about the albums without a button press. It never
+  writes, renames or deletes a file, and never replaces a match you confirmed or rejected.
+  Activity shows each run, each album's outcome and why; Pause stops it, and changing the
+  mode or library folder or restoring the database ends the consent.
+
 - **Research after scans (opt in).** Turn it on in Settings, or from the Research all
   preview, and after each scan you start Musaic looks the new albums up in MusicBrainz and
   AcoustID and queues what it cannot settle for your assistant, as one group per scan.

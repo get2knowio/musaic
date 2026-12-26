@@ -33,13 +33,25 @@ function setup(cleanup_mode: string) {
 }
 
 describe("the cleanup mode control", () => {
-  it("shows both modes and an automatic one that cannot be chosen", () => {
-    setup("assisted");
+  it("shows three modes and stores the third", async () => {
+    const { sent } = setup("assisted");
     expect(screen.getByRole("radio", { name: "Assisted" })).toBeChecked();
     expect(screen.getByRole("radio", { name: "Manual" })).not.toBeChecked();
-    const automatic = screen.getByRole("radio", { name: "Automatic" });
-    expect(automatic).toBeDisabled();
-    expect(automatic).toHaveAccessibleDescription(/not available yet/i);
+    const third = screen.getByRole("radio", { name: "Intelligent automation" });
+    expect(third).toBeEnabled();
+    expect(third).toHaveAccessibleDescription(/nothing changes until you activate/i);
+    fireEvent.click(third);
+    await waitFor(() =>
+      expect(sent.filter((s) => s.method !== "GET")).toEqual([
+        { method: "PUT", url: "/api/settings/cleanup-mode", body: { mode: "intelligent" } },
+      ]),
+    );
+  });
+
+  it("an unknown value reads as Assisted", () => {
+    setup("automatic");
+    expect(screen.getByRole("radio", { name: "Assisted" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "Intelligent automation" })).not.toBeChecked();
   });
 
   it("writes the choice and leaves the refresh to the event", async () => {

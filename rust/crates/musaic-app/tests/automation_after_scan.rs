@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use musaic_app::app::DispatchPoint;
 use musaic_app::ops::OpError;
-use musaic_app::ops::automation::{LapsedReason, RuleStatus};
+use musaic_app::ops::automation::{LapsedReason, RuleStatus, Waiting};
 use musaic_db::automation_runs::{Outcome, RunState, SkipReason};
 use musaic_events::{Event, EventKind, Subscriber, Topic};
 use rule::*;
@@ -868,4 +868,45 @@ fn modes_and_research_matrix() {
     assert_eq!(confirmed[4], confirmed[5]);
     assert_eq!(confirmed[4].1, none);
     assert_eq!(confirmed[4].0.1, Some(release_id("Unique", 2)));
+}
+
+// ---------- why a run waits ----------
+
+/// What the run of `scan` says it waits for, and what the scan's entry says.
+fn waits(w: &World, scan: &str) -> (Option<Waiting>, Option<Waiting>) {
+    let run = w.run_of(scan).unwrap();
+    let listed = w.app.ops().automation().run(&run.id).unwrap().run.waiting;
+    let records = w.app.ops().scan().records().unwrap();
+    let entry = records
+        .into_iter()
+        .find(|r| r.record.id == scan)
+        .and_then(|r| r.automation)
+        .unwrap();
+    (listed, entry.waiting)
+}
+
+#[test]
+fn a_waiting_run_says_why() {
+    let (mut w, scan) = held_scan(&["Alpha"]);
+    w.app.ops().automation().pause().unwrap();
+    assert_eq!(
+        waits(&w, &scan),
+        (Some(Waiting::Paused), Some(Waiting::Paused))
+    );
+    w.app.ops().automation().resume().unwrap();
+    let away = w.scratch.tmp.path().join("away");
+    std::fs::rename(&w.lib, &away).unwrap();
+    assert_eq!(
+        waits(&w, &scan),
+        (Some(Waiting::NoLibrary), Some(Waiting::NoLibrary))
+    );
+    std::fs::rename(&away, &w.lib).unwrap();
+    w.go_offline();
+    until("the checks", || {
+        (waits(&w, &scan).0 == Some(Waiting::Offline)).then_some(())
+    });
+    w.online = true;
+    w.restart();
+    w.ran(&scan);
+    assert_eq!(waits(&w, &scan), (None, None));
 }

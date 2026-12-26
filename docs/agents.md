@@ -132,7 +132,8 @@ Revoking an assistant returns the requests it holds to the queue, or fails those
 attempt left. A request whose album changed ends ("the album changed after this was
 asked"); **Ask again** opens a new preview for that album. Cancelling a request refuses a
 reply that arrives later, and nothing of it is kept. Nothing a result says is applied
-without your approval, in either cleanup mode.
+without your approval, in any cleanup mode. No assistant can activate, pause or run the
+automation rule of Intelligent automation: no tool reaches it.
 
 ## Skills, events and your own host
 

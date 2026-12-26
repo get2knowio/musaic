@@ -108,6 +108,74 @@ fn internal(e: std::io::Error) -> OpError {
     OpError::internal(e.to_string())
 }
 
+/// What an unfinished run waits for. Derived when read, from what the runner
+/// itself looks at; a catalog that stops answering while the app is online is
+/// not among them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Waiting {
+    Paused,
+    /// The consent file says nothing this build can read.
+    Unreadable,
+    /// The library folder is not there.
+    NoLibrary,
+    Scan,
+    Restore,
+    /// The checks on the scan's new albums are still running.
+    Checks,
+    Offline,
+}
+
+impl Waiting {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Paused => "paused",
+            Self::Unreadable => "unreadable",
+            Self::NoLibrary => "no_library",
+            Self::Scan => "scan",
+            Self::Restore => "restore",
+            Self::Checks => "checks",
+            Self::Offline => "offline",
+        }
+    }
+}
+
+pub(crate) fn waiting(
+    app: &App,
+    conn: &rusqlite::Connection,
+    run: &Run,
+) -> Result<Option<Waiting>, OpError> {
+    if !matches!(
+        run.state,
+        RunState::Owed | RunState::Running | RunState::Evaluating
+    ) {
+        return Ok(None);
+    }
+    let library = app.library_dir();
+    match effective(app, library.as_deref())?.1 {
+        Consented::Paused => return Ok(Some(Waiting::Paused)),
+        Consented::Unreadable => return Ok(Some(Waiting::Unreadable)),
+        _ => {}
+    }
+    if musaic_services::library_ops::configured_library(library).is_err() {
+        return Ok(Some(Waiting::NoLibrary));
+    }
+    if app.scan().is_running() {
+        return Ok(Some(Waiting::Scan));
+    }
+    if app.gate().snapshot().1 {
+        return Ok(Some(Waiting::Restore));
+    }
+    if run.kind == RunKind::Scan
+        && let Some(id) = run.scan_id.as_deref()
+        && let Some(record) = musaic_db::scan_commits::get(conn, id)?
+        && app.ops().scan().checks_of(conn, &record)?.0.state
+            == musaic_services::scan_checks::CheckState::Running
+    {
+        return Ok(Some(Waiting::Checks));
+    }
+    Ok((!app.0.checks_online).then_some(Waiting::Offline))
+}
+
 /// One run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunSummary {
@@ -118,6 +186,7 @@ pub struct RunSummary {
     pub scope: Option<String>,
     pub state: RunState,
     pub reason: Option<RunReason>,
+    pub waiting: Option<Waiting>,
     pub counts: RunCounts,
     pub created_at: String,
     pub ended_at: Option<String>,
@@ -156,8 +225,9 @@ pub enum RunScope {
     Albums(Vec<String>),
 }
 
-fn summary(conn: &rusqlite::Connection, run: Run) -> Result<RunSummary, OpError> {
+fn summary(app: &App, conn: &rusqlite::Connection, run: Run) -> Result<RunSummary, OpError> {
     Ok(RunSummary {
+        waiting: waiting(app, conn, &run)?,
         counts: runs::counts(conn, &run.id)?,
         id: run.id,
         kind: run.kind,
@@ -413,7 +483,7 @@ impl Automation<'_> {
         let conn = self.conn()?;
         runs::list(&conn)?
             .into_iter()
-            .map(|run| summary(&conn, run))
+            .map(|run| summary(self.app, &conn, run))
             .collect()
     }
 
@@ -429,7 +499,7 @@ impl Automation<'_> {
         Ok(RunDetail {
             digest,
             albums,
-            run: summary(&conn, run)?,
+            run: summary(self.app, &conn, run)?,
         })
     }
 
@@ -542,7 +612,7 @@ impl Automation<'_> {
             }
         }
         self.moved(id);
-        summary(&conn, existing(&conn, id)?)
+        summary(self.app, &conn, existing(&conn, id)?)
     }
 
     /// End a run that was asked for. What it already confirmed stays; a
@@ -561,6 +631,6 @@ impl Automation<'_> {
             crate::automation::refresh(app, &conn, id)?;
             self.moved(id);
         }
-        summary(&conn, existing(&conn, id)?)
+        summary(self.app, &conn, existing(&conn, id)?)
     }
 }

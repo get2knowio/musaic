@@ -11,7 +11,11 @@ and a handler must follow are in `specs/001-operations-without-http/contracts/`
 and the per-route inventory.
 
 Groups: `system`, `library`, `scan`, `settings`, `database`, `tags`, `analyze`, `apply`,
-`checks`, `fixes`, `jobs`, `review`, `editions`, `research`, `album_saves`, `batches`, `agent`.
+`checks`, `fixes`, `jobs`, `review`, `editions`, `research`, `automation`, `album_saves`, `batches`, `agent`.
+
+The `automation` group is the rule of Intelligent automation (spec 020): its status, the preview
+and consent, its runs, and Run now. No operation of this group writes a music file; the albums
+are evaluated and confirmed on the research dispatcher's thread, not inside a request.
 
 The `batches` group is a reviewed batch of album saves. A prepared batch is held in memory (four
 at most) and writes nothing; its totals and their digest are computed there, never by a face, and

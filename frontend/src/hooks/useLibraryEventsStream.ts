@@ -112,6 +112,17 @@
  *                                       scan keys), SettingsChanged,
  *                                       LibraryScanCompleted, BulkBatch-
  *                                       Completed, AgentStateChanged pairings
+ *   the automation rule (spec 020)    → ["automation"] and ["automation-runs"]
+ *                                       (the runs' details are under it):
+ *                                       AutomationChanged (which also refreshes
+ *                                       the three scan keys), SettingsChanged,
+ *                                       LibraryScanCompleted, BulkBatch-
+ *                                       Completed; the runs alone on renames,
+ *                                       removals, ChecksRerunFinished and
+ *                                       LibraryScanStopped (why a run waits).
+ *                                       ["automation-preview"] and
+ *                                       ["automation-run-now"] are refreshed by
+ *                                       none: they are about to be agreed to.
  *   AlbumSaveChanged(save, album)     → ["album-saves"] only (a report:
  *                                       the save's writes publish their own)
  *   AlbumBatchChanged(batch)          → ["album-batches"] only (a report,
@@ -163,6 +174,7 @@ import { ALBUM_BATCHES_KEY } from "./useAlbumBatches";
 import { forgetReviewRevision, refreshReview } from "./useReviewSnapshot";
 import { refreshSteadily } from "@/lib/refreshSteadily";
 import { RESEARCH_AFTER_SCAN_KEY } from "./useResearchAfterScan";
+import { AUTOMATION_KEY, AUTOMATION_RUNS_KEY } from "./useAutomation";
 import { SCAN_ALBUMS_KEY, SCAN_RECORDS_KEY, SCAN_SUMMARY_KEY } from "./useScanRecords";
 
 type EventPayload = {
@@ -195,6 +207,12 @@ export function useLibraryEventsStream() {
     // Research after scans (spec 019): whether the library was ever scanned,
     // the folder, the database and who may take research are all part of it.
     const onAfterScanChanged = () => again(RESEARCH_AFTER_SCAN_KEY);
+    // The automation rule (spec 020): its status, and what its runs hold.
+    const onRunsChanged = () => again(AUTOMATION_RUNS_KEY);
+    const onAutomationChanged = () => {
+      again(AUTOMATION_KEY);
+      onRunsChanged();
+    };
     const onScanAlbumsChanged = () => {
       again(SCAN_SUMMARY_KEY);
       again(SCAN_ALBUMS_KEY);
@@ -236,6 +254,7 @@ export function useLibraryEventsStream() {
       onAlbumFilesChanged();
       onReviewChanged();
       onScanAlbumsChanged();
+      onRunsChanged();
       // A row of Review follows its album (skipped, focused, selected).
       noteRename(old_id, new_id);
       noteSelectionRename(old_id, new_id);
@@ -267,12 +286,14 @@ export function useLibraryEventsStream() {
     const onAlbumDeleted = (album_id: string) => {
       onReviewChanged();
       onScanAlbumsChanged();
+      onRunsChanged();
       again(["albums-snapshot"]);
       qc.removeQueries({ queryKey: ["tracks", album_id] });
       qc.removeQueries({ queryKey: ["album-resolution", album_id] });
     };
 
     const onLibraryWide = () => {
+      onAutomationChanged();
       onScanRecordsChanged();
       onAfterScanChanged();
       onAlbumFilesChanged();
@@ -378,6 +399,8 @@ export function useLibraryEventsStream() {
       qc.invalidateQueries({ queryKey: ["check"] }, reuse);
       onReviewChanged();
       again(SCAN_SUMMARY_KEY);
+      // A run that waited for these checks no longer says so.
+      qc.invalidateQueries({ queryKey: AUTOMATION_RUNS_KEY }, reuse);
     });
     es.addEventListener("SettingsChanged", () => {
       // Another window saved a setting, a key or a UI preference.
@@ -388,6 +411,12 @@ export function useLibraryEventsStream() {
       // The library folder may be another one.
       onScanRecordsChanged();
       onAfterScanChanged();
+      // The cleanup mode, or the rule's consent.
+      onAutomationChanged();
+    });
+    es.addEventListener("AutomationChanged", () => {
+      onAutomationChanged();
+      onScanRecordsChanged();
     });
     es.addEventListener("AgentStateChanged", (ev) => {
       // A pairing, an approval, an activity record or a change record
@@ -444,6 +473,7 @@ export function useLibraryEventsStream() {
     });
     es.addEventListener("LibraryScanStopped", () => {
       again(["albums-snapshot"]);
+      onRunsChanged();
     });
 
     es.addEventListener("error", () => {
@@ -480,4 +510,6 @@ function resyncAllBusCaches(qc: QueryClient): void {
   qc.invalidateQueries({ queryKey: SCAN_RECORDS_KEY });
   qc.invalidateQueries({ queryKey: SCAN_ALBUMS_KEY });
   qc.invalidateQueries({ queryKey: RESEARCH_AFTER_SCAN_KEY });
+  qc.invalidateQueries({ queryKey: AUTOMATION_KEY });
+  qc.invalidateQueries({ queryKey: AUTOMATION_RUNS_KEY });
 }

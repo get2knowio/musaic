@@ -342,12 +342,19 @@ fn scan_research(r: Option<&ScanResearch>) -> Json {
 /// The automation rule's run of a scan (spec 020).
 fn scan_automation(a: Option<&ScanAutomation>) -> Json {
     a.map_or(Json::Null, |a| {
-        Json::obj([
+        let mut out = vec![
             ("runId", Json::from(a.run_id.as_str())),
             ("state", Json::from(a.state.as_str())),
             ("confirmed", Json::from(a.confirmed)),
             ("notConfirmed", Json::from(a.not_confirmed)),
-        ])
+        ];
+        if let Some(reason) = a.reason {
+            out.push(("reason", Json::from(reason.as_str())));
+        }
+        if let Some(waiting) = a.waiting {
+            out.push(("waiting", Json::from(waiting.as_str())));
+        }
+        Json::obj(out)
     })
 }
 

@@ -14,6 +14,8 @@ import BatchDialog, { type BatchRequest } from "@/components/BatchDialog";
 import BatchEntry from "@/components/BatchEntry";
 import { closeAlbumChanges, openAlbumChanges, useAlbumChanges } from "@/lib/albumChanges";
 import { ReviewGroupRow } from "@/components/ReviewGroupRow";
+import AutomationRunNowDialog from "@/components/AutomationRunNowDialog";
+import { useAutomationStatus } from "@/hooks/useAutomation";
 import ResearchAllDialog, { type ResearchRequest } from "@/components/ResearchAllDialog";
 import { useAgentApprovals } from "@/hooks/useAgents";
 import { useAlbumsSnapshot } from "@/hooks/useAlbumsSnapshot";
@@ -323,7 +325,9 @@ export default function ReviewPage() {
   const key = viewKey(view, album, scanId);
   // Dropped the moment the view differs, so it cannot come back with it.
   // Manual offers nothing that changes several albums at once (spec 014).
-  const manual = useCleanupMode() === "manual";
+  const cleanupMode = useCleanupMode();
+  const manual = cleanupMode === "manual";
+  const intelligent = cleanupMode === "intelligent";
   if (bulk && (bulk.view !== key || manual)) setBulk(null);
 
   const albumDecisions = snapshot?.albums ?? [];
@@ -532,6 +536,12 @@ export default function ReviewPage() {
     researched.current = request.row ?? null;
     setResearch(request);
   };
+
+  // ---- the automation rule, over the selection (spec 020) ----
+  // Read only when it can be offered: an active rule and something selected.
+  const ruleStatus = useAutomationStatus(intelligent && selection !== null).data;
+  const ruleActive = ruleStatus?.status === "active";
+  const [ruleRun, setRuleRun] = useState<string[] | null>(null);
 
   // ---- a batch ----
   // The dialog belongs to the page, as the comparison of editions does.
@@ -1184,6 +1194,15 @@ export default function ReviewPage() {
                   >
                     {selection.label}
                   </button>
+                  {ruleActive && selection.scope.kind === "selected" && (
+                    <button
+                      type="button"
+                      className={`${QUIET_BUTTON} h-auto min-h-7 py-1`}
+                      onClick={() => setRuleRun(selection.scope.kind === "selected" ? selection.scope.album_ids : [])}
+                    >
+                      Run the rule on the selected…
+                    </button>
+                  )}
                   <button type="button" className={QUIET_BUTTON} onClick={clearSelection}>
                     Clear selection
                   </button>
@@ -1484,6 +1503,12 @@ export default function ReviewPage() {
         request={batch}
         onClose={() => setBatch(null)}
         fallbackFocus={() => heading.current?.focus()}
+      />
+      <AutomationRunNowDialog
+        open={ruleRun !== null}
+        scope={{ albums: ruleRun ?? [] }}
+        count={ruleRun?.length ?? 0}
+        onClose={() => setRuleRun(null)}
       />
       <ResearchAllDialog
         request={research}

@@ -415,3 +415,41 @@ async fn from_choosing_the_mode_to_run_now() {
     assert_eq!(w.confirmed_by_rule(), 4 + would);
     assert_eq!(w.files(), before);
 }
+
+/// Writes the folder a real-app pass runs on: `library/` with invented albums
+/// and `replay/` with the catalog's answers for `musaic-api --network replay`.
+/// `later/` holds albums to copy into the library between scans.
+///
+/// ```sh
+/// MUSAIC_RULE_REPLAY_OUT=$(mktemp -d) cargo test -p musaic-api \
+///     --test automation_acceptance write_replay_folder -- --ignored
+/// ```
+#[test]
+#[ignore = "writes a folder for a hand-run pass of the real app"]
+fn write_replay_folder() {
+    use base64::Engine as _;
+    let out =
+        PathBuf::from(std::env::var("MUSAIC_RULE_REPLAY_OUT").expect("set MUSAIC_RULE_REPLAY_OUT"));
+    let replay = out.join("replay");
+    std::fs::create_dir_all(&replay).unwrap();
+    for (folder, title, kind) in [
+        ("library", "Before", Kind::Unique),
+        ("later", "Unique", Kind::Unique),
+        ("later", "Twins", Kind::Twins),
+        ("later", "Unknown", Kind::NoDurations),
+        ("later", "Rejected", Kind::Unique),
+        ("later", "Grouped", Kind::NoFit),
+        ("later", "Vanishes", Kind::Unique),
+    ] {
+        build(&out.join(folder), title);
+        for (request, response) in catalog(title, kind) {
+            let record = json!({
+                "status": response.status,
+                "headers": {"content-type": "application/json"},
+                "content_b64": base64::engine::general_purpose::STANDARD.encode(&response.body),
+            });
+            let path = replay.join(format!("{}.json", request.replay_key()));
+            std::fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
+        }
+    }
+}
