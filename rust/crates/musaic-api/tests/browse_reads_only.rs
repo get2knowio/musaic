@@ -117,6 +117,9 @@ async fn looking_at_every_album_changes_nothing() {
     for path in [
         "/api/scan/summary".to_owned(),
         "/api/scan/records".to_owned(),
+        // The automation rule's status and preview (spec 020).
+        "/api/automation".to_owned(),
+        "/api/automation/preview".to_owned(),
         format!("/api/scan/records/{scan_id}/albums?kind=new"),
         // Spec 019: the research preference's status.
         "/api/research/after-scan".to_owned(),

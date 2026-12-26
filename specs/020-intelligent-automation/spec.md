@@ -69,8 +69,8 @@ option, and the reasons are given.
   the library folder changes, or the cleanup mode is changed away from Intelligent
   automation. Pausing is separate from lapsing: a pause is lifted by the collector with
   one action; a lapse needs the preview and activation again.
-- Q: Does activation need the network? → A: The rule needs a catalog lookup (MusicBrainz,
-  and AcoustID where fingerprints are used) for each album it evaluates. The preview says
+- Q: Does activation need the network? → A: The rule needs MusicBrainz lookups for each
+  album it evaluates; it uses no fingerprint and no AcoustID request. The preview says
   so plainly. Offline, the rule evaluates nothing and waits; it never confirms from
   memory.
 - Q: How do the rule and automatic research after scans (spec 019) relate? → A: They are
@@ -187,7 +187,10 @@ and says why. Report the same scan completion twice; nothing is confirmed twice.
    continues from stored state without repeating a decision, if consent still holds.
 6. **Given** a scan completion is reported twice, **When** the rule looks, **Then** it is
    one scan and one run.
-7. **Given** an album's files, tags or stored match changed between evaluation and
+7. **Given** the rule is paused, **When** a scan commits, **Then** it is recorded as
+   skipped because of the pause; resuming does not go back to it, and Run now can cover
+   its albums.
+8. **Given** an album's files, tags or stored match changed between evaluation and
    effect, **When** the effect would happen, **Then** it does not, and the album is
    evaluated again or left for Review.
 
@@ -425,9 +428,11 @@ the rule settled, and no question is asked twice.
 
 ## Assumptions
 
-- The tolerance for durations and the pairing of files to tracks are those already used
-  when editions are compared; "agree" for names uses the app's existing comparison of
-  names, applied strictly (no minority of differences is tolerated).
+- The tolerance for durations is the one already used when editions are compared. The
+  pairing of files to tracks is the rule's own and strict (by disc and number only).
+  "Agree" for names uses the app's existing comparison of names, except that a name in
+  which that comparison would drop a letter or digit is compared case-folded with its
+  whitespace collapsed; no minority of differences is tolerated.
 - The rule is narrow on purpose: many albums with several pressings of one tracklist
   will not be confirmed. Telling pressings apart by other evidence is left for later.
 - Catalog lookups go through the app's paced background path; an activated rule adds

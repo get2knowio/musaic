@@ -596,6 +596,7 @@ impl AppBuilder {
         let state = App(Arc::new(AppInner {
             checks_online,
             review_revision: std::sync::Mutex::new(0),
+            automation: Default::default(),
             research_choice: Default::default(),
             dispatcher: Default::default(),
             research_previews: std::sync::Mutex::default(),
@@ -691,6 +692,8 @@ impl AppBuilder {
         crate::agent::claude_desktop::sweep_at_start(&state);
         // After the housekeeping, before anything can scan.
         crate::research_after_scan::wire(&state);
+        // A consent the database or folder no longer matches lapses now.
+        crate::automation::check(&state);
         crate::agent::start_expiry_ticker(&state);
         if self.check_sweep {
             state.start_check_sweep(
@@ -828,6 +831,8 @@ pub struct AppInner {
     pub(crate) batch_records: Arc<BatchRecords>,
     /// The records of approved saves (spec 014).
     pub(crate) saves: Arc<SaveStore>,
+    /// The consent to the automation rule (spec 020).
+    pub(crate) automation: crate::automation::Choice,
     /// The consent to research after scans (spec 019).
     pub(crate) research_choice: crate::research_after_scan::Choice,
     /// What sends what scans owe.

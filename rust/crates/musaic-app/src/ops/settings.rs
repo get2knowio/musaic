@@ -68,19 +68,40 @@ impl Settings<'_> {
         Ok(CleanupMode::read(&self.conn()?)?)
     }
 
-    /// Choose the cleanup mode: `assisted` or `manual`. Anything else is
+    /// Choose the cleanup mode: `assisted`, `manual` or `intelligent`. Anything else is
     /// `InvalidInput` and stores nothing, before the guard is looked at; then
     /// the guard (`Busy`), the write and `SettingsChanged`. Permissions, queued
     /// and running work are not touched.
     pub fn set_cleanup_mode(&self, mode: &str) -> Result<CleanupMode, OpError> {
         let mode = CleanupMode::from_code(mode).ok_or_else(|| OpError::InvalidInput {
             field: "mode".into(),
-            message: "mode must be \"assisted\" or \"manual\"".into(),
+            message: "mode must be \"assisted\", \"manual\" or \"intelligent\"".into(),
         })?;
         let _guard = self.app.gate().begin_work()?;
         let conn = self.conn()?;
-        musaic_db::settings::set_raw(&conn, CLEANUP_MODE, mode.code())?;
+        // Leaving Intelligent automation lapses its consent before the mode
+        // is stored, under the lock activation takes: a stop between the two
+        // never leaves a consent that would count again later.
+        let lapsed = {
+            let _lock = self.app.0.automation.lock();
+            let lapsed = mode != CleanupMode::Intelligent
+                && musaic_services::automation_consent::lapse(
+                    self.app.config_dir(),
+                    musaic_services::automation_consent::LapsedReason::ModeChanged,
+                )
+                .map_err(|e| OpError::internal(e.to_string()))?;
+            musaic_db::settings::set_raw(&conn, CLEANUP_MODE, mode.code())
+                .map(|()| lapsed)
+                .inspect_err(|_| {
+                    if lapsed {
+                        crate::automation::publish_change(self.app);
+                    }
+                })?
+        };
         drop(conn);
+        if lapsed {
+            crate::automation::publish_change(self.app);
+        }
         if mode == CleanupMode::Manual {
             self.app.0.batches.clear();
         }

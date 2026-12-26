@@ -27,31 +27,39 @@ when the album is chosen, has a row, or the group is blocked, so it can never re
 decision. *Alternative rejected*: a second flag on `albums`; it would not carry evidence
 or time and merges would need another rule.
 
-**D4. Uniqueness needs a complete list.** `matched` from the resolver does not mean one
-release fits (`find_release.rs:515-543` treats equal pressings as settled) and Tier 1
-reads one page of releases. The rule therefore uses the paged editions listing
-(`musaic-services/src/editions.rs`, up to 100, reports `truncated`) for each candidate
-release group: the group a completed lookup observed, and any other group the lookup's
-outcome names as a candidate. More than one candidate group with a fitting release, a
-truncated list, or an ambiguous lookup outcome means no confirmation.
+**D4. Uniqueness needs a complete list, and the rule makes its own.** `matched` from the
+resolver does not mean one release fits (`find_release.rs` treats equal pressings as
+settled), and the editions lookup browses only the stored group, or the first three of a
+search limited to five, without saying what it left out. The rule's listing
+(`musaic-services/src/automation_listing.rs`) reads the album's observed group and every
+group of the name search whose artist and title agree by the strict comparison of D5,
+blocked groups excepted, every page of each. It is cut short, and the evidence
+incomplete, when every listed group agrees and the search counts more than it lists, a
+group is not read whole, a page carries no total, or more than 100 releases would be
+read. Releases are counted once by id. No ordinary lookup, fingerprint, AcoustID request
+or artwork is needed. What the search does not find cannot be excluded.
 
-**D5. The fit is stricter than `compare()`.** `musaic-resolve/src/compare.rs` tolerates a
-minority of differing titles or durations and does not look at artist or album title. A
-new pure function (`unique_fit.rs`) takes the album's files and one release and answers
-`Fits` or the first reason it does not: artist, title, disc count, track count per disc,
-pairing by disc and number with none unpaired, every track title, every duration known
-and within the same 3% per-track tolerance. Names are compared with the existing
-normalised comparison at its exact-match level. It reuses the pairing code; it does not
-change `compare()`.
+**D5. The fit is its own, and stricter than `compare()`.** A new pure function
+(`musaic-resolve/src/unique_fit.rs`) answers for one release: ruled out, fits, or cannot
+be told. Files and tracks are sorted by (disc, number), which must be present and unique,
+with equal counts per disc; a file without a disc counts as disc 1 only when the release
+has one disc. Artist, album and track titles must agree; where the usual normalisation
+drops a letter or digit, the case-folded text with whitespace collapsed is compared.
+Durations must be known on both sides and within `DURATION_TOLERANCE`. A release ruled
+out by known facts is not made undecidable by a missing fact. `pair_files` is not used
+and `compare()` is unchanged.
 
-**D6. One guarded write.** `musaic-db` `confirm_by_rule(album, release, group, inputs
-digest, decision)` is a single transaction that re-reads the album and refuses unless it
-is present, not chosen, without a confirmation row, its group not blocked, with no
-unresolved research request, and its inputs digest unchanged; then sets the release, the
-group and the chosen mark, writes the confirmation row and the decision. The caller
-holds the work gate and the album's slot and publishes `AlbumMbAnchorSet` (source
-`rule`) after the commit. The match score and the last-checked time are left as they
-are, so the album's revision changes as little as possible.
+**D6. One guarded write.** `musaic-db` `confirm_by_rule` is one immediate transaction that
+re-reads the album and refuses unless it is present, not chosen, without a confirmation
+row, without a blocked group, with no unresolved research request, its inputs unchanged
+(the database part, compared inside the transaction, together with the exclusions), in
+the run's database, the run `running` and the album undecided. It then sets the release,
+the group and the chosen mark and writes the confirmation row and the decision. A refusal
+writes a decision (`changed`, `excluded` or `gone`); where the run is not running or the
+album already has its decision, it writes nothing. The caller holds the work gate, the
+album's slot and the consent lock (in that order), has recomputed the file part of the
+inputs under the slot, and publishes `AlbumMbAnchorSet` (source `rule`) after the commit.
+The match score and the last-checked time are left as they are.
 
 **D7. Runs are rows.** `automation_runs` (kind `scan` or `run_now`; for a scan, one per
 scan id, written `owed` inside the snapshot save when consent is active, the mode is
@@ -67,14 +75,15 @@ owed dispatches, and a dispatch waits while the run of its scan is owed or runni
 the rule is active. A paused or lapsed rule does not hold research (FR-029): the run
 stays owed, or is ended `skipped` on a lapse. The runner yields to scans, restores and
 writers as the dispatcher does, waits offline and while the library folder is absent,
-and works under `in_bulk_run`, publishing `BulkBatchCompleted` once per run with at
-least one confirmation.
+and publishes under `in_bulk_run`. It publishes `BulkBatchCompleted` whenever it stops
+working on a run that has confirmations not yet refreshed (end, pause, lapse, wait,
+restart), decided from the decision rows. A scan that commits during a pause is recorded
+`skipped` (`paused`).
 
-**D9. Lookups.** Evaluating an album needs its ordinary lookup (as spec 019 does for new
-albums) and the editions listing. Both go through the background transport. Failures are
-counted on the decision row; after three the album is `could_not_evaluate`. Offline
-nothing is tried. Editions held in memory are not trusted across a restart: an
-evaluation is used only in the pass that made it, or re-made.
+**D9. Lookups.** Evaluating an album needs only the listing of D4, through the background
+transport. Failures are counted on the decision row; after three the album is
+`could_not_evaluate`. Offline nothing is tried and nothing counts. An evaluation is used
+only in the pass that made it, or re-made.
 
 **D10. Run now is a stored, approved list.** `prepare(scope)` creates a `run_now` run in
 state `evaluating`, evaluates the scope on the same thread, and ends `awaiting_approval`
@@ -83,21 +92,25 @@ with a decision per album (`would_confirm` or a reason) and a digest of the list
 `cancel` ends the run with nothing changed. A run found `evaluating` at start is marked
 `interrupted`. One run-now may be open at a time.
 
-**D11. The preview makes no lookup.** It is counts from the catalog: present albums not
-yet confirmed that the rule could evaluate, and exclusions by reason (already confirmed,
-rejected match, prior decision, open request, missing). It carries a digest of the rule
-text and version; activation must echo it, so the collector activates what was shown.
+**D11. The preview makes no lookup.** It is counts from the catalog, read with one query and
+no file: present albums the rule could evaluate, and exclusions, each album counted once
+in the order collector's match, rejected, prior decision, open request, missing, held.
+It names MusicBrainz as the only service. Its digest covers the rule's id, version and
+text, the library's path, the database epoch and the mode, not the counts, which move
+with fingerprinting and lookups.
 
 **D12. Research questions.** An album with an unresolved request or a decided suggestion
-is excluded (spec clarification), so a confirmation never invalidates a queued request.
-The question digest includes the chosen mark (`attempt.rs:45-62`); a test proves that a
-confirmed album's remaining questions are asked at most once, and the digest is adjusted
-if it proves otherwise.
+is excluded, so a confirmation never invalidates a queued request. The question digest
+includes the group, release and chosen mark (`attempt.rs`), so a confirmation changes it:
+the confirmation row keeps `prior_question_digest`, and a request made from either digest
+counts as asked.
 
 **D13. Events.** `AutomationChanged(run_id)` is a report like `ScanResearchChanged`: no
 rerun subscriber, no sweep wake, no findings notify; the relay carries it. Consent and
 pause changes publish `SettingsChanged(["automation"])`.
 
 **D14. Availability.** At v30 identity can always be told apart. The status reports
-`unavailable` with a reason when the consent file's directory cannot be written or the
-confirmation table cannot be read, and the UI explains it (FR-033).
+`unavailable` with a reason (`identity_unclear`) when the confirmation table cannot be
+read or disagrees with the album rows, and the UI explains it (FR-033). A config directory
+that cannot be written is not probed for, because a status read writes nothing; activating
+there fails and records nothing.

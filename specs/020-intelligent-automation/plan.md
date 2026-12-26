@@ -40,14 +40,15 @@ superseded by this spec's FR-001; the tests that pin it change in slice 2 and sa
 ## Slices (each leaves the workspace green)
 
 1. **Storage and identity** — v30 migration, fixture `v29-*.db`, `release_confirmations`
-   written by the existing collector paths (approved save, batch confirm), cleared by
+   written by the one existing collector path (the approved save, which a batch also uses), cleared by
    "wrong match", moved by rename, settled by merge; `automation_runs`,
    `automation_decisions`; the compare-and-set `confirm_by_rule`.
 2. **Mode and consent** — `CleanupMode::Intelligent`; `automation_consent.rs`; operations
    status, preview, activate, pause, resume, deactivate; lapse on restore, folder change
    and mode change; routes and inventory rows.
-3. **The rule** — the pure strict fit in `musaic-resolve`; the evaluation service over a
-   complete editions list with the replay transport; exclusions; the inputs digest.
+3. **The rule** — the pure strict fit in `musaic-resolve`; the rule's own complete
+   listing of releases and the evaluation service over it; exclusions; the inputs digest
+   (a file part and a database part).
 4. **After a scan** — owed row in the snapshot save; the runner on the after-scan thread;
    recheck before each effect; pause, lapse, restart, replay; research waits for the run.
 5. **Run now** — prepare, list, approve, cancel; scope by library, scan or album ids.
@@ -62,7 +63,7 @@ superseded by this spec's FR-001; the tests that pin it change in slice 2 and sa
 ```
 rust/crates/musaic-db/src/        automation_v30.sql, release_confirmations.rs, automation_runs.rs, migrate.rs
 rust/crates/musaic-resolve/src/   unique_fit.rs
-rust/crates/musaic-services/src/  automation_consent.rs, automation_rule.rs, settings_patch.rs
+rust/crates/musaic-services/src/  automation_consent.rs, automation_listing.rs, automation_rule.rs, settings_patch.rs
 rust/crates/musaic-events/src/    event.rs (AutomationChanged), catalog.rs
 rust/crates/musaic-app/src/       automation.rs, automation/run.rs, ops/automation.rs, research_after_scan/dispatch.rs
 rust/crates/musaic-api/src/       routes/automation.rs, render/

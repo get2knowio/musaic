@@ -751,3 +751,181 @@ fn make_v28_dispatch_fixture() {
     .unwrap();
     save(&conn, "v28-research.db");
 }
+
+/// The fixture for the v30 upgrade: albums in each state a match can be in.
+/// Ids, release groups and releases are made up.
+#[test]
+#[ignore = "writes rust/testdata/db/v29-matches.db"]
+fn make_v29_automation_fixture() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = fresh_v16(&dir.path().join("v29.db"));
+    musaic_db::migrate::upgrade_to(&mut conn, 29).unwrap();
+    conn.execute(
+        "INSERT OR IGNORE INTO libraries(path, scanned_at) VALUES (?1, '2026-01-01T00:00:00Z')",
+        [LIBRARY],
+    )
+    .unwrap();
+    let epoch: String = conn
+        .query_row("SELECT epoch FROM library_epoch", [], |r| r.get(0))
+        .unwrap();
+    let group = "11111111-1111-4111-8111-111111111111";
+    let release = "22222222-2222-4222-8222-222222222222";
+    // (number, name, group, release, chosen, last checked, missing since)
+    type Row<'a> = (
+        u32,
+        &'a str,
+        Option<&'a str>,
+        Option<&'a str>,
+        bool,
+        Option<&'a str>,
+        Option<&'a str>,
+    );
+    let checked = Some("2026-01-03T00:00:00Z");
+    let albums: [Row<'_>; 8] = [
+        (1, "No Match", None, None, false, None, None),
+        (2, "Observed Group", Some(group), None, false, checked, None),
+        (
+            3,
+            "Observed Release",
+            Some(group),
+            Some(release),
+            false,
+            checked,
+            None,
+        ),
+        (
+            4,
+            "Chosen Release",
+            Some(group),
+            Some(release),
+            true,
+            checked,
+            None,
+        ),
+        (
+            5,
+            "Chosen Without Release",
+            Some(group),
+            None,
+            true,
+            checked,
+            None,
+        ),
+        (
+            6,
+            "Chosen Unchecked",
+            Some(group),
+            Some(release),
+            true,
+            None,
+            None,
+        ),
+        (7, "Blocked Group", None, None, false, None, None),
+        (
+            8,
+            "Missing",
+            Some(group),
+            Some(release),
+            true,
+            checked,
+            Some("2026-02-01T00:00:00Z"),
+        ),
+    ];
+    for (n, name, rg, rel, chosen, checked, missing) in albums {
+        let dir_name = format!("Synthetic Artist - {name} [FLAC]");
+        conn.execute(
+            "INSERT INTO albums(id, library_path, path, dir_name, title, artist, track_count,
+                 mb_release_group_mbid, mb_release_mbid, mb_match_score, mb_last_checked_at,
+                 mb_anchor_chosen, missing_since)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'Synthetic Artist', 2, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                format!("e00000000000000{n}"),
+                LIBRARY,
+                format!("{LIBRARY}/{dir_name}"),
+                dir_name,
+                name,
+                rg,
+                rel,
+                rg.map(|_| 90),
+                checked,
+                chosen,
+                missing,
+            ],
+        )
+        .unwrap();
+    }
+    conn.execute(
+        "INSERT INTO album_blocked_mb_release_groups(album_id, release_group_mbid, blocked_at)
+         VALUES ('e000000000000007', ?1, '2026-01-04T00:00:00Z')",
+        [group],
+    )
+    .unwrap();
+    for (seq, id, first, new, missing) in [(1, "scan-first", 1, 0, 0), (2, "scan-new", 0, 2, 1)] {
+        conn.execute(
+            "INSERT INTO scan_commits(seq, id, library_path, library_epoch, committed_at,
+                 first_scan, album_count, new_count, changed_count, returned_count,
+                 missing_count, last_check_run_id)
+             VALUES (?1, ?2, ?3, ?4, '2026-01-02T00:00:00Z', ?5, 8, ?6, 0, 0, ?7, 0)",
+            params![seq, id, LIBRARY, epoch, first, new, missing],
+        )
+        .unwrap();
+    }
+    for (album, kind) in [(1, "new"), (2, "new"), (8, "missing")] {
+        conn.execute(
+            "INSERT INTO scan_commit_albums(scan_id, album_id, kind) VALUES ('scan-new', ?1, ?2)",
+            params![format!("e00000000000000{album}"), kind],
+        )
+        .unwrap();
+    }
+    conn.execute(
+        "INSERT INTO scan_dispatches(scan_id, state, consent_id, updated_at)
+         VALUES ('scan-new', 'owed', 'synthetic-consent', '2026-01-02T00:00:00Z')",
+        [],
+    )
+    .unwrap();
+    for (i, state) in [
+        "queued",
+        "claimed",
+        "running",
+        "awaiting_review",
+        "applied",
+        "discarded",
+        "failed",
+        "cancelled",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let n = i + 1;
+        let leased = matches!(state, "claimed" | "running");
+        conn.execute(
+            "INSERT INTO delegated_work(id, group_id, kind, album_id, library_epoch,
+                 base_revision, state, input_json, input_digest, created_at, updated_at,
+                 available_at, principal_id, lease_token_hash, lease_expires_at, attempts,
+                 max_attempts, attempt_digest, question_digest)
+             VALUES (?1, ?1, 'metadata.identify', ?2, ?3, 'rev', ?4, '{}', ?5, 1000, 1000, 1000,
+                 ?6, ?7, ?8, 0, 3, ?9, ?10)",
+            params![
+                format!("work-{n}"),
+                format!("e00000000000000{n}"),
+                epoch,
+                state,
+                format!("digest-{n}"),
+                leased.then_some("p_both"),
+                leased.then_some("hash"),
+                leased.then_some(4_000_000_000_000_i64),
+                format!("attempt-{n}"),
+                format!("question-{n}"),
+            ],
+        )
+        .unwrap();
+    }
+    conn.execute(
+        "INSERT INTO agent_pairings(id, name, scopes, secret_fingerprint, created_at)
+         VALUES ('p_both', 'p_both', '[\"library.read\",\"proposal.submit\"]', 'synthetic',
+             '2026-01-01T00:00:00Z')",
+        [],
+    )
+    .unwrap();
+    save(&conn, "v29-matches.db");
+}

@@ -52,7 +52,8 @@ fn dump(c: &Connection) -> Vec<String> {
     for t in rows(
         c,
         "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' \
-         AND name NOT IN ('schema_version', 'scan_dispatches') ORDER BY name",
+         AND name NOT IN ('schema_version', 'scan_dispatches', \
+         'release_confirmations', 'automation_runs', 'automation_decisions') ORDER BY name",
     ) {
         let t = t.trim_matches('\'');
         let columns = rows(c, &format!("SELECT name FROM pragma_table_info('{t}')"))
@@ -151,7 +152,6 @@ fn the_v29_step_adds_four_things_and_changes_no_other_value() {
         matches!(opened, Opened::Migrated { from: 28, .. }),
         "{opened:?}"
     );
-    assert_eq!(SCHEMA_VERSION, 29);
     assert_migrated(db.connection());
     assert_eq!(dump(db.connection()), before);
     assert_eq!(rows(db.connection(), kept), requests);

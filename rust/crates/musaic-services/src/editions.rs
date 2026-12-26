@@ -108,9 +108,9 @@ fn unavailable(why: impl std::fmt::Display, offline: bool) -> OpError {
 }
 
 /// A failed request, as a sentence and whether nothing was reachable.
-struct Failed {
-    why: String,
-    offline: bool,
+pub(crate) struct Failed {
+    pub(crate) why: String,
+    pub(crate) offline: bool,
 }
 
 impl From<musaic_net::ClientError> for Failed {
@@ -122,24 +122,26 @@ impl From<musaic_net::ClientError> for Failed {
     }
 }
 
-fn parse_failed(e: impl std::fmt::Display) -> Failed {
+pub(crate) fn parse_failed(e: impl std::fmt::Display) -> Failed {
     Failed {
         why: e.to_string(),
         offline: false,
     }
 }
 
-fn search<T: Transport + ?Sized>(
+/// A name search's hits, and how many the catalog says there are.
+pub(crate) fn search<T: Transport + ?Sized>(
     mb: &MusicBrainzClient<&T>,
     artist: &str,
     title: &str,
-) -> Result<Vec<Value>, Failed> {
+) -> Result<(Vec<Value>, Option<usize>), Failed> {
     let body = mb.body(MusicBrainzClient::<&T>::search_request(artist, title))?;
     let doc: Value = serde_json::from_slice(&body).map_err(parse_failed)?;
-    Ok(doc["release-groups"]
+    let hits = doc["release-groups"]
         .as_array()
         .cloned()
-        .unwrap_or_default())
+        .unwrap_or_default();
+    Ok((hits, doc["count"].as_u64().map(|n| n as usize)))
 }
 
 /// Which groups to browse: the stored one, else the best three of a name
@@ -160,7 +162,7 @@ fn groups<T: Transport + ?Sized>(
     let searching = request.stored_group.is_none() || !request.hint.is_empty();
     if searching && !request.artist.is_empty() && !request.title.is_empty() {
         match search(mb, &request.artist, &request.title) {
-            Ok(mut hits) => {
+            Ok((mut hits, _)) => {
                 hits.retain(|g| {
                     g["id"]
                         .as_str()
@@ -383,26 +385,31 @@ pub fn disk_tracks(album_dir: &str) -> Vec<DiskTrack> {
         .into_iter()
         .map(|p| {
             let file = crate::sources::file_name(&p);
-            let Ok(m) = flacmeta::read(&p) else {
-                return DiskTrack {
+            match flacmeta::read(&p) {
+                Ok(m) => disk_track(file, &m),
+                Err(_) => DiskTrack {
                     file,
                     ..DiskTrack::default()
-                };
-            };
-            let (disc, number) = numbers(&m);
-            DiskTrack {
-                file,
-                disc,
-                number,
-                title: m
-                    .values("title")
-                    .next()
-                    .filter(|t| !t.trim().is_empty())
-                    .map(str::to_string),
-                duration_s: Some(m.info.length()).filter(|d| *d > 0.0),
+                },
             }
         })
         .collect()
+}
+
+/// One readable file as the comparison reads it.
+pub(crate) fn disk_track(file: String, m: &flacmeta::FlacMeta) -> DiskTrack {
+    let (disc, number) = numbers(m);
+    DiskTrack {
+        file,
+        disc,
+        number,
+        title: m
+            .values("title")
+            .next()
+            .filter(|t| !t.trim().is_empty())
+            .map(str::to_string),
+        duration_s: Some(m.info.length()).filter(|d| *d > 0.0),
+    }
 }
 
 /// An image the collector supplied, held for the open comparison.

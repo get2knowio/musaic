@@ -103,6 +103,9 @@ pub enum Details {
     ScanRunning,
     /// Members' folders are one folder or lie one inside another.
     SharedFolder,
+    /// Why the automation rule's consent or a run of it was not changed
+    /// (spec 020), as a code.
+    Automation { reason: &'static str },
 }
 
 /// An operation's failure. Every variant carries `message`, a plain sentence

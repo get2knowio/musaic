@@ -66,3 +66,14 @@ generator `make_v28_dispatch_fixture` in
 `crates/musaic-db/tests/make_job_fixtures.rs` while the build's schema was v28.
 Frozen: the v29 upgrade tests copy it, and nothing may regenerate it now that the schema is
 past v28.
+
+`v29-matches.db` is a synthetic database at schema v29: eight albums under the
+made-up library path in each state a match can be in (none, a release group
+only, a looked-up release, a chosen release with and without a last-checked
+time, a chosen mark with no release, a blocked group, a Missing album with a
+chosen release), two scan records (one with an owed dispatch), a research
+request in each of the eight states and one pairing. Made from `v16-empty.db`
+by the ignored generator `make_v29_automation_fixture` in
+`crates/musaic-db/tests/make_job_fixtures.rs` while the build's schema was v29.
+Frozen: the v30 upgrade tests copy it, and nothing may regenerate it now that
+the schema is past v29.

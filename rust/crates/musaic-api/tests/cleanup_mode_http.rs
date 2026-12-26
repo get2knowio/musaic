@@ -46,3 +46,14 @@ async fn the_mode_round_trips_and_manual_refuses_the_several_album_routes() {
         assert_eq!(r.json()["code"], "manual_mode", "{path}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn put_accepts_intelligent() {
+    let sb = Sandbox::new();
+    let app = router(sb.state_no_lifespan());
+    let route = "/api/settings/cleanup-mode";
+    let r = call(&app, "PUT", route, Some(&json!({"mode": "intelligent"}))).await;
+    assert_eq!((r.status, r.json()), (200, json!({"mode": "intelligent"})));
+    let r = call(&app, "GET", "/api/settings", None).await;
+    assert_eq!(r.json()["cleanup_mode"], "intelligent");
+}

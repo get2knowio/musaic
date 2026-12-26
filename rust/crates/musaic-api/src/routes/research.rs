@@ -40,7 +40,7 @@ fn wrong(ty: &str, loc: &[&str], message: &str) -> ApiError {
 }
 
 /// The object at `loc`, holding no key but `keys`.
-fn object<'a>(
+pub(crate) fn object<'a>(
     value: Option<&'a Value>,
     loc: &[&str],
     keys: &[&str],
@@ -78,7 +78,11 @@ fn text(map: &Map<String, Value>, loc: &[&str], key: &str) -> Result<Option<Stri
     }
 }
 
-fn required_text(map: &Map<String, Value>, loc: &[&str], key: &str) -> Result<String, ApiError> {
+pub(crate) fn required_text(
+    map: &Map<String, Value>,
+    loc: &[&str],
+    key: &str,
+) -> Result<String, ApiError> {
     text(map, loc, key)?.ok_or_else(|| {
         let mut loc = loc.to_vec();
         loc.push(key);

@@ -1,6 +1,9 @@
 # Quickstart: checking spec 020
 
-Scratch config dir, memory secrets, recorded offline answers; never a real library.
+Scratch config dir, memory secrets, never a real library. `--network offline` answers no
+lookup, so the steps that evaluate (4 to 9) need `--network replay --replay-dir <dir>` with
+synthetic answers in the replay transport's layout, written by an ignored test under a temp
+dir and never committed.
 
 1. Start the server on an empty config dir. Settings → Cleanup shows three modes,
    Assisted selected.

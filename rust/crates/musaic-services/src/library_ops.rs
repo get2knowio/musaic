@@ -289,13 +289,17 @@ pub fn clear_mb_anchor(
     album_id: &str,
 ) -> Result<Option<String>, OpError> {
     resolve_album_dict(&conn, library_dir().as_deref(), album_id, order)?;
-    let rejected = musaic_db::mb_anchor::get_album_mb_anchor(&conn, album_id)?
+    // The block and the clear land together, so nothing sees the match gone
+    // and not yet rejected.
+    let tx = musaic_db::immediate(&conn)?;
+    let rejected = musaic_db::mb_anchor::get_album_mb_anchor(&tx, album_id)?
         .map(|a| a.release_group_mbid)
         .filter(|r| !r.is_empty());
     if let Some(rg) = &rejected {
-        musaic_db::mb_anchor::add_blocked_mb_release_group(&conn, album_id, rg, &now_iso())?;
+        musaic_db::mb_anchor::add_blocked_mb_release_group(&tx, album_id, rg, &now_iso())?;
     }
-    musaic_db::mb_anchor::clear_album_mb_anchor(&conn, album_id)?;
+    musaic_db::mb_anchor::clear_album_mb_anchor(&tx, album_id)?;
+    tx.commit()?;
     drop(conn);
     resolver.invalidate(Some(album_id));
     bus.publish(&Event::AlbumTagsChanged {

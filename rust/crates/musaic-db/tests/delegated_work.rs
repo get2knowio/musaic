@@ -81,6 +81,8 @@ fn upgrades_every_legacy_state_grouped_once_and_retains_raw_history() {
         "DROP TABLE delegation_events; DROP TABLE delegation_event_state;
          DROP TABLE agent_host_observations; DROP TABLE research_history;
          DROP TABLE local_attempts;
+         DROP TABLE automation_decisions; DROP TABLE automation_runs;
+         DROP TABLE release_confirmations;
          DROP TABLE scan_dispatches;
          DROP TABLE scan_commit_albums; DROP TABLE scan_commits;
          ALTER TABLE check_runs DROP COLUMN unevaluated_json;

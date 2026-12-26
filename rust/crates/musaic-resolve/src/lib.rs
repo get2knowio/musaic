@@ -28,6 +28,7 @@ pub mod resolution;
 pub mod resolver;
 pub mod similarity;
 pub mod source;
+pub mod unique_fit;
 pub mod vote;
 
 pub use acoustid::{LookupResponse, LookupResult};

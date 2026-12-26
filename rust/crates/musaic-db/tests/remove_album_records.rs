@@ -9,10 +9,13 @@ use musaic_db::{Db, albums};
 use rusqlite::{Connection, types::Value};
 
 /// Removed with the album's row (`ON DELETE CASCADE`).
-const GONE: [&str; 6] = [
+const GONE: [&str; 8] = [
     "album_blocked_mb_release_groups",
+    // A decision stays in the history without the id.
+    "automation_decisions",
     "fingerprint_rejects",
     "local_attempts",
+    "release_confirmations",
     "scan_commit_albums",
     "track_fingerprints",
     "track_tags",

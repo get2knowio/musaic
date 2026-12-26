@@ -147,3 +147,41 @@ pub const V29_OBJECTS: &[(&str, &str, &str)] = &[
     ),
     ("index", "delegated_work_album_kind", "delegated_work"),
 ];
+
+/// The v30 objects in `sqlite_master` order, after [`V29_OBJECTS`].
+#[allow(dead_code)]
+pub const V30_OBJECTS: &[(&str, &str, &str)] = &[
+    ("table", "release_confirmations", "release_confirmations"),
+    (
+        "index",
+        "sqlite_autoindex_release_confirmations_1",
+        "release_confirmations",
+    ),
+    ("table", "automation_runs", "automation_runs"),
+    (
+        "index",
+        "sqlite_autoindex_automation_runs_1",
+        "automation_runs",
+    ),
+    (
+        "index",
+        "sqlite_autoindex_automation_runs_2",
+        "automation_runs",
+    ),
+    ("table", "automation_decisions", "automation_decisions"),
+    (
+        "index",
+        "sqlite_autoindex_automation_decisions_1",
+        "automation_decisions",
+    ),
+    (
+        "index",
+        "sqlite_autoindex_automation_decisions_2",
+        "automation_decisions",
+    ),
+    (
+        "index",
+        "automation_decisions_album",
+        "automation_decisions",
+    ),
+];

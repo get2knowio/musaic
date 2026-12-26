@@ -7,6 +7,7 @@ pub mod agent;
 pub mod album_saves;
 pub mod analyze;
 pub mod apply;
+pub mod automation;
 pub mod batches;
 pub mod checks;
 pub mod database;
@@ -25,7 +26,7 @@ pub mod settings;
 pub mod system;
 pub mod tags;
 
-pub use error::{OpError, Subject};
+pub use error::{Details, OpError, Subject};
 pub use events::{Feed, Listening};
 
 use crate::App;
@@ -69,6 +70,9 @@ impl Ops {
     }
     pub fn jobs(&self) -> jobs::Jobs<'_> {
         jobs::Jobs { app: &self.app }
+    }
+    pub fn automation(&self) -> automation::Automation<'_> {
+        automation::Automation { app: &self.app }
     }
     pub fn research(&self) -> research::Research<'_> {
         research::Research { app: &self.app }
