@@ -1435,6 +1435,7 @@ export interface ListedScanRecord extends ScanRecordInfo {
   current: boolean;
   research?: ScanResearch;
   automation?: ScanAutomation | null;
+  coverRule?: ScanCovers | null;
 }
 
 /** What became of the research after a scan (spec 019). `none`: the scan found
@@ -1490,4 +1491,119 @@ export interface ScanSummaryResponse {
   research?: ScanResearch | null;
   /** Of `scan`. */
   automation?: ScanAutomation | null;
+  coverRule?: ScanCovers | null;
+}
+
+// --- The cover rule (spec 021) ---
+
+export interface CoverRuleRef {
+  id: string;
+  version: number;
+  name: string;
+  digest: string;
+}
+
+export interface CoverRuleStatus {
+  state: "off" | "active" | "paused" | "lapsed" | "unavailable" | "unreadable";
+  /** `manual` when unavailable; why it lapsed. */
+  reason?: string;
+  mode: CleanupMode;
+  rule: CoverRuleRef;
+  activatedAt?: string;
+  recovery: { bytes: number; runs: number };
+  /** The ids of the lists that wait for an approval. */
+  lists: string[];
+}
+
+/** The lists are term codes, worded by `lib/coverWords`. */
+export interface CoverRulePreview {
+  rule: CoverRuleRef;
+  digest: string;
+  eligibility: string[];
+  evidence: string[];
+  effects: string[];
+  recovery: string[];
+  timing: string[];
+  never: string[];
+  limits: string[];
+  stops: string[];
+  reasons: { code: string; text: string }[];
+  recoveryLocation: string;
+}
+
+export type CoverRunState =
+  | "owed"
+  | "evaluating"
+  | "awaiting_approval"
+  | "running"
+  | "done"
+  | "skipped"
+  | "cancelled"
+  | "interrupted";
+
+export interface CoverCounts {
+  eligible: number;
+  leftOut: number;
+  written: number;
+  partlyDone: number;
+  restored: number;
+  partlyRestored: number;
+  gone: number;
+  pending: number;
+}
+
+export interface CoverRun {
+  id: string;
+  kind: "scan" | "asked";
+  scanId: string | null;
+  scope: string | null;
+  state: CoverRunState;
+  reason?: string;
+  counts: CoverCounts;
+  /** Of the library that is open. */
+  here: boolean;
+  restorable: boolean;
+  recoveryBytes: number;
+  recoveryDiscarded: boolean;
+  createdAt: string;
+  endedAt: string | null;
+}
+
+export interface CoverRunAlbum {
+  albumId: string | null;
+  title: string;
+  artist: string;
+  outcome: string | null;
+  reason: string | null;
+  releaseMbid: string | null;
+  hasImage: boolean;
+  tracks: number;
+  recoveryBytes: number;
+  libraryBytes: number;
+  files: { name: string; state: string }[];
+  sidecar: string | null;
+}
+
+export type CoverRunDetail = CoverRun & {
+  albums: CoverRunAlbum[];
+  /** Only while the list waits to be approved. */
+  digest?: string;
+  free?: { recoveryBytes: number | null; libraryBytes: number | null };
+};
+
+export interface CoverRestored {
+  files: { name: string; result: string }[];
+  sidecar: string | null;
+  damaged: boolean;
+}
+
+export type CoverScope = "library" | { scan: string } | { albums: string[] };
+
+/** The cover list of one scan. */
+export interface ScanCovers {
+  runId: string;
+  state: CoverRunState;
+  eligible: number;
+  written: number;
+  leftOut: number;
 }

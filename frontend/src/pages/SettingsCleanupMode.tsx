@@ -1,12 +1,13 @@
 /**
  * The cleanup mode, kept by the server (spec 014), the automation rule of the
- * third mode (spec 020) and, apart from the mode, research after scans
- * (spec 019).
+ * third mode (spec 020), the cover rule (spec 021) and, apart from the mode,
+ * research after scans (spec 019).
  */
 import { useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import AutomationRuleDialog from "@/components/AutomationRuleDialog";
+import CoverRuleSection from "@/components/CoverRuleSection";
 import AutomationRunNowDialog from "@/components/AutomationRunNowDialog";
 import ResearchAfterScanDialog from "@/components/ResearchAfterScanDialog";
 import {
@@ -53,6 +54,7 @@ export default function CleanupModePanel() {
     <>
       <Mode />
       <AutomationRule />
+      <CoverRuleSection />
       <ResearchAfterScans />
     </>
   );

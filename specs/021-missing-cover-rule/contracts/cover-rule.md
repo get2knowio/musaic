@@ -10,7 +10,7 @@ cookie. Reads change nothing. Errors use the existing `OpError` rendering with t
 | `POST /activate` `{digest}` | `cover_rule.activate` | 409 `rule_changed`, 409 `mode_manual`, 409 `no_library`, 409 `restore_running` |
 | `POST /pause`, `/resume`, `/deactivate` | same names | 409 `not_active` / `not_paused` |
 | `GET /runs` | `cover_rule.runs` | newest first, counts per outcome, `restorable`, `recoveryBytes` |
-| `GET /runs/{id}` | `cover_rule.run` | members with outcome, reason, per-file state; `digest` only while `awaiting_approval`; 404 `run_gone` |
+| `GET /runs/{id}` | `cover_rule.run` | members with outcome, reason, per-file state; `digest` and `free` (`{recoveryBytes, libraryBytes}`, the free space now, each null when it cannot be read) only while `awaiting_approval`; 404 `run_gone` |
 | `POST /prepare` `{scope}` | `cover_rule.prepare` | scope `library`, `{scan}`, `{albums:[…]}`; 409 `not_active`, 409 `list_open`, 410 `scan_gone` |
 | `POST /runs/{id}/approve` `{digest, albums?}` | `cover_rule.approve` | 409 `list_changed`, 409 `not_awaiting_approval`, 409 `not_active`, 409 `mode_manual`, 409 `restore_running`; 422 for no album or one not on the list |
 | `POST /runs/{id}/cancel` | `cover_rule.cancel` | a list not yet approved; changes nothing in the library; 409 `not_awaiting_approval` |

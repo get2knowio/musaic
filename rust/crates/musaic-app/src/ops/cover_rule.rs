@@ -244,7 +244,19 @@ pub struct RunDetail {
     pub run: RunSummary,
     /// Of the list as shown, while it waits to be approved.
     pub digest: Option<String>,
+    /// What is free now, while the list waits to be approved.
+    pub free: Option<FreeNow>,
     pub albums: Vec<RunAlbum>,
+}
+
+/// The free space a waiting list is read against. `None` where it cannot be
+/// read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FreeNow {
+    /// Where recovery information is kept.
+    pub recovery: Option<u64>,
+    /// Where the library is.
+    pub library: Option<u64>,
 }
 
 /// The albums a list asked for is prepared of.
@@ -698,15 +710,24 @@ impl CoverRule<'_> {
             return Ok(RunDetail {
                 albums: approved.chain(left).collect(),
                 digest: None,
+                free: None,
                 run: record_summary(&record, self.app.library_dir().as_deref()),
             });
         }
         let run = cover_runs::get(&conn, id)?.ok_or_else(|| unknown(id))?;
         let rows = cover_runs::albums(&conn, id)?;
         let digest = (run.state == RunState::AwaitingApproval).then(|| list_digest(&run, &rows));
+        let free = digest.is_some().then(|| FreeNow {
+            recovery: (self.app.0.free_space)(self.app.config_dir()).ok(),
+            library: self
+                .app
+                .library_dir()
+                .and_then(|l| (self.app.0.free_space)(std::path::Path::new(&l)).ok()),
+        });
         Ok(RunDetail {
             albums: rows.iter().map(|r| self.listed_album(r)).collect(),
             digest,
+            free,
             run: self.summary_of(&conn, &run, None)?,
         })
     }

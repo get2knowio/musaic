@@ -242,37 +242,37 @@ and `research.md` say the same; `spec.md` already carried the rewording of N26.
 
 ### Failing tests first
 
-- [ ] T085 `hooks/useLibraryEventsStream.test.tsx`: `CoverRuleChanged`, `SettingsChanged`, `LibraryScanCompleted`, `BulkBatchCompleted` and `open` refresh `["cover-rule"]` and `["cover-runs"]`; renames and removals refresh the runs; `CoverRuleChanged` refreshes the three scan keys; no event touches `["cover-rule-preview"]` or `["cover-list"]` (N25).
-- [ ] T086 [P] [US1] `pages/settingsCoverRule.test.tsx` (new): each state's words and only its actions; unavailable in Manual with the reason; the preview names every reason; focus goes to the state line when a pressed button goes away; Enter in any field activates nothing.
-- [ ] T087 [P] [US2] `components/CoverListDialog.test.tsx` (new): each album with release, image, tracks and space; the left out with reasons; a subset is approved by id; `list_changed` reads again and asks again; Enter approves nothing; the list does not move when an event arrives; an approval names the number of albums and that files will be written.
-- [ ] T088 [P] [US5] `components/ActivityPanel.covers.test.tsx` (new): waiting lists, runs with true counts, each album's reason, the partly done album with each file's state and its two choices, restore and what it left, the size and the discard confirmation naming what can no longer be restored.
-- [ ] T089 [P] `lib/coverWords.test.ts` (new): every state, outcome, reason and file state has words; none says that every change can be undone. `lib/scanStatus.test.ts`: the scan's sentence with a list ready, with none eligible, and while it is prepared.
-- [ ] T090 [P] [US3] `components/workAnnouncer.test.tsx`: a finished, paused and interrupted run is said once, and not again after a reload.
+- [X] T085 `hooks/useLibraryEventsStream.test.tsx`: `CoverRuleChanged`, `SettingsChanged`, `LibraryScanCompleted`, `BulkBatchCompleted` and `open` refresh `["cover-rule"]` and `["cover-runs"]`; renames and removals refresh the runs; `CoverRuleChanged` refreshes the three scan keys; no event touches `["cover-rule-preview"]` or `["cover-list"]` (N25).
+- [X] T086 [P] [US1] `pages/settingsCoverRule.test.tsx` (new): each state's words and only its actions; unavailable in Manual with the reason; the preview names every reason; focus goes to the state line when a pressed button goes away; Enter in any field activates nothing.
+- [X] T087 [P] [US2] `components/CoverListDialog.test.tsx` (new): each album with release, image, tracks and space; the left out with reasons; a subset is approved by id; `list_changed` reads again and asks again; Enter approves nothing; the list does not move when an event arrives; an approval names the number of albums and that files will be written.
+- [X] T088 [P] [US5] `components/ActivityPanel.covers.test.tsx` (new): waiting lists, runs with true counts, each album's reason, the partly done album with each file's state and its two choices, restore and what it left, the size and the discard confirmation naming what can no longer be restored.
+- [X] T089 [P] `lib/coverWords.test.ts` (new): every state, outcome, reason and file state has words; none says that every change can be undone. `lib/scanStatus.test.ts`: the scan's sentence with a list ready, with none eligible, and while it is prepared.
+- [X] T090 [P] [US3] `components/workAnnouncer.test.tsx`: a finished, paused and interrupted run is said once, and not again after a reload.
 
 ### Implementation
 
-- [ ] T091 `lib/types.ts`, `lib/api.ts`, `test/covers.ts`, `lib/coverWords.ts` (plurals from `counted`).
-- [ ] T092 `hooks/useCoverRule.ts` (`staleTime: Infinity`; no `invalidateQueries` in a mutation) and the map, resync list and doc comment in `hooks/useLibraryEventsStream.ts` (N25).
-- [ ] T093 [US1] `components/CoverRuleSection.tsx`, shown by `pages/SettingsCleanupMode.tsx`, and `components/CoverRuleDialog.tsx`. The words of the Manual, Assisted and automation-rule texts stay true (N25).
-- [ ] T094 [US2] `components/CoverListDialog.tsx`, opened from Settings, Activity, the scan's sentence and the albums selected in Review (`pages/Review.tsx`).
-- [ ] T095 [US5] `components/CoverRuns.tsx` in `components/ActivityPanel.tsx`, with restore, keep, discard and stop.
-- [ ] T096 [US2] The sentence in `lib/scanStatus.ts` and `components/ScanStatus.tsx`; the news in `components/WorkAnnouncer.tsx`.
-- [ ] T097 Checkpoint: run the Gate with the frontend line; record it.
+- [X] T091 `lib/types.ts`, `lib/api.ts`, `test/covers.ts`, `lib/coverWords.ts` (plurals from `counted`).
+- [X] T092 `hooks/useCoverRule.ts` (`staleTime: Infinity`; no `invalidateQueries` in a mutation) and the map, resync list and doc comment in `hooks/useLibraryEventsStream.ts` (N25).
+- [X] T093 [US1] `components/CoverRuleSection.tsx`, shown by `pages/SettingsCleanupMode.tsx`, and `components/CoverRuleDialog.tsx`. The words of the Manual, Assisted and automation-rule texts stay true (N25).
+- [X] T094 [US2] `components/CoverListDialog.tsx`, opened from Settings, Activity, the scan's sentence and the albums selected in Review (`pages/Review.tsx`).
+- [X] T095 [US5] `components/CoverRuns.tsx` in `components/ActivityPanel.tsx`, with restore, keep, discard and stop.
+- [X] T096 [US2] The sentence in `lib/scanStatus.ts` and `components/ScanStatus.tsx`; the news in `components/WorkAnnouncer.tsx`.
+- [X] T097 Checkpoint: run the Gate with the frontend line; record it.
 
 ## Phase 9: Slice 8 - Documentation, verification and close
 
-- [ ] T098 [P] `CLAUDE.md`: crate map (schema v31, the new modules, the `cover_rule` group), rule 1 (`CoverRuleChanged` as a report; what a run and a restore publish), rule 5 (the new keys and the two outside the map), rule 6 (the owed run in the snapshot save; what a partly done album holds; what a rename, merge and removal do), and the fixture list.
-- [ ] T099 [P] `docs/operations.md`: check the sixteen rows and the totals against `operations_inventory.rs`; describe the group; the row of `settings.set_cleanup_mode` says that Manual lapses this rule too.
-- [ ] T100 [P] `docs/desktop.md`, data locations: `cover-rule.json`, `cover-images/`, `cover-runs/`, that a database restore loses none of them, and that recovery information is kept until discarded. `docs/agents.md`: no assistant reaches the rule.
-- [ ] T101 [P] `CHANGELOG.md`, Unreleased, Added: what the rule does, that it is off until turned on, that it asks the Cover Art Archive after a scan once on, that no file changes before a list is approved, and what restore can and cannot do.
-- [ ] T102 [P] `rust/testdata/db/README.md`: check T003's paragraph against the committed file and say it is frozen.
-- [ ] T103 [P] `scripts/mac-checks/98-spec-021-missing-cover-rule.sh`, shaped like `97-spec-020-intelligent-automation.sh`: a list approved in the packaged window, a quit mid-run, a restore, `cover.jpg` on a case-insensitive volume, VoiceOver and keyboard. `scripts/validate_on_mac.sh --list` names them.
-- [ ] T104 Real app: the server with the built UI, `--verification-memory-secrets`, a scratch config dir, `--network replay` with invented answers. Walk `quickstart.md` steps 1 to 10, comparing file hashes from outside the app; by keyboard only at 720 × 480 and 1280 × 860, at 100% and 200% text. Fix what is found, each with a test.
-- [ ] T105 10,000 albums (`scripts/bench/gen_bench_library.py`, release build, offline): the longest `GET /api/review`, `GET /api/cover-rule`, its preview and activation, with the rule off, active with a waiting list, and paused, against the build of T001 on the same machine (SC-007). Measured by hand; no threshold on a duration enters a test (N26).
-- [ ] T106 Finish `specs/021-missing-cover-rule/evidence/checks.md`: for each FR and SC what was verified and how, the measurements, and plainly what was not verified (macOS and Windows windows, VoiceOver, live images, a real power loss).
-- [ ] T107 File follow-up issues in `get2knowio/musaic` under the public-text rule and record their numbers in `evidence/checks.md`: whether writes without an approval at that time should ever be allowed, which needs a constitution amendment (a question for the collector); the catalog's embedded-art flag looks at the first track only (`musaic-scan/src/scan.rs`); hard links of a track cannot be counted on Windows (N3); and anything else deferred on the way.
-- [ ] T108 Run the Gate from a clean checkout state, compare `git status` with the never-commit list, and mark every task done or say why not.
-- [ ] T109 The pull request, naming what was not verified. Left to the launching session.
+- [X] T098 [P] `CLAUDE.md`: crate map (schema v31, the new modules, the `cover_rule` group), rule 1 (`CoverRuleChanged` as a report; what a run and a restore publish), rule 5 (the new keys and the two outside the map), rule 6 (the owed run in the snapshot save; what a partly done album holds; what a rename, merge and removal do), and the fixture list.
+- [X] T099 [P] `docs/operations.md`: check the sixteen rows and the totals against `operations_inventory.rs`; describe the group; the row of `settings.set_cleanup_mode` says that Manual lapses this rule too.
+- [X] T100 [P] `docs/desktop.md`, data locations: `cover-rule.json`, `cover-images/`, `cover-runs/`, that a database restore loses none of them, and that recovery information is kept until discarded. `docs/agents.md`: no assistant reaches the rule.
+- [X] T101 [P] `CHANGELOG.md`, Unreleased, Added: what the rule does, that it is off until turned on, that it asks the Cover Art Archive after a scan once on, that no file changes before a list is approved, and what restore can and cannot do.
+- [X] T102 [P] `rust/testdata/db/README.md`: check T003's paragraph against the committed file and say it is frozen.
+- [X] T103 [P] `scripts/mac-checks/98-spec-021-missing-cover-rule.sh`, shaped like `97-spec-020-intelligent-automation.sh`: a list approved in the packaged window, a quit mid-run, a restore, `cover.jpg` on a case-insensitive volume, VoiceOver and keyboard. `scripts/validate_on_mac.sh --list` names them.
+- [X] T104 Real app: the server with the built UI, `--verification-memory-secrets`, a scratch config dir, `--network replay` with invented answers. Walk `quickstart.md` steps 1 to 10, comparing file hashes from outside the app; by keyboard only at 720 × 480 and 1280 × 860, at 100% and 200% text. Fix what is found, each with a test. Done with the gaps `evidence/checks.md` names (no partly done album from a kill, 200% text approximated; the one fix is layout, with no test).
+- [X] T105 10,000 albums (`scripts/bench/gen_bench_library.py`, release build, offline): the longest `GET /api/review`, `GET /api/cover-rule`, its preview and activation, with the rule off, active with a waiting list, and paused, against the build of T001 on the same machine (SC-007). Measured by hand; no threshold on a duration enters a test (N26).
+- [X] T106 Finish `specs/021-missing-cover-rule/evidence/checks.md`: for each FR and SC what was verified and how, the measurements, and plainly what was not verified (macOS and Windows windows, VoiceOver, live images, a real power loss).
+- [X] T107 File follow-up issues in `get2knowio/musaic` under the public-text rule and record their numbers in `evidence/checks.md`: whether writes without an approval at that time should ever be allowed, which needs a constitution amendment (a question for the collector); the catalog's embedded-art flag looks at the first track only (`musaic-scan/src/scan.rs`); hard links of a track cannot be counted on Windows (N3); and anything else deferred on the way. Filed: #496 to #503 (#497 is the hard links, #501 the collector's question, #502 the first-track art flag, #503 why a list is waiting).
+- [X] T108 Run the Gate from a clean checkout state, compare `git status` with the never-commit list, and mark every task done or say why not.
+- [ ] T109 The pull request, naming what was not verified. Left to the launching session. Not done: the launching session's.
 
 ## Dependencies
 

@@ -292,6 +292,9 @@ impl World {
 
     async fn approve(&self, run: &str) -> Value {
         let detail = self.run_in(run, "awaiting_approval").await;
+        // The free space the list is read against is said with it.
+        assert!(detail["free"]["recoveryBytes"].is_u64(), "{detail}");
+        assert!(detail["free"]["libraryBytes"].is_u64(), "{detail}");
         let body = json!({"digest": detail["digest"]});
         self.ok(
             "POST",

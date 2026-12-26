@@ -133,7 +133,9 @@ attempt left. A request whose album changed ends ("the album changed after this 
 asked"); **Ask again** opens a new preview for that album. Cancelling a request refuses a
 reply that arrives later, and nothing of it is kept. Nothing a result says is applied
 without your approval, in any cleanup mode. No assistant can activate, pause or run the
-automation rule of Intelligent automation: no tool reaches it.
+automation rule of Intelligent automation: no tool reaches it. The same holds for the rule that
+adds missing covers: no assistant can turn it on, approve a list, restore an album or discard
+what a restore needs.
 
 ## Skills, events and your own host
 

@@ -201,3 +201,121 @@ the row as before) and step 5 of `cover_rule_acceptance.rs` over HTTP;
 `a_crash_after_a_track`, `a_crash_after_all_tracks`, `a_crash_after_the_sidecar`
 and `a_crash_during_a_restore` (nothing written again after the restart) and the
 pause test of `cover_run.rs`.
+
+## Phase 8
+
+| File | Seen failing before the code? |
+|---|---|
+| `useLibraryEventsStream.test.tsx`, `scanStatus.test.ts`, `coverWords.test.ts`, `settingsCoverRule.test.tsx`, `CoverListDialog.test.tsx`, `ActivityPanel.covers.test.tsx`, `workAnnouncer.test.tsx` (new cases) | Yes: 7 files failed, 30 tests failed and 120 passed before any component, hook or word existed |
+| `reviewCovers.test.tsx` and the cover cases added to `ScanStatus.test.tsx` and `activityPanel.test.tsx` | No: written after the code |
+| the `free` assertions of `ops_cover_rule.rs` | Yes: no `free` field, did not compile |
+
+One server change was needed: a waiting list's detail says the space free now
+(`free`), so that the space needed is shown beside it.
+
+Checkpoint (T097): `npm run lint` 0 errors, 39 warnings (the baseline);
+`typecheck` and `typecheck:test` clean; `npm test` 1839 passed in 139 files;
+`npm run build` clean.
+
+## The real app (T104)
+
+2026-12-26, Linux as root, headless Chromium, `musaic-api` with the built UI,
+`--verification-memory-secrets`, scratch config dirs, copies of generated albums,
+`--network replay` with invented image and catalog answers. No live request.
+Releases were marked as chosen by writing the scratch database with the server
+stopped; no lookup chose them.
+
+| Quickstart | What was seen |
+|---|---|
+| 1, 4 | One list left out, each with its reason: no chosen release, art in the third track, `Folder.JPG`, no front image, an answer that is no image, a file made immutable (`not_writable`; as root a read-only mode refuses nothing). Before approval no file had changed. After it, the approved albums' tracks and `cover.jpg` were written, their audio bytes unchanged, the other albums' bytes unchanged |
+| 2, 3 | Preview and activation by keyboard. A rescan with two new albums said none was ready and both were left out, in the status and in Activity |
+| 5 | Restore from Activity: the folder's files equal the originals, no `cover.jpg` |
+| 6 | One track edited by another program, then restore: that file left and named, the others equal the originals |
+| 7 | 120 albums: paused after 5, none further started. Server killed after 15: interrupted, 15 written, 105 left out, no file changed by the restart, no temporary file left. The kill fell between albums: a partly done album was not produced here (the automated crash tests cover it) |
+| 8 | Not run in the app: the seam is for automated tests only |
+| 9 | Manual: unavailable, no action; back to Assisted: stopped until turned on again. Single-album cover approval was not driven (existing tests) |
+| 10 | By keyboard only at 720 × 480: turn on, prepare, untick, approve, close (focus back to the opening button), restore (focus on the album). Visible focus and in view at each step. The list, preview and Activity card at 1280 × 860, 720 × 480, 640 × 430 and 360 × 240: no horizontal overflow, every dialog button on screen and reachable by Tab. 200% text was approximated by the half-size viewports and a root font-size of 200%, not a browser's text zoom. The status regions said once that the list was ready, that writing began and that it finished |
+
+Found and fixed: at 360 × 240 the section's button ran a pixel or two past its
+card (the card is 88 px wide there, beside the sidebar); no test, jsdom does not
+lay out. Observed, not changed: after a restart that resumes fingerprinting, a
+new list says "Looked at 0 of 120 albums" for about 100 s, while it waits for the
+fingerprinting and the checks, without saying why; it then completes.
+
+The desktop boot test (`xvfb-run`, `--ignored`) passed, 2 of 2.
+
+## 10,000 albums (T105, SC-007)
+
+`gen_bench_library.py`, release builds of `musaic-api` of this tree and of
+`3513a8b` on the same 4-core Linux machine, `--network replay` (nothing leaves the
+machine; an offline run cannot produce a waiting list, as no image could be
+fetched). 1,000 albums without art had an invented chosen release. One run each,
+15 requests per line. Median (longest), in ms.
+
+| | `3513a8b` | this tree |
+|---|---|---|
+| `GET /api/review`, no chosen release | 217.8 (283.7) | 218.0 (284.0) |
+| `GET /api/review`, rule off | 164.6 (233.0) | 177.1 (205.2) |
+| `GET /api/review`, active, 1,000 albums waiting | | 183.4 (254.7) |
+| `GET /api/review`, paused | | 180.1 (234.8) |
+| `GET /api/review` while the list is prepared (n=113) | | 216.9 (297.9) |
+| `GET /api/cover-rule`, off / waiting / paused | | 1.9 (2.5) / 2.6 (3.0) / 2.2 (2.6) |
+| preview | | 1.0 (1.2) |
+| activation (once) | | 7.4 |
+
+Preparing the list of 10,000 albums took 138 s (1,000 eligible, 9,000 left out);
+one run's detail is 2.3 MB and took 54 ms (68.7).
+
+## Requirements
+
+| Requirement | How it was verified |
+|---|---|
+| FR-001, FR-004, FR-005 | `ops_cover_rule.rs` (status, lapses, pause, resume, the release rule untouched), `cover_consent.rs`, the pause and stop tests of `cover_run.rs`; real app steps 7 and 9 |
+| FR-002, FR-003 | preview and activation tests of `ops_cover_rule.rs`, `settingsCoverRule.test.tsx` |
+| FR-006, SC-006 | `activating_writes_no_library_file_and_no_catalog_row`, `preparing_changes_no_file_folder_or_match`, `a_waiting_list_changes_nothing_however_many_passes`; real app: hashes and times unchanged before approval |
+| FR-007 to FR-010 | `cover_eligibility.rs`, `cover_image.rs`, `cover_sidecar.rs` |
+| FR-011, FR-012 | `cover_after_scan.rs`, `a_list_shows_release_image_tracks_and_space_and_each_reason`, `CoverListDialog.test.tsx` |
+| FR-013, FR-014 | the approval tests of `ops_cover_rule.rs`, `a_list_being_prepared_at_a_restart_is_interrupted`, the crash tests of `cover_run.rs` |
+| FR-015 to FR-018 | `cover_recovery.rs`, `cover_write.rs`, `add_picture.rs`, the at-its-turn tests of `cover_run.rs` |
+| FR-019 to FR-021, SC-005 | `cover_run.rs` (events, waits, the four crash points, holds) |
+| FR-022 to FR-024, SC-003, SC-004 | `cover_restore.rs`, `cover_write.rs`; real app steps 5 and 6 |
+| FR-025 | `no_text_claims_every_change_can_be_undone`, `coverWords.test.ts` |
+| FR-026 to FR-028, SC-001, SC-002 | `six_albums_one_qualifies_and_only_it_changes`, `an_album_left_out_stays_in_review_as_before`, the gate tests of `cover_run.rs` |
+| FR-029 | `nothing_expires_by_itself`, the discard tests of `cover_restore.rs` |
+| FR-030 | `operations_inventory.rs`, `thin_handlers.rs`, `ops_boundary.rs`, `useLibraryEventsStream.test.tsx` |
+| FR-031 | the existing album save and batch tests, unchanged in what they assert |
+| SC-007 | the measurements above |
+
+## Not verified
+
+macOS and Windows: no test run, window or volume (the manual checks are
+`scripts/mac-checks/98-spec-021-missing-cover-rule.sh`). VoiceOver or any other
+screen reader. A browser's own 200% text zoom. Live MusicBrainz or Cover Art
+Archive answers. A real power loss. A kill between two tracks of one album in the
+running app. A volume that runs out of space in fact. `cargo-about`.
+
+## Follow-ups
+
+#496 in-place unsynced FLAC metadata saves; #497 hard links cannot be detected
+by cover writes on Windows (N3); #498 offline, confirmed albums never qualify;
+#499 a lookup can leave check results stale with no sweep wake; #500 exercise
+every writer against a partly done cover album. Not filed here (number: none):
+whether writes without an approval at that time should ever be allowed; the
+catalog's embedded-art flag looks at the first track only; a list waiting on
+fingerprinting or checks does not say so.
+
+## Final gate (T108)
+
+2026-12-26, one crate at a time: 3034 passed, 17 failed, 22 ignored; the 17 are
+the starting point's, by name; `unwritable_config_dir_exits_1` skipped. One test
+of phase 6, `research_does_not_wait_for_the_list`, failed once by a race (the
+list was still `owed` when it asserted `evaluating`); it now accepts either, and
+passed 8 runs in a row. `cargo fmt --check` clean; clippy `-D warnings` clean for
+`musaic-app` and `musaic-api` (the crates touched since T084); catalog check
+clean. Frontend as at T097. The tree held this change uncommitted, not a clean
+checkout; `git status` shows nothing of the never-commit list besides the
+untracked synthetic-library link.
+
+## Follow-up issues
+
+#496 to #503 are filed: #496 in-place metadata saves, #497 hard links on Windows, #498 offline albums, #499 stale checks after a lookup, #500 writers against a partly done album, #501 the question of writes without an approval at that time, #502 the first-track art flag, #503 saying why a list is waiting.

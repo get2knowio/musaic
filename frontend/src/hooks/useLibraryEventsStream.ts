@@ -123,6 +123,15 @@
  *                                       ["automation-preview"] and
  *                                       ["automation-run-now"] are refreshed by
  *                                       none: they are about to be agreed to.
+ *   the cover rule (spec 021)         → ["cover-rule"] and ["cover-runs"] (the
+ *                                       runs' details are under it):
+ *                                       CoverRuleChanged (which also refreshes
+ *                                       the three scan keys), SettingsChanged,
+ *                                       LibraryScanCompleted, BulkBatch-
+ *                                       Completed; the runs alone on renames
+ *                                       and removals. ["cover-rule-preview"]
+ *                                       and ["cover-list"] are refreshed by
+ *                                       none: they are about to be agreed to.
  *   AlbumSaveChanged(save, album)     → ["album-saves"] only (a report:
  *                                       the save's writes publish their own)
  *   AlbumBatchChanged(batch)          → ["album-batches"] only (a report,
@@ -176,6 +185,7 @@ import { refreshSteadily } from "@/lib/refreshSteadily";
 import { RESEARCH_AFTER_SCAN_KEY } from "./useResearchAfterScan";
 import { AUTOMATION_KEY, AUTOMATION_RUNS_KEY } from "./useAutomation";
 import { SCAN_ALBUMS_KEY, SCAN_RECORDS_KEY, SCAN_SUMMARY_KEY } from "./useScanRecords";
+import { COVER_RULE_KEY, COVER_RUNS_KEY } from "./useCoverRule";
 
 type EventPayload = {
   album_id?: string;
@@ -212,6 +222,12 @@ export function useLibraryEventsStream() {
     const onAutomationChanged = () => {
       again(AUTOMATION_KEY);
       onRunsChanged();
+    };
+    // The cover rule (spec 021): its status, and what its runs hold.
+    const onCoverRunsChanged = () => again(COVER_RUNS_KEY);
+    const onCoverChanged = () => {
+      again(COVER_RULE_KEY);
+      onCoverRunsChanged();
     };
     const onScanAlbumsChanged = () => {
       again(SCAN_SUMMARY_KEY);
@@ -255,6 +271,7 @@ export function useLibraryEventsStream() {
       onReviewChanged();
       onScanAlbumsChanged();
       onRunsChanged();
+      onCoverRunsChanged();
       // A row of Review follows its album (skipped, focused, selected).
       noteRename(old_id, new_id);
       noteSelectionRename(old_id, new_id);
@@ -287,6 +304,7 @@ export function useLibraryEventsStream() {
       onReviewChanged();
       onScanAlbumsChanged();
       onRunsChanged();
+      onCoverRunsChanged();
       again(["albums-snapshot"]);
       qc.removeQueries({ queryKey: ["tracks", album_id] });
       qc.removeQueries({ queryKey: ["album-resolution", album_id] });
@@ -294,6 +312,7 @@ export function useLibraryEventsStream() {
 
     const onLibraryWide = () => {
       onAutomationChanged();
+      onCoverChanged();
       onScanRecordsChanged();
       onAfterScanChanged();
       onAlbumFilesChanged();
@@ -411,11 +430,17 @@ export function useLibraryEventsStream() {
       // The library folder may be another one.
       onScanRecordsChanged();
       onAfterScanChanged();
-      // The cleanup mode, or the rule's consent.
+      // The cleanup mode, or a rule's consent.
       onAutomationChanged();
+      onCoverChanged();
     });
     es.addEventListener("AutomationChanged", () => {
       onAutomationChanged();
+      onScanRecordsChanged();
+    });
+    es.addEventListener("CoverRuleChanged", () => {
+      onCoverChanged();
+      // A scan's sentence says how its list stands.
       onScanRecordsChanged();
     });
     es.addEventListener("AgentStateChanged", (ev) => {
@@ -512,4 +537,6 @@ function resyncAllBusCaches(qc: QueryClient): void {
   qc.invalidateQueries({ queryKey: RESEARCH_AFTER_SCAN_KEY });
   qc.invalidateQueries({ queryKey: AUTOMATION_KEY });
   qc.invalidateQueries({ queryKey: AUTOMATION_RUNS_KEY });
+  qc.invalidateQueries({ queryKey: COVER_RULE_KEY });
+  qc.invalidateQueries({ queryKey: COVER_RUNS_KEY });
 }

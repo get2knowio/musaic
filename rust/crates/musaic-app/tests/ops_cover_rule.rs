@@ -913,6 +913,14 @@ fn a_list_shows_release_image_tracks_and_space_and_each_reason() {
     c.activate();
     let id = prepare(&c, &Scope::Library);
 
+    // What is free is said beside what is needed, while the list waits.
+    let free = c
+        .detail(&id)
+        .free
+        .expect("a waiting list says what is free");
+    let set = c.seams.free.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!((free.recovery, free.library), (Some(set), Some(set)));
+
     let good = c.album(&id, "Good");
     assert_eq!(good.outcome, Some("eligible"));
     assert_eq!(good.release_mbid, Some(cover::release_of("Good")));

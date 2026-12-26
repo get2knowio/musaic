@@ -119,6 +119,9 @@ pub fn run(d: &RunDetail) -> Value {
     if let Some(digest) = &d.digest {
         out["digest"] = json!(digest);
     }
+    if let Some(free) = d.free {
+        out["free"] = json!({"recoveryBytes": free.recovery, "libraryBytes": free.library});
+    }
     out
 }
 

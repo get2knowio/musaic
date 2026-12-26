@@ -15,6 +15,16 @@ Security.
 
 ### Added
 
+- **Add missing covers, with verified recovery.** A rule, off until you turn it on in
+  Settings, that adds the front cover of an album's confirmed release where the album has no
+  art. Once on, after each scan you start it prepares a list of the new albums (and on
+  request of the library, a scan or selected albums) and asks the Cover Art Archive for
+  their images. No file changes before you approve a list, which shows each album, image,
+  the space needed and why others were left out. Each written album can be restored: only
+  files nothing has edited since are rebuilt, and their contents come back, not their dates
+  or hard links. Not every change can be restored (a file edited afterwards is left as it
+  is). It is not available in Manual mode.
+
 - **Intelligent automation.** A third cleanup mode with one rule: when exactly one release
   fits an album, Musaic records it as the album's confirmed match, by itself. The mode does
   nothing until you read what the rule does and activate it for the library. Once active it

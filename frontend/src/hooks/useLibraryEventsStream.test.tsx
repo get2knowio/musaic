@@ -45,8 +45,11 @@ const keysOf = (spy: { mock: { calls: unknown[][] } }) =>
       k[0] !== "review" &&
       k[0] !== "research-after-scan" &&
       !String(k[0]).startsWith("scan-") &&
-      !String(k[0]).startsWith("automation"),
+      !String(k[0]).startsWith("automation") &&
+      !String(k[0]).startsWith("cover"),
   );
+const coverKeysOf = (spy: { mock: { calls: unknown[][] } }) =>
+  [...new Set(allKeysOf(spy).map((k) => String(k[0])).filter((k) => k.startsWith("cover")))].sort();
 const automationKeysOf = (spy: { mock: { calls: unknown[][] } }) =>
   [...new Set(allKeysOf(spy).map((k) => String(k[0])).filter((k) => k.startsWith("automation")))].sort();
 const scanKeysOf = (spy: { mock: { calls: unknown[][] } }) =>
@@ -640,5 +643,49 @@ describe("research after scans (spec 019)", () => {
     const keys = [...allKeysOf(invalidate), ...allKeysOf(remove)].map((k) => String(k[0]));
     expect(keys).not.toContain("automation-run-now");
     expect(keys).not.toContain("automation-preview");
+  });
+
+  it.each(["CoverRuleChanged", "SettingsChanged", "LibraryScanCompleted", "BulkBatchCompleted", "open"])(
+    "%s refreshes the cover rule's status and runs",
+    (name) => {
+      const { invalidate, es } = setup();
+      es.emit(name, {});
+      expect(coverKeysOf(invalidate)).toEqual(["cover-rule", "cover-runs"]);
+    },
+  );
+
+  it("a rename or a removal refreshes the cover runs", () => {
+    for (const [name, data] of [
+      ["AlbumRenamed", { old_album_id: "a1", new_album_id: "a2" }],
+      ["AlbumDeleted", { album_id: "a1" }],
+    ] as const) {
+      const { invalidate, es, unmount } = setup();
+      es.emit(name, data);
+      expect(coverKeysOf(invalidate)).toEqual(["cover-runs"]);
+      unmount();
+    }
+  });
+
+  it("CoverRuleChanged refreshes what the scans found", () => {
+    const { invalidate, es } = setup();
+    es.emit("CoverRuleChanged", { run_id: "c1" });
+    expect(scanKeysOf(invalidate)).toEqual(["scan-record-albums", "scan-records", "scan-summary"]);
+  });
+
+  it("no event touches the cover list or preview about to be agreed to", () => {
+    const { invalidate, remove, es } = setup();
+    for (const name of [
+      "CoverRuleChanged",
+      "SettingsChanged",
+      "LibraryScanCompleted",
+      "BulkBatchCompleted",
+      "AlbumCoverChanged",
+      "open",
+    ]) {
+      es.emit(name, { album_id: "a1" });
+    }
+    const keys = [...allKeysOf(invalidate), ...allKeysOf(remove)].map((k) => String(k[0]));
+    expect(keys).not.toContain("cover-list");
+    expect(keys).not.toContain("cover-rule-preview");
   });
 });

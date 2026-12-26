@@ -370,7 +370,13 @@ fn research_does_not_wait_for_the_list() {
         c.w.asked().contains(&folder("Undecided")).then_some(())
     });
     let id = c.run_of(&scan).unwrap().id;
-    assert_eq!(c.detail(&id).run.state, RunState::Evaluating);
+    // Research is queued before the dispatcher has necessarily started on the
+    // list; either way the list is not made yet.
+    let state = c.detail(&id).run.state;
+    assert!(
+        matches!(state, RunState::Owed | RunState::Evaluating),
+        "{state:?}"
+    );
     c.w.service.2.silent.lock().unwrap().clear();
     c.listed(&scan);
 }
