@@ -370,7 +370,7 @@ function Albums({ label, albums }: { label: string; albums: CoverRunAlbum[] }) {
       <p className="font-medium">{label}</p>
       <ul aria-label={label} className="text-fg-2 divide-y divide-line">
         {albums.slice(0, shown).map((a, i) => (
-          <li key={a.albumId ?? `gone-${i}`} className="py-1 break-words">
+          <li key={i} className="py-1 break-words">
             <span className="text-fg">{a.title}</span>
             {a.artist && <span> — {a.artist}</span>}
             <span className="block text-xs text-fg-3">

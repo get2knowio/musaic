@@ -371,3 +371,38 @@ After the fixes: tags 146 passed with the 3 baseline failures, services 424, app
 services, app, api) and the catalog check clean. `cover_run`, `cover_restore` and
 `cover_after_scan` passed 5 more runs in a row. No frontend source changed, so its
 checks were not run again; nothing was run on Windows or macOS.
+
+## Follow-ups 504 and 505
+
+#504, confirmed. After a multi-disc conversion a restore reached only the first of
+the run's discs that are now one album, and following a merged disc's entry to the
+surviving folder by name removed the survivor's own identical `cover.jpg`. A restore
+now covers every disc, decides damage for all of them before the first write, and
+leaves the cover file of a merged entry alone; the check that a file is exactly what
+the run left is unchanged. `cover_merged_discs.rs` (8 tests): 7 seen failing first;
+`a_disc_left_in_between_refuses_the_conversion` passed before the fix, so a
+conversion was already refused while a disc is partly done. The rows
+(`two_written_albums_of_one_run_keep_their_history`) behaved as intended before too.
+Activity keyed its rows by album id; its new test was seen failing (duplicate keys).
+
+#505, confirmed. The consent file did change at once, but turning the rule off opened
+and wrote the database while a restore was replacing it, a run ended by it did the
+same, and a list whose consent was withdrawn just before a crash waited for ever. Now
+the consent file changes first, the database part waits until the file is there
+again, and every later check of the consent ends what is owed. Seen failing first:
+`turning_the_rule_off_during_a_restore_holds_at_once_and_ends_the_lists_after`,
+`pausing_during_a_restore_holds_at_once`,
+`a_list_whose_consent_was_withdrawn_is_ended_at_the_next_start`,
+`a_run_ends_only_once_the_restore_is_over`. Right already, and kept as tests:
+`a_refused_restore_leaves_no_list_of_a_rule_turned_off_meanwhile`,
+`a_paused_or_unreadable_consent_ends_no_list_at_the_next_start`, and
+`a_list_from_before_a_restore_is_never_written` (its last assertion, on the row's
+state after a pass, was wrong and was removed: such a list is neither shown nor
+approvable, but its row is not ended).
+
+Tests: db 286 (8 ignored), services 424, app 774 (1 ignored); fsops 99 with the 5
+baseline failures, api 474 (7 ignored) with the 9 baseline failures and
+`unwritable_config_dir_exits_1` skipped. `cover_run`, `cover_after_scan` and
+`cover_merged_discs` passed 5 runs in a row. fmt, clippy `-D warnings` (db, fsops,
+services, app) and the catalog check clean. Frontend: 1840 tests, lint, both type
+checks and the build. Nothing was run on Windows or macOS.

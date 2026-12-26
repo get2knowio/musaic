@@ -40,7 +40,8 @@ pub(crate) fn album(album: &mut AlbumRecord) -> bool {
     // Something of the write is, or may have been, on the disk.
     let mut wrote = ours;
     let mut as_written = ours;
-    let mut all_written = ours;
+    // A merged album's cover file says nothing about its tracks.
+    let mut all_written = ours || album.merged;
     let mut all_before = !ours && seen.sidecar != Some(Found::Different);
     for (file, (_, found)) in album.files.iter_mut().zip(&seen.files) {
         match found {
@@ -104,11 +105,11 @@ pub(crate) fn album(album: &mut AlbumRecord) -> bool {
 
 /// Read back one run's albums that are in between, and save what was found.
 /// The caller holds the record store's edit lock.
-pub(crate) fn albums(app: &App, record: &mut RunRecord, only: Option<usize>) {
+pub(crate) fn albums(app: &App, record: &mut RunRecord, only: Option<&[usize]>) {
     let mut drop = Vec::new();
     let mut changed = false;
     for (i, a) in record.albums.iter_mut().enumerate() {
-        if only.is_some_and(|only| only != i) {
+        if only.is_some_and(|only| !only.contains(&i)) {
             continue;
         }
         let ids = [a.album_id.clone()];

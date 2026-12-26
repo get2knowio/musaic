@@ -18,7 +18,7 @@ use musaic_app::app::CoverPoint;
 use musaic_app::ops::OpError;
 use musaic_app::ops::apply::ApplyChanges;
 use musaic_app::ops::cover_rule::{RunState, Scope};
-use musaic_db::cover_runs::Reason;
+use musaic_db::cover_runs::{self, Reason};
 use musaic_events::{Event, Subscriber, Topic};
 use musaic_services::analyze::AnalysisKind;
 use musaic_services::cover_write::Point;
@@ -1115,4 +1115,44 @@ fn a_sidecar_never_created_is_not_taken_for_the_runs() {
     });
     assert_eq!(std::fs::read(&sidecar).unwrap(), image);
     assert_eq!(c.outcome(&run, "Night Drive").0, Some("restored"));
+}
+
+// Turning the rule off ends the run in the database too: not while a restore
+// may be replacing the file.
+#[test]
+fn a_run_ends_only_once_the_restore_is_over() {
+    let c = Covers::on();
+    let run = c.prepared(&["Day Drive", "Night Drive"]);
+    let (at, on) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (parked, go) = (at.clone(), on.clone());
+    c.seams.then(move |point| {
+        if matches!(point, CoverPoint::Turn(_)) && !at.swap(true, Ordering::SeqCst) {
+            until("the restore", || on.load(Ordering::SeqCst).then_some(()));
+        }
+        true
+    });
+    c.approve(&run);
+    until("the first turn", || {
+        parked.load(Ordering::SeqCst).then_some(())
+    });
+    let restore = common::hold_restore(&c.w.app);
+    c.w.app.ops().cover_rule().deactivate().unwrap();
+    go.store(true, Ordering::SeqCst);
+    // The runner looks every few milliseconds.
+    for _ in 0..60 {
+        let row = cover_runs::get(&c.w.conn(), &run).unwrap().unwrap();
+        assert_eq!(row.state, RunState::Running);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    drop(restore);
+    let ended = c.finished(&run);
+    assert_eq!(ended.run.counts.left_out, 2);
+    until("the database's row", || {
+        let row = cover_runs::get(&c.w.conn(), &run).unwrap().unwrap();
+        (row.state == RunState::Done).then_some(())
+    });
+    assert_eq!(one_written(&c), 0);
 }

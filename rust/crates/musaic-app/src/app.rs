@@ -826,9 +826,19 @@ fn subscribe_cover_renames(app: &App) {
                 let conn = open_conn(&inner.db_path)?;
                 let row = musaic_db::renames::rename_plan_row(&conn, new_album_id)?;
                 if let Some(path) = row.and_then(|r| r.path) {
-                    inner
-                        .cover_store
-                        .album_renamed(old_album_id, new_album_id, &path);
+                    let logs = musaic_services::multi_disc_convert::log_dir(inner.config.dir());
+                    // The conversion's record is unfinished until its last step.
+                    if old_album_id != new_album_id
+                        && musaic_fsops::conversion_log::gathers_away(&logs, old_album_id)
+                    {
+                        inner
+                            .cover_store
+                            .album_merged(old_album_id, new_album_id, &path);
+                    } else {
+                        inner
+                            .cover_store
+                            .album_renamed(old_album_id, new_album_id, &path);
+                    }
                 }
             }
             Ok(())

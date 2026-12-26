@@ -1677,3 +1677,36 @@ fn a_merged_album_on_a_waiting_list_ends_as_gone() {
         ["'t'|NULL|0", "NULL|'gone'|1"]
     );
 }
+
+/// Two discs one run wrote: the survivor's row keeps its place and the other
+/// stays in the history with no album. The run's record names both.
+#[test]
+fn two_written_albums_of_one_run_keep_their_history() {
+    use musaic_db::cover_runs::{self as runs, Answer, Outcome, RunState};
+    let t = T::new();
+    t.album("t").album("x").album("y");
+    let run = runs::insert_asked(t.c(), "library", "consent", LIB, NOW)
+        .unwrap()
+        .unwrap();
+    runs::add_albums(t.c(), &run, &["y", "x"]).unwrap();
+    runs::set_state(t.c(), &run, RunState::Running, None, NOW).unwrap();
+    for album in ["x", "y"] {
+        let answer = Answer {
+            outcome: Outcome::Written,
+            reason: None,
+            release_mbid: None,
+            image_sha256: None,
+            facts: None,
+        };
+        assert!(runs::answer(t.c(), &run, album, &answer, NOW).unwrap());
+    }
+    merge(&t, &["x", "y"]);
+    assert_eq!(
+        t.rows(&format!(
+            "SELECT album_id, outcome FROM cover_run_albums \
+             WHERE run_id = '{run}' ORDER BY album_id IS NULL"
+        )),
+        ["'t'|'written'", "NULL|'written'"]
+    );
+    assert_eq!(runs::counts(t.c(), &run).unwrap().written, 2);
+}

@@ -250,8 +250,12 @@ pub(crate) fn refresh(app: &App, run_id: &str) -> Result<(), OpError> {
     Ok(())
 }
 
-/// End a run: what is left of it is not written, for `why`.
+/// End a run: what is left of it is not written, for `why`. It writes the
+/// database, so it waits while a restore runs.
 fn end(app: &App, run_id: &str, why: Option<Reason>) -> Result<Pass, OpError> {
+    let Ok(_guard) = app.gate().begin_work() else {
+        return Ok(Pass::Waits(app.0.cover_recheck));
+    };
     let now = app.now_iso();
     let reason = why.map(|r| r.as_str().to_string());
     let mut left = Vec::new();
@@ -357,6 +361,10 @@ fn leave(app: &App, run_id: &str, a: usize, why: Option<Reason>) -> Result<Pass,
 fn turn(app: &App, record: &RunRecord) -> Result<Pass, OpError> {
     let run_id = record.run_id.as_str();
     let recheck = app.0.cover_recheck;
+    // The database file may be being replaced: it is not even read.
+    if app.gate().snapshot().1 {
+        return Ok(Pass::Waits(recheck));
+    }
     let next = record
         .albums
         .iter()

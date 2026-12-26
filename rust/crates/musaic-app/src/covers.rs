@@ -4,7 +4,10 @@
 //! change to Manual, a change of the rule.
 //!
 //! Lock order, for whoever takes more than one: the work gate, an album's
-//! slot, the record store's edit lock, this lock. It is never held together
+//! slot and the database file's lock (in either order: a slot is never waited
+//! for), the record store's edit lock, this lock. A restore takes this lock
+//! while it holds the file's for writing, so nobody waits for the file with
+//! this one held. It is never held together
 //! with the automation rule's, and never over a lookup, a download or a
 //! publication. The approved run holds it over one album's write, so that once
 //! a pause, a withdrawal or a lapse has returned, nothing more is written.
@@ -113,10 +116,17 @@ pub(crate) fn report(app: &App, run_id: &str) {
     });
 }
 
-/// End the lists not yet approved: their consent is gone. An approved run is
-/// ended by its own thread. A failure is only logged: an approval checks the
-/// consent again.
+/// End the lists not yet approved whose consent is gone, and say so. An
+/// approved run is ended by its own thread.
 pub(crate) fn end_lists(app: &App) {
+    end_waiting(app).iter().for_each(|id| report(app, id));
+}
+
+/// [`end_lists`] without the reports: the ids. Decided from the stored lists
+/// and the consent file alone, so that whatever kept it from being done, the
+/// next [`check`] does it. A failure is only logged: an approval checks the
+/// consent again.
+pub(crate) fn end_waiting(app: &App) -> Vec<String> {
     let ended = || -> Result<Vec<String>, OpError> {
         let conn = musaic_db::open_connection(app.db_path())?;
         let runs = cover_runs::list(&conn)?;
@@ -124,6 +134,8 @@ pub(crate) fn end_lists(app: &App) {
         // (given while this one's end was on its way) is not ended.
         let current = match consent::load(app.config_dir()) {
             Stored::Consent(c) if c.state != State::Lapsed => Some(c.consent_id),
+            // Not known is not withdrawn.
+            Stored::Unreadable => return Ok(Vec::new()),
             _ => None,
         };
         let mut ended = Vec::new();
@@ -146,17 +158,19 @@ pub(crate) fn end_lists(app: &App) {
         }
         Ok(ended)
     };
-    match ended() {
-        Ok(ids) => ids.iter().for_each(|id| report(app, id)),
-        Err(e) => app.log().error(
+    ended().unwrap_or_else(|e| {
+        app.log().error(
             LOG_TARGET,
             &format!("the waiting cover lists could not be ended: {e:?}"),
-        ),
-    }
+        );
+        Vec::new()
+    })
 }
 
-/// Write the lapse a consent is due, against the configured folder. A failure
-/// is only logged: every read of the status computes the same again.
+/// Write the lapse a consent is due, against the configured folder, and end
+/// the lists whose consent is gone, also those a withdrawal left when the
+/// process ended before it had ended them. A failure is only logged: every
+/// read of the status computes the same again.
 pub(crate) fn check(app: &App) {
     let lapsed = || -> Result<bool, OpError> {
         let _lock = app.0.covers.lock();
@@ -173,7 +187,7 @@ pub(crate) fn check(app: &App) {
             end_lists(app);
             publish_change(app);
         }
-        Ok(false) => {}
+        Ok(false) => end_lists(app),
         Err(e) => app.log().error(
             LOG_TARGET,
             &format!("the cover rule's consent could not be checked: {e:?}"),

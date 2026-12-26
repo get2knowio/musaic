@@ -12,7 +12,8 @@ mod world;
 use std::sync::atomic::Ordering;
 
 use cover::{Covers, Flac, folder};
-use musaic_app::ops::cover_rule::RunState;
+use musaic_app::ops::cover_rule::{RuleState, RunState, Status};
+use musaic_app::ops::{Details, OpError};
 use musaic_db::cover_runs::{self, SkipReason};
 use world::{BROKEN, OFFLINE, until};
 
@@ -398,4 +399,174 @@ fn an_image_just_fetched_is_not_removed_as_unused() {
     c.approve(&second);
     c.finished(&second);
     assert_eq!(c.outcome(&second, "Another Drive"), (Some("written"), None));
+}
+
+// ---------- turned off around a restore ----------
+
+fn row_state(c: &Covers, run: &str) -> RunState {
+    cover_runs::get(&c.w.conn(), run).unwrap().unwrap().state
+}
+
+fn consent_state(c: &Covers) -> Option<String> {
+    let bytes = std::fs::read(c.w.scratch.config.join("cover-rule.json")).ok()?;
+    let consent: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    Some(consent["state"].as_str().unwrap().to_owned())
+}
+
+/// Ask while a restore replaces the database file: the consent becomes
+/// `wanted` at once, the waiting list stays as it is until the file is there
+/// again, and then there is the answer.
+fn while_the_file_is_replaced(
+    c: &Covers,
+    run: &str,
+    wanted: Option<&str>,
+    ask: impl Fn(&musaic_app::App) -> Result<Status, OpError> + Send + 'static,
+) -> Status {
+    let app = c.w.app.clone();
+    let replacing = app.0.db_gate.write().unwrap();
+    let asked = {
+        let app = app.clone();
+        std::thread::spawn(move || ask(&app))
+    };
+    until("the consent", || {
+        (consent_state(c).as_deref() == wanted).then_some(())
+    });
+    // What it does next would be done within these.
+    for _ in 0..40 {
+        assert!(!asked.is_finished(), "the database was opened");
+        assert_eq!(row_state(c, run), RunState::AwaitingApproval);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    drop(replacing);
+    asked.join().unwrap().unwrap()
+}
+
+#[test]
+fn turning_the_rule_off_during_a_restore_holds_at_once_and_ends_the_lists_after() {
+    let c = Covers::on();
+    let run = c.prepared(&["Night Drive"]);
+    let after =
+        while_the_file_is_replaced(&c, &run, None, |app| app.ops().cover_rule().deactivate());
+    assert_eq!(after.state, RuleState::Off);
+    assert!(after.lists.is_empty());
+    assert_eq!(row_state(&c, &run), RunState::Skipped);
+}
+
+#[test]
+fn pausing_during_a_restore_holds_at_once() {
+    let c = Covers::on();
+    let run = c.prepared(&["Night Drive"]);
+    let after = while_the_file_is_replaced(&c, &run, Some("paused"), |app| {
+        app.ops().cover_rule().pause()
+    });
+    assert_eq!(after.state, RuleState::Paused);
+    assert_eq!(after.lists, std::slice::from_ref(&run));
+    assert_eq!(row_state(&c, &run), RunState::AwaitingApproval);
+}
+
+// The restore refuses the file it is given, so the database stays: what the
+// withdrawal owed is done in it.
+#[test]
+fn a_refused_restore_leaves_no_list_of_a_rule_turned_off_meanwhile() {
+    let c = Covers::on();
+    let run = c.prepared(&["Night Drive"]);
+    let restore = common::hold_restore(&c.w.app);
+    c.w.app.ops().cover_rule().deactivate().unwrap();
+    drop(restore);
+    let bad = c.w.scratch.tmp.path().join("bad.db");
+    std::fs::write(&bad, b"not a database").unwrap();
+    let got = until("the restore", || {
+        match c.w.app.ops().database().restore_from(&bad) {
+            Err(OpError::Busy { .. }) => None,
+            other => Some(other),
+        }
+    });
+    assert!(got.is_err());
+    assert_eq!(row_state(&c, &run), RunState::Skipped);
+    assert_eq!(
+        c.w.app.ops().cover_rule().status().unwrap().state,
+        RuleState::Off
+    );
+}
+
+// The consent is withdrawn before the waiting lists are ended: a process that
+// died in between owes the second.
+#[test]
+fn a_list_whose_consent_was_withdrawn_is_ended_at_the_next_start() {
+    let mut c = Covers::on();
+    let run = c.prepared(&["Night Drive"]);
+    std::fs::remove_file(c.w.scratch.config.join("cover-rule.json")).unwrap();
+    c.restart();
+    assert_eq!(row_state(&c, &run), RunState::Skipped);
+}
+
+#[test]
+fn a_paused_or_unreadable_consent_ends_no_list_at_the_next_start() {
+    let mut c = Covers::on();
+    let run = c.prepared(&["Night Drive"]);
+    c.w.app.ops().cover_rule().pause().unwrap();
+    c.restart();
+    assert_eq!(row_state(&c, &run), RunState::AwaitingApproval);
+    std::fs::write(c.w.scratch.config.join("cover-rule.json"), b"{").unwrap();
+    c.restart();
+    assert_eq!(row_state(&c, &run), RunState::AwaitingApproval);
+}
+
+// A list of the database before the restore is not acted on, even under a new
+// consent and even were it left waiting.
+#[test]
+fn a_list_from_before_a_restore_is_never_written() {
+    let c = Covers::on();
+    let run = c.prepared(&["Night Drive"]);
+    let before = c.files();
+    let made = until("the snapshot", || {
+        c.w.app.ops().database().create_snapshot().ok()
+    });
+    until("the restore", || {
+        c.w.app
+            .ops()
+            .database()
+            .restore_snapshot(&made.filename)
+            .ok()
+    });
+    until("the activation", || {
+        let ops = c.w.app.ops();
+        let digest = ops.cover_rule().preview().ok()?.digest;
+        ops.cover_rule().activate(&digest).ok()
+    });
+    assert_eq!(row_state(&c, &run), RunState::Skipped);
+    let consent: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(c.w.scratch.config.join("cover-rule.json")).unwrap())
+            .unwrap();
+    // No pass of the preparer in between, which would end it again.
+    c.w.hold();
+    c.w.sql(&format!(
+        "UPDATE cover_runs SET state = 'awaiting_approval', reason = NULL, ended_at = NULL,
+             consent_id = '{}' WHERE id = '{run}'",
+        consent["consent_id"].as_str().unwrap()
+    ));
+    let status = c.w.app.ops().cover_rule().status().unwrap();
+    assert!(status.lists.is_empty());
+    let digest = c.detail(&run).digest.unwrap();
+    let got = until("the work gate", || {
+        match c.w.app.ops().cover_rule().approve(&run, &digest, None) {
+            Err(OpError::Busy { .. }) => None,
+            other => Some(other),
+        }
+    });
+    assert!(
+        matches!(
+            got,
+            Err(OpError::Conflict {
+                details: Some(Details::CoverRule {
+                    reason: "not_active"
+                }),
+                ..
+            })
+        ),
+        "{got:?}"
+    );
+    c.w.release();
+    c.w.passes();
+    assert_eq!(c.files(), before);
 }

@@ -4,6 +4,7 @@
 //! shown list and a restore the collector asks for do.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::TryLockError;
 
 use musaic_db::cover_runs::{self, AlbumRow, Answer, Outcome, Run, RunKind};
 use musaic_db::release_confirmations::evaluated_facts;
@@ -320,7 +321,8 @@ fn record_counts(record: &RunRecord) -> Counts {
     n
 }
 
-fn restorable(state: AlbumState) -> bool {
+/// Whether something of an album in this state can be put back.
+pub(crate) fn restorable(state: AlbumState) -> bool {
     matches!(
         state,
         AlbumState::Written
@@ -369,9 +371,11 @@ impl CoverRule<'_> {
             .map_err(|_| refused("no_library", "No library folder is available."))
     }
 
-    /// Where the rule stands. Writes nothing.
+    /// Where the rule stands. Writes nothing. While a restore replaces the
+    /// database file it waits for it.
     pub fn status(&self) -> Result<Status, OpError> {
         let app = self.app;
+        let _db = app.0.db_gate.read().unwrap_or_else(|e| e.into_inner());
         let conn = self.conn()?;
         let mode = CleanupMode::read(&conn)?;
         let library = app.library_dir();
@@ -500,7 +504,11 @@ impl CoverRule<'_> {
         self.status()
     }
 
-    /// Change the consent under its lock, if it counts as `from` now.
+    /// Change the consent under its lock, if it counts as `from` now. While a
+    /// restore replaces the database file, what the consent counts as cannot
+    /// be read (nor when it cannot be read for another reason), and the
+    /// change does not wait for it: the file alone decides,
+    /// and whoever acts on the consent compares it with the database again.
     fn change(
         &self,
         from: Consented,
@@ -509,9 +517,19 @@ impl CoverRule<'_> {
     ) -> Result<Status, OpError> {
         let app = self.app;
         {
+            // Taken before the consent lock, and never waited for.
+            let db = match app.0.db_gate.try_read() {
+                Ok(db) => Some(db),
+                Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+                Err(TryLockError::WouldBlock) => None,
+            };
             let _lock = app.0.covers.lock();
-            let (_, status) = effective(app, app.library_dir().as_deref())?;
-            if status != from || !change(app.config_dir()).map_err(internal)? {
+            let holds = match db {
+                Some(_) => effective(app, app.library_dir().as_deref())
+                    .map_or(true, |(_, status)| status == from),
+                None => true,
+            };
+            if !holds || !change(app.config_dir()).map_err(internal)? {
                 return Err(refused(refusal.0, refusal.1));
             }
         }
@@ -536,16 +554,24 @@ impl CoverRule<'_> {
         )
     }
 
-    /// Withdraw the consent, whatever state it is in.
+    /// Withdraw the consent, whatever state it is in. It is gone at once, so
+    /// that nothing more is written; the waiting lists are ended once no
+    /// restore is replacing the database file, and if the process ends before
+    /// that, at the next start.
     pub fn deactivate(&self) -> Result<Status, OpError> {
+        let app = self.app;
         let removed = {
-            let _lock = self.app.0.covers.lock();
-            consent::delete(self.app.config_dir()).map_err(internal)?
+            let _lock = app.0.covers.lock();
+            consent::delete(app.config_dir()).map_err(internal)?
         };
+        app.0.cover_runner.wake();
+        let ended = {
+            let _db = app.0.db_gate.read().unwrap_or_else(|e| e.into_inner());
+            covers::end_waiting(app)
+        };
+        ended.iter().for_each(|id| report(app, id));
         if removed {
-            covers::end_lists(self.app);
-            publish_change(self.app);
-            self.app.0.cover_runner.wake();
+            publish_change(app);
         }
         self.status()
     }
@@ -1060,15 +1086,23 @@ impl CoverRule<'_> {
             let store = &app.0.cover_store;
             let _edit = store.edit();
             let mut record = store.get(run_id).ok_or_else(|| unknown(run_id))?;
-            let album = record
+            // More than one of them when discs were merged since.
+            let mut listed = record
                 .albums
                 .iter_mut()
-                .find(|a| a.album_id == album_id)
-                .ok_or_else(|| unknown(run_id))?;
-            if album.state != AlbumState::PartlyDone {
+                .filter(|a| a.album_id == album_id)
+                .peekable();
+            if listed.peek().is_none() {
+                return Err(unknown(run_id));
+            }
+            let mut kept = false;
+            for album in listed.filter(|a| a.state == AlbumState::PartlyDone) {
+                album.state = AlbumState::Kept;
+                kept = true;
+            }
+            if !kept {
                 return Err(refused("not_partly_done", "The album is not partly done."));
             }
-            album.state = AlbumState::Kept;
             store.save(&record).map_err(internal)?;
         }
         report(app, run_id);

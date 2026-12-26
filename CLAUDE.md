@@ -253,8 +253,12 @@ the SSE relay). Callers never call those directly.
   list showed has changed. Each written or restored album publishes `AlbumTagsChanged` and
   `AlbumCoverChanged` under `in_bulk_run`; a run publishes one `BulkBatchCompleted` for what
   it wrote, and so does a restore. A restore rebuilds only the files the run's write left
-  unchanged, and needs no consent. Lock order, for whoever takes more than one: the work
-  gate, the album slot, the record edit lock, the consent lock (`musaic-app/src/covers.rs`).
+  unchanged, and needs no consent. Pausing the rule or turning it off changes the consent
+  file at once, also during a database restore, and never waits for one with the consent lock
+  held; the waiting lists are ended once the file is there again, or at the next start
+  (`covers::check` decides it from the lists and the file). Lock order, for whoever takes
+  more than one: the work gate, the album slot and the database file's lock, the record edit
+  lock, the consent lock (`musaic-app/src/covers.rs`).
 - `ScanResearchChanged(scan_id)` is the same kind of report for the research after a scan
   (spec 019): no rerun subscriber, and the dispatcher does not subscribe to it. The
   dispatcher (`musaic-app/src/research_after_scan/dispatch.rs`) is woken by other events,
@@ -539,7 +543,9 @@ nothing and nobody is marked Missing from a partial walk.
   (the rule's never outranks a collector's choice); an undecided decision of a merged row
   ends as `gone`, a decided one becomes the survivor's history.
 - A rename moves a cover list's albums and the run records with the album; a removed or
-  merged-away album that was not yet written ends as `gone` in its list.
+  merged-away album that was not yet written ends as `gone` in its list. After a merge a run
+  can list the surviving album more than once: a restore covers every place, and never
+  removes a `cover.jpg` on a merged disc's account, as it can be the survivor's own.
 - A merge keeps the collector's chosen match (`mb_anchor_chosen`); two different chosen
   releases clear the release and the mark, and are reported.
 

@@ -117,6 +117,10 @@ pub struct AlbumRecord {
     /// What rewritten files could not keep, one line each.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// Its files were gathered into another album, which `album_id` and `path`
+    /// name since. A cover file there is not known to be the run's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub merged: bool,
 }
 
 /// An album of the list that was not approved for writing, and why: kept so
@@ -219,6 +223,7 @@ impl RunRecord {
                 .collect(),
             sidecar: None,
             warnings: Vec::new(),
+            merged: false,
         });
     }
 
@@ -484,9 +489,26 @@ impl CoverStore {
 
     /// The album has another id and folder now: its records follow.
     pub fn album_renamed(&self, old_id: &str, new_id: &str, new_path: &str) {
+        self.follow(old_id, new_id, new_path, false);
+    }
+
+    /// The album's files are part of `new_id` now. Its records follow, so that
+    /// a run can list one album more than once. One that had not had its turn
+    /// is gone.
+    pub fn album_merged(&self, old_id: &str, new_id: &str, new_path: &str) {
+        self.follow(old_id, new_id, new_path, true);
+    }
+
+    fn follow(&self, old_id: &str, new_id: &str, new_path: &str, merged: bool) {
         let moved = self.each_of(old_id, |album| {
             album.album_id = new_id.to_string();
             album.path = new_path.to_string();
+            if merged {
+                album.merged = true;
+                if album.state == AlbumState::Pending {
+                    album.state = AlbumState::Gone;
+                }
+            }
         });
         if let Err(e) = moved {
             musaic_log::warning(

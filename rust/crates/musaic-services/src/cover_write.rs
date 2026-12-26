@@ -342,7 +342,8 @@ pub fn inspect(album: &AlbumRecord) -> Seen {
         .sidecar
         .as_ref()
         .map(|s| match digest(&dir.join(&s.name)) {
-            Some(now) if now == s.sha256 => Found::Written,
+            // Of a merged album, the folder's cover can be another's.
+            Some(now) if now == s.sha256 && !album.merged => Found::Written,
             None => Found::NotWritten,
             Some(_) => Found::Different,
         });
@@ -369,6 +370,62 @@ pub struct Restored {
     pub damaged: bool,
 }
 
+/// What a restore of one album would do, decided before its first write.
+#[derive(Debug)]
+pub struct RestorePlan {
+    out: Restored,
+    /// By position: the digest the file has now and the lead to put back.
+    wanted: Vec<(usize, String, Vec<u8>)>,
+}
+
+impl RestorePlan {
+    /// Read the files of the record's album at `a`, and every lead needed.
+    /// Nothing is written.
+    pub fn of(store: &CoverStore, record: &RunRecord, a: usize) -> io::Result<RestorePlan> {
+        let dir = Path::new(&record.albums[a].path);
+        let mut out = Restored::default();
+        let mut wanted = Vec::new();
+        for (i, file) in record.albums[a].files.iter().enumerate() {
+            let now = digest(&dir.join(&file.name));
+            let found = match &now {
+                None => FileRestore::LeftMissing,
+                Some(now) if *now == file.sha256 => FileRestore::Restored,
+                Some(now) if Some(now) == file.after_sha256.as_ref() => {
+                    let expected = file.lead_sha256.as_deref().unwrap_or_default();
+                    match store.lead(&record.run_id, a, i, expected) {
+                        Ok(lead) => {
+                            wanted.push((i, now.clone(), lead));
+                            FileRestore::Restored
+                        }
+                        Err(RecoveryError::Damaged) => {
+                            out.damaged = true;
+                            FileRestore::RecoveryDamaged
+                        }
+                        Err(RecoveryError::Io(e)) => return Err(e),
+                    }
+                }
+                Some(_) => FileRestore::LeftEdited,
+            };
+            out.files.push((file.name.clone(), found));
+        }
+        Ok(RestorePlan { out, wanted })
+    }
+
+    pub fn damaged(&self) -> bool {
+        self.out.damaged
+    }
+
+    /// The answer when the plan is not carried out because recovery
+    /// information, of this album or of one restored with it, is damaged.
+    pub fn given_up(mut self) -> Restored {
+        for (i, _, _) in self.wanted {
+            self.out.files[i].1 = FileRestore::Untouched;
+        }
+        self.out.damaged = true;
+        self.out
+    }
+}
+
 /// Put the album at `a` back to what it was. A file changed since the write is
 /// left as it is; with any needed recovery information damaged, nothing is
 /// written at all.
@@ -378,39 +435,24 @@ pub fn restore_album(
     a: usize,
     hook: Hook<'_>,
 ) -> io::Result<Restored> {
+    let plan = RestorePlan::of(store, record, a)?;
+    if plan.damaged() {
+        return Ok(plan.given_up());
+    }
+    restore_planned(store, record, a, plan, hook)
+}
+
+/// Carry out a plan that is not damaged. Each file is compared again with
+/// what the plan found before it is replaced.
+pub fn restore_planned(
+    store: &CoverStore,
+    record: &mut RunRecord,
+    a: usize,
+    plan: RestorePlan,
+    hook: Hook<'_>,
+) -> io::Result<Restored> {
     let dir = Path::new(&record.albums[a].path).to_path_buf();
-    let mut out = Restored::default();
-    // Decide, and read every lead needed, before the first write.
-    let mut wanted = Vec::new();
-    for (i, file) in record.albums[a].files.iter().enumerate() {
-        let now = digest(&dir.join(&file.name));
-        let found = match &now {
-            None => FileRestore::LeftMissing,
-            Some(now) if *now == file.sha256 => FileRestore::Restored,
-            Some(now) if Some(now) == file.after_sha256.as_ref() => {
-                let expected = file.lead_sha256.as_deref().unwrap_or_default();
-                match store.lead(&record.run_id, a, i, expected) {
-                    Ok(lead) => {
-                        wanted.push((i, now.clone(), lead));
-                        FileRestore::Restored
-                    }
-                    Err(RecoveryError::Damaged) => {
-                        out.damaged = true;
-                        FileRestore::RecoveryDamaged
-                    }
-                    Err(RecoveryError::Io(e)) => return Err(e),
-                }
-            }
-            Some(_) => FileRestore::LeftEdited,
-        };
-        out.files.push((file.name.clone(), found));
-    }
-    if out.damaged {
-        for (i, _, _) in wanted {
-            out.files[i].1 = FileRestore::Untouched;
-        }
-        return Ok(out);
-    }
+    let RestorePlan { mut out, wanted } = plan;
     record.albums[a].state = AlbumState::Restoring;
     store.save(record)?;
     for (i, now, lead) in wanted {
@@ -446,7 +488,7 @@ pub fn restore_album(
     } else if let Some(sidecar) = &record.albums[a].sidecar {
         let path = dir.join(&sidecar.name);
         out.sidecar = Some(match digest(&path) {
-            Some(now) if now == sidecar.sha256 => {
+            Some(now) if now == sidecar.sha256 && !record.albums[a].merged => {
                 std::fs::remove_file(&path)?;
                 FileRestore::Restored
             }

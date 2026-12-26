@@ -209,7 +209,7 @@ function ConfirmDiscard({
       {lost && lost.length > 0 && (
         <ul className="list-disc pl-5 max-h-32 overflow-y-auto" tabIndex={0} aria-label="Albums affected">
           {lost.map((a, i) => (
-            <li key={a.albumId ?? i} className="break-words">
+            <li key={i} className="break-words">
               {a.title}
               {a.artist && ` — ${a.artist}`}
             </li>
@@ -241,8 +241,9 @@ function Albums({ run, when, onNavigate }: { run: CoverRun; when: string; onNavi
   return (
     <>
       <ul aria-label={`Albums of the run of ${when}`} className="mt-1 divide-y divide-line border-t border-line">
+        {/* By place, which does not move: discs merged since share an album. */}
         {albums.slice(0, shown).map((a, i) => (
-          <Album key={a.albumId ?? `gone-${i}`} run={run} album={a} onNavigate={onNavigate} />
+          <Album key={i} run={run} album={a} onNavigate={onNavigate} />
         ))}
       </ul>
       {albums.length > shown && (

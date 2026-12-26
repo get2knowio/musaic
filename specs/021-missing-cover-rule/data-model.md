@@ -36,7 +36,8 @@ and by run and album. No row holds a filesystem path.
   and nothing is written. Finished runs are dropped
   90 days after they ended.
 - A rename moves the listed album; a removed or merged-away album's undecided
-  row ends `gone`.
+  row ends `gone`. Where a merge folds two written albums of one run, the survivor
+  keeps one row and the other stays in the history with no album.
 - Fixture `rust/testdata/db/v30-rules.db`, written by a v30 build before the
   constant was raised.
 
@@ -77,6 +78,13 @@ never taken for the run's. A recovery is damaged when
 a track's kept lead is gone or its digest is not the recorded one; the record
 file carries no digest of its own, and one that cannot be read is left in place
 and reported.
+
+When a disc's album is folded into another by a multi-disc conversion, its entry
+follows to the surviving album and folder and is marked `merged` (left out of the file
+when false), so one record can list an album more than once; the leads stay where they are,
+by position. An entry that had not had its turn ends `gone`. File names are not changed:
+a track the conversion renamed is `left_missing`, one it retagged `left_edited`. A
+`cover.jpg` in the folder of a `merged` entry is never taken for the run's.
 
 A run's record also holds what the history needs once the database's rows are
 pruned or restored over (kind, scan, scope, consent id, the times, state and

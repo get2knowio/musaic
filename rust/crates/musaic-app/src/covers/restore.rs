@@ -6,14 +6,16 @@ use std::path::Path;
 
 use musaic_events::Event;
 use musaic_services::album_save_record::same_root;
-use musaic_services::cover_record::{AlbumState, Progress};
-use musaic_services::cover_write::{FileRestore, Flow, Restored, refresh_album, restore_album};
+use musaic_services::cover_record::{AlbumRecord, AlbumState, Progress, RunRecord};
+use musaic_services::cover_write::{
+    FileRestore, Flow, RestorePlan, Restored, refresh_album, restore_planned,
+};
 use musaic_services::gate::WorkKind;
 
 use super::{CoverPoint, report};
 use crate::App;
 use crate::ops::OpError;
-use crate::ops::cover_rule::{gone, refused, unknown};
+use crate::ops::cover_rule::{gone, refused, restorable, unknown};
 
 const LOG_TARGET: &str = "musaic.covers";
 
@@ -38,15 +40,54 @@ fn discarded() -> OpError {
     )
 }
 
+/// Where the record lists `album_id`: more than once when discs it wrote were
+/// gathered into one album since. The album whose folder it always was comes
+/// first, as the cover file there is its own.
+fn places_of(record: &RunRecord, album_id: &str) -> Vec<usize> {
+    let mut at: Vec<usize> = (0..record.albums.len())
+        .filter(|i| record.albums[*i].album_id == album_id)
+        .collect();
+    at.sort_by_key(|i| record.albums[*i].merged);
+    at
+}
+
+/// The answer for an album that is restored already.
+fn already(album: &AlbumRecord) -> Restored {
+    Restored {
+        files: album
+            .files
+            .iter()
+            .map(|f| (f.name.clone(), FileRestore::Restored))
+            .collect(),
+        sidecar: album.sidecar.as_ref().map(|_| FileRestore::Restored),
+        damaged: false,
+    }
+}
+
+/// One answer for all the places of an album.
+fn joined(parts: impl IntoIterator<Item = Restored>) -> Restored {
+    let mut all = Restored::default();
+    for part in parts {
+        all.files.extend(part.files);
+        all.damaged |= part.damaged;
+        // What was left says more than what was done.
+        if all.sidecar.is_none_or(|s| s == FileRestore::Restored) {
+            all.sidecar = part.sidecar.or(all.sidecar);
+        }
+    }
+    all
+}
+
 pub(crate) fn restore(app: &App, run_id: &str, album_id: &str) -> Result<Restored, OpError> {
     let _guard = app.gate().begin(WorkKind::AlbumSave)?;
     let store = app.0.cover_store.clone();
     let Some(record) = store.get(run_id) else {
         return Err(unknown(run_id));
     };
-    let Some(a) = record.albums.iter().position(|x| x.album_id == album_id) else {
+    let places = places_of(&record, album_id);
+    if places.is_empty() {
         return Err(unknown(run_id));
-    };
+    }
     let library = app.library_dir();
     if !same_root(&record.library.root, library.as_deref()) {
         return Err(refused(
@@ -91,7 +132,7 @@ pub(crate) fn restore(app: &App, run_id: &str, album_id: &str) -> Result<Restore
     // What an interrupted write or restore left is read back first.
     let edit = store.edit();
     let mut record = store.get(run_id).ok_or_else(|| unknown(run_id))?;
-    super::reconcile::albums(app, &mut record, Some(a));
+    super::reconcile::albums(app, &mut record, Some(&places));
     drop(edit);
     let _slot = app
         .gate()
@@ -104,35 +145,39 @@ pub(crate) fn restore(app: &App, run_id: &str, album_id: &str) -> Result<Restore
     if record.info.discarded {
         return Err(discarded());
     }
-    let album = &record.albums[a];
-    let before = (album.state, album.reason.clone());
-    match album.state {
-        // Nothing left to do, and nothing of it is touched again.
-        AlbumState::Restored => {
-            return Ok(Restored {
-                files: album
-                    .files
-                    .iter()
-                    .map(|f| (f.name.clone(), FileRestore::Restored))
-                    .collect(),
-                sidecar: album.sidecar.as_ref().map(|_| FileRestore::Restored),
-                damaged: false,
-            });
-        }
-        AlbumState::Written
-        | AlbumState::PartlyDone
-        | AlbumState::PartlyRestored
-        | AlbumState::Kept => {}
-        AlbumState::Pending | AlbumState::Writing if record.info.state == Progress::Running => {
-            return Err(refused("run_active", "The run is still working."));
-        }
-        _ => {
-            return Err(refused(
-                "nothing_to_restore",
-                "Nothing of this album was written.",
-            ));
-        }
+    // A conversion or a rename between the two readings.
+    if places_of(&record, album_id) != places {
+        return Err(held_now());
     }
+    let state = |a: usize| record.albums[a].state;
+    // Those left out need nothing, and nothing of them is touched again.
+    let wanted: Vec<usize> = places
+        .iter()
+        .copied()
+        .filter(|a| restorable(state(*a)))
+        .collect();
+    let done: Vec<usize> = places
+        .iter()
+        .copied()
+        .filter(|a| state(*a) == AlbumState::Restored)
+        .collect();
+    if wanted.is_empty() {
+        if !done.is_empty() {
+            return Ok(joined(done.iter().map(|a| already(&record.albums[*a]))));
+        }
+        let waiting = |a: &usize| matches!(state(*a), AlbumState::Pending | AlbumState::Writing);
+        return Err(
+            if record.info.state == Progress::Running && places.iter().any(waiting) {
+                refused("run_active", "The run is still working.")
+            } else {
+                refused("nothing_to_restore", "Nothing of this album was written.")
+            },
+        );
+    }
+    let before: Vec<_> = wanted
+        .iter()
+        .map(|a| (*a, state(*a), record.albums[*a].reason.clone()))
+        .collect();
     let row = musaic_db::renames::rename_plan_row(&conn, album_id)?.ok_or_else(missing)?;
     let path = row.path.unwrap_or_default();
     if !Path::new(&path).is_dir() {
@@ -141,14 +186,18 @@ pub(crate) fn restore(app: &App, run_id: &str, album_id: &str) -> Result<Restore
     if held.paths.contains(&path) {
         return Err(held_now());
     }
-    record.albums[a].path = path.clone();
     // Recorded before the scan is looked for: one that starts from now on
     // finds the album held.
-    record.albums[a].state = AlbumState::Restoring;
+    for a in &wanted {
+        record.albums[*a].path = path.clone();
+        record.albums[*a].state = AlbumState::Restoring;
+    }
     let internal = |e: std::io::Error| OpError::internal(e.to_string());
     store.save(&record).map_err(internal)?;
-    let back = |record: &mut musaic_services::cover_record::RunRecord| {
-        (record.albums[a].state, record.albums[a].reason) = before.clone();
+    let back = |record: &mut RunRecord| {
+        for (a, state, reason) in &before {
+            (record.albums[*a].state, record.albums[*a].reason) = (*state, reason.clone());
+        }
         store.save(record).map_err(internal)
     };
     if app.scan().is_running() {
@@ -168,12 +217,31 @@ pub(crate) fn restore(app: &App, run_id: &str, album_id: &str) -> Result<Restore
             Flow::Stop
         }
     };
-    let out = match restore_album(&store, &mut record, a, Some(&at)) {
-        Ok(out) => out,
+    let carry_out = |record: &mut RunRecord| -> std::io::Result<Vec<Restored>> {
+        // Decided for all of them before the first write.
+        let plans = wanted
+            .iter()
+            .map(|a| RestorePlan::of(&store, record, *a))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        if plans.iter().any(RestorePlan::damaged) {
+            return Ok(plans.into_iter().map(RestorePlan::given_up).collect());
+        }
+        let mut parts = Vec::new();
+        for (a, plan) in wanted.iter().zip(plans) {
+            parts.push(restore_planned(&store, record, *a, plan, Some(&at))?);
+            if stopped.get() {
+                break;
+            }
+        }
+        Ok(parts)
+    };
+    let parts = match carry_out(&mut record) {
+        Ok(parts) => parts,
         Err(e) => {
             // Read back what was done before the failure.
-            record.albums[a].state = AlbumState::Restoring;
-            super::reconcile::album(&mut record.albums[a]);
+            for a in &wanted {
+                super::reconcile::album(&mut record.albums[*a]);
+            }
             record.info.refresh_owed = true;
             store.save(&record).map_err(internal)?;
             drop(edit);
@@ -181,6 +249,11 @@ pub(crate) fn restore(app: &App, run_id: &str, album_id: &str) -> Result<Restore
             return Err(internal(e));
         }
     };
+    let out = joined(
+        done.iter()
+            .map(|a| already(&record.albums[*a]))
+            .chain(parts),
+    );
     if stopped.get() {
         return Ok(out);
     }
@@ -188,16 +261,20 @@ pub(crate) fn restore(app: &App, run_id: &str, album_id: &str) -> Result<Restore
         back(&mut record)?;
         return Ok(out);
     }
-    record.albums[a].reason = None;
+    for a in &wanted {
+        record.albums[*a].reason = None;
+    }
     record.info.refresh_owed = true;
     store.save(&record).map_err(internal)?;
-    if record.albums[a].state == AlbumState::Restored
-        && let Err(e) = store.drop_leads(run_id, a)
-    {
-        app.log().warn(
-            LOG_TARGET,
-            &format!("used recovery information could not be removed: {e}"),
-        );
+    for a in &wanted {
+        if record.albums[*a].state == AlbumState::Restored
+            && let Err(e) = store.drop_leads(run_id, *a)
+        {
+            app.log().warn(
+                LOG_TARGET,
+                &format!("used recovery information could not be removed: {e}"),
+            );
+        }
     }
     drop(edit);
     if let Err(e) = refresh_album(

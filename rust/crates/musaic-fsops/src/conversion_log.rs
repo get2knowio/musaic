@@ -614,6 +614,14 @@ pub fn unfinished(dir: &Path) -> Vec<Record> {
         .collect()
 }
 
+/// Whether an unfinished conversion gathers album `id` into another one.
+pub fn gathers_away(dir: &Path, id: &str) -> bool {
+    unfinished(dir)
+        .iter()
+        .flat_map(|r| &r.members)
+        .any(|m| m.album_id == id && !m.destination)
+}
+
 /// The unfinished records of album `id`.
 pub fn unfinished_of(dir: &Path, id: &str) -> Vec<Record> {
     unfinished(dir)
@@ -683,6 +691,27 @@ mod tests {
         assert_eq!(back, vec![r.clone()]);
         assert_eq!(unfinished_of(&dir, "def").len(), 1);
         assert!(unfinished_of(&dir, "zzz").is_empty());
+        // The members of a set in several folders, but for the one that stays.
+        let member = |id: &str, disc: i64| LoggedMember {
+            album_id: id.into(),
+            folder: format!("/lib/A (disc {disc} of 2)"),
+            folder_name: format!("A (disc {disc} of 2)"),
+            disc,
+            destination: disc == 1,
+        };
+        let logs = log_dir(&tmp.path().join("several"));
+        let mut set = Record {
+            path: logs.join("set.json"),
+            kind: KIND_FOLDERS.into(),
+            members: vec![member("abc", 1), member("two", 2)],
+            ..r.clone()
+        };
+        set.save().unwrap();
+        assert!(gathers_away(&logs, "two"));
+        assert!(!gathers_away(&logs, "abc") && !gathers_away(&logs, "def"));
+        set.finished_at = Some("2026-01-02T03:05:05Z".into());
+        set.save().unwrap();
+        assert!(!gathers_away(&logs, "two"));
         // No temporary file is left beside it.
         let names: Vec<String> = std::fs::read_dir(&dir)
             .unwrap()

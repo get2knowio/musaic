@@ -114,6 +114,16 @@ describe("the cover rule's runs in Activity", () => {
     expect(written!.contains(document.activeElement)).toBe(true);
   });
 
+  it("lists both discs of a set merged since, though they are one album now", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const discs = ["Lantern (Disc 1)", "Lantern (Disc 2)"].map((title) => coverAlbum({ title, outcome: "written" }));
+    setup({ "/api/cover-rule/runs/c1": coverList(discs, { ...DONE, digest: undefined }) });
+    const rows = await albums();
+    expect(rows.map((r) => within(r).getByRole("link").textContent)).toEqual(discs.map((d) => d.title));
+    expect(errors).not.toHaveBeenCalled();
+    errors.mockRestore();
+  });
+
   it("says why a restore was refused", async () => {
     setup({
       "POST /api/cover-rule/runs/c1/albums/a1/restore": Response.json(
