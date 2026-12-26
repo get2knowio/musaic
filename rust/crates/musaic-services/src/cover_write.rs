@@ -2,6 +2,7 @@
 //! byte for byte (spec 021). Each step is recorded before the next, so that
 //! after any stop a file is the one before, the one written, or neither.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io;
 use std::path::Path;
@@ -119,6 +120,8 @@ fn save(store: &CoverStore, record: &RunRecord) -> Result<(), Halt> {
 
 /// The digest of the file at `path`; `None` when there is none.
 fn digest(path: &Path) -> Option<String> {
+    #[cfg(test)]
+    tests::READ.with_borrow_mut(|read| read.push(path.to_path_buf()));
     let mut file = std::fs::File::open(path).ok()?;
     let mut sha = Sha256::new();
     let mut buffer = vec![0u8; 64 * 1024];
@@ -316,6 +319,11 @@ pub enum Found {
     Written,
     NotWritten,
     Different,
+    /// Only of a stopped restore, which looks for its tracks by content: not
+    /// in the folder.
+    Missing,
+    /// As [`Found::Missing`]: which file it is cannot be told.
+    Copies,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -342,16 +350,56 @@ pub fn inspect(album: &AlbumRecord) -> Seen {
             (f.name.clone(), found)
         })
         .collect();
-    let sidecar = album
-        .sidecar
-        .as_ref()
-        .map(|s| match digest(&dir.join(&s.name)) {
-            // Of a merged album, the folder's cover can be another's.
-            Some(now) if now == s.sha256 && !album.merged => Found::Written,
-            None => Found::NotWritten,
-            Some(_) => Found::Different,
-        });
-    Seen { files, sidecar }
+    Seen {
+        files,
+        sidecar: inspect_sidecar(album),
+    }
+}
+
+fn inspect_sidecar(album: &AlbumRecord) -> Option<Found> {
+    let sidecar = album.sidecar.as_ref()?;
+    let now = digest(&Path::new(&album.path).join(&sidecar.name));
+    Some(match now {
+        // Of a merged album, the folder's cover can be another's.
+        Some(now) if now == sidecar.sha256 && !album.merged => Found::Written,
+        None => Found::NotWritten,
+        Some(_) => Found::Different,
+    })
+}
+
+/// Read back what a stopped restore did to the album at `a`, each file under
+/// the name it has now: the restore can have stopped before it recorded the
+/// names it found. Nothing is written.
+pub fn inspect_restore(record: &RunRecord, a: usize) -> Seen {
+    let album = &record.albums[a];
+    // The discs restored with it: a file is one track of one of them.
+    let places: Vec<usize> = (0..record.albums.len())
+        .filter(|b| {
+            let other = &record.albums[*b];
+            *b == a || (other.path == album.path && other.state == AlbumState::Restoring)
+        })
+        .collect();
+    let tracks = locate(record, &places)
+        .into_iter()
+        .zip(&places)
+        .find_map(|(tracks, b)| (*b == a).then_some(tracks))
+        .unwrap_or_default();
+    let files = album
+        .files
+        .iter()
+        .zip(tracks)
+        .map(|(file, track)| match track {
+            Track::At(name, now) if now == file.sha256 => (name, Found::NotWritten),
+            Track::At(name, _) => (name, Found::Written),
+            Track::Edited => (file.name.clone(), Found::Different),
+            Track::Missing => (file.name.clone(), Found::Missing),
+            Track::Copies => (file.name.clone(), Found::Copies),
+        })
+        .collect();
+    Seen {
+        files,
+        sidecar: inspect_sidecar(album),
+    }
 }
 
 /// What a restore did with one file.
@@ -361,7 +409,9 @@ pub enum FileRestore {
     Restored,
     LeftEdited,
     LeftMissing,
-    /// Its name is gone and more than one file of the folder has its content.
+    /// It is not under its name, and which file of the folder it is cannot be
+    /// told: more have its content than tracks had it, or another track was
+    /// written with the same content and was not the same before.
     LeftCopies,
     /// The cover file, which has another name now.
     LeftRenamed,
@@ -378,14 +428,37 @@ pub struct Restored {
     pub damaged: bool,
 }
 
-/// The plain files directly in `dir` and their digests: no link is followed.
-fn plain_files(dir: &Path) -> Vec<(OsString, String)> {
-    std::fs::read_dir(dir)
+/// The plain files directly in `dir`, by name, and their digests: no link is
+/// followed. Those `read` has are not read again.
+fn plain_files(dir: &Path, read: &BTreeMap<&str, Option<String>>) -> Vec<(OsString, String)> {
+    let mut names: Vec<OsString> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-        .filter_map(|e| Some((e.file_name(), digest(&e.path())?)))
+        .map(|e| e.file_name())
+        .collect();
+    names.sort();
+    // Read under a name the folder spells another way.
+    let respelled: Vec<(&str, &String)> = read
+        .iter()
+        .filter(|(name, _)| !names.iter().any(|n| n == *name))
+        .filter_map(|(name, digest)| Some((*name, digest.as_ref()?)))
+        .collect();
+    names
+        .into_iter()
+        .filter_map(|name| {
+            let path = dir.join(&name);
+            let known = match name.to_str().and_then(|n| read.get(n)) {
+                Some(known) => known.clone(),
+                None => respelled
+                    .iter()
+                    .find(|(n, _)| same_file::is_same_file(&path, dir.join(n)).unwrap_or(false))
+                    .map(|(_, digest)| (*digest).clone())
+                    .or_else(|| digest(&path)),
+            };
+            Some((name, known?))
+        })
         .collect()
 }
 
@@ -402,52 +475,145 @@ impl FileRecord {
     }
 }
 
-enum Elsewhere {
-    No,
-    /// The name it has now and its digest.
+/// Where a recorded track is now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Track {
+    /// The name it has and the digest there: as written or as before.
     At(String, String),
+    /// What is under its name is no track the run recorded.
+    Edited,
+    Missing,
     Copies,
 }
 
-/// Look among the files of the folder for the one `file` was, by its whole
-/// content. `others` are the tracks the record lists in the folder beside it:
-/// what is under one's name and is that one is not a candidate, nor is a name
-/// in `taken`.
-fn elsewhere(
+/// Find the tracks of the record's albums at `places`, all in one folder, by
+/// their whole content: under their own name first. Only when a name is gone,
+/// or holds another recorded track, is the rest of the folder read. A file is
+/// at most one track and a track at most one file. Tracks that are the same
+/// bytes, before and as written, stand for each other; those alike only as
+/// written are told apart by nothing but their names, so none of them is
+/// settled once one has lost its name.
+fn locate(record: &RunRecord, places: &[usize]) -> Vec<Vec<Track>> {
+    let Some(first) = places.first() else {
+        return Vec::new();
+    };
+    let folder = &record.albums[*first].path;
+    let dir = Path::new(folder);
+    let recorded: Vec<&FileRecord> = record
+        .albums
+        .iter()
+        .filter(|album| album.path == *folder)
+        .flat_map(|album| &album.files)
+        .collect();
+    let wanted: Vec<&FileRecord> = places
+        .iter()
+        .flat_map(|a| &record.albums[*a].files)
+        .collect();
+    let mut read: BTreeMap<&str, Option<String>> = BTreeMap::new();
+    // `None`: not under its own name, to be looked for.
+    let mut found: Vec<Option<Track>> = Vec::new();
+    for file in &wanted {
+        let path = dir.join(&file.name);
+        let now = read.entry(&file.name).or_insert_with(|| digest(&path));
+        found.push(match now {
+            Some(now) if file.is(now) => Some(Track::At(file.name.clone(), now.clone())),
+            Some(now) if recorded.iter().any(|o| o.is(now)) => None,
+            Some(_) => Some(Track::Edited),
+            None if is_gone(&path) => None,
+            None => Some(Track::Missing),
+        });
+    }
+    if found.iter().any(Option::is_none) {
+        look_elsewhere(
+            dir,
+            &plain_files(dir, &read),
+            &recorded,
+            &wanted,
+            &mut found,
+        );
+    }
+    let mut found = found.into_iter().map(|t| t.unwrap_or(Track::Missing));
+    places
+        .iter()
+        .map(|a| found.by_ref().take(record.albums[*a].files.len()).collect())
+        .collect()
+}
+
+/// Settle those of `wanted` that are not `found` yet among the files of the
+/// folder.
+fn look_elsewhere(
     dir: &Path,
     listing: &[(OsString, String)],
-    file: &FileRecord,
-    others: &[&FileRecord],
-    taken: &[String],
-) -> Elsewhere {
-    let having = |want: &str| -> Vec<&(OsString, String)> {
-        listing
-            .iter()
-            .filter(|(name, digest)| {
-                digest == want
-                    && !taken.iter().any(|t| name.to_str() == Some(t))
-                    && !others.iter().any(|o| {
-                        o.is(digest)
-                            && same_file::is_same_file(dir.join(name), dir.join(&o.name))
-                                .unwrap_or(false)
-                    })
-            })
-            .collect()
-    };
-    let mut found = file.after_sha256.as_deref().map(having).unwrap_or_default();
-    if found.is_empty() {
-        found = having(&file.sha256);
-    }
-    match found[..] {
-        [] => Elsewhere::No,
-        [(name, digest)] => match name.to_str() {
-            Some(name) if is_track(name) && bare(name) => {
-                Elsewhere::At(name.to_owned(), digest.clone())
+    recorded: &[&FileRecord],
+    wanted: &[&FileRecord],
+    found: &mut [Option<Track>],
+) {
+    for i in 0..wanted.len() {
+        let Some(after) = wanted[i].after_sha256.as_ref() else {
+            continue;
+        };
+        let alike = |f: &FileRecord| f.after_sha256.as_ref() == Some(after);
+        if found[i].is_none()
+            && recorded
+                .iter()
+                .any(|o| alike(o) && o.sha256 != wanted[i].sha256)
+        {
+            for (file, track) in wanted.iter().zip(&mut *found) {
+                let unsure = match track {
+                    None => true,
+                    Some(Track::At(_, now)) => now == after,
+                    Some(_) => false,
+                };
+                if alike(file) && unsure {
+                    *track = Some(Track::Copies);
+                }
             }
-            // Not a track any more, or a name that cannot be recorded.
-            _ => Elsewhere::No,
-        },
-        _ => Elsewhere::Copies,
+        }
+    }
+    // What is under a recorded name and is that track is not a candidate.
+    let mut free: Vec<&(OsString, String)> = listing
+        .iter()
+        .filter(|(name, digest)| {
+            !recorded.iter().any(|o| {
+                o.is(digest)
+                    && same_file::is_same_file(dir.join(name), dir.join(&o.name)).unwrap_or(false)
+            })
+        })
+        .collect();
+    for as_written in [true, false] {
+        let content = |f: &FileRecord| match as_written {
+            true => f.after_sha256.clone(),
+            false => Some(f.sha256.clone()),
+        };
+        for i in 0..wanted.len() {
+            let Some(want) = content(wanted[i]).filter(|_| found[i].is_none()) else {
+                continue;
+            };
+            let (having, rest): (Vec<_>, Vec<_>) =
+                free.iter().copied().partition(|(_, d)| *d == want);
+            if having.is_empty() {
+                continue;
+            }
+            free = rest;
+            let lost: Vec<usize> = (i..wanted.len())
+                .filter(|j| found[*j].is_none() && content(wanted[*j]).as_ref() == Some(&want))
+                .collect();
+            if having.len() > lost.len() {
+                for j in lost {
+                    found[j] = Some(Track::Copies);
+                }
+                continue;
+            }
+            for ((name, digest), j) in having.into_iter().zip(lost) {
+                found[j] = Some(match name.to_str() {
+                    Some(name) if is_track(name) && bare(name) => {
+                        Track::At(name.to_owned(), digest.clone())
+                    }
+                    // Not a track any more, or a name that cannot be recorded.
+                    _ => Track::Missing,
+                });
+            }
+        }
     }
 }
 
@@ -462,88 +628,49 @@ pub struct RestorePlan {
 }
 
 impl RestorePlan {
-    /// Read the files of the record's albums at `places`, all in one folder,
-    /// and every lead needed. Nothing is written. Only when a recorded name is
-    /// gone is the rest of the folder read: a track renamed since is the one
-    /// file with exactly its content.
+    /// Find the tracks of the record's albums at `places`, all in one folder,
+    /// and read every lead needed. Nothing is written.
     pub fn of(
         store: &CoverStore,
         record: &RunRecord,
         places: &[usize],
     ) -> io::Result<Vec<RestorePlan>> {
-        let Some(first) = places.first() else {
-            return Ok(Vec::new());
-        };
-        let folder = &record.albums[*first].path;
-        let dir = Path::new(folder);
-        let here = |a: usize| record.albums[a].files.iter();
-        let listing = places
-            .iter()
-            .flat_map(|a| here(*a))
-            .any(|f| is_gone(&dir.join(&f.name)))
-            .then(|| plain_files(dir));
-        let mut taken = Vec::new();
         let mut plans = Vec::new();
-        for &a in places {
+        for (&a, tracks) in places.iter().zip(locate(record, places)) {
             let mut plan = RestorePlan {
                 out: Restored::default(),
                 wanted: Vec::new(),
                 names: Vec::new(),
             };
-            for (i, file) in here(a).enumerate() {
-                let mut name = file.name.clone();
-                let path = dir.join(&name);
-                let mut now = digest(&path);
-                if let Some(listing) = &listing {
-                    let others: Vec<&FileRecord> = record
-                        .albums
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, album)| album.path == *folder)
-                        .flat_map(|(b, album)| album.files.iter().enumerate().map(move |f| (b, f)))
-                        .filter(|(b, (j, _))| (*b, *j) != (a, i))
-                        .map(|(_, (_, f))| f)
-                        .collect();
-                    // Its name is gone, or is another track's since.
-                    let moved = match &now {
-                        Some(now) => !file.is(now) && others.iter().any(|o| o.is(now)),
-                        None => is_gone(&path),
-                    };
-                    if moved {
-                        match elsewhere(dir, listing, file, &others, &taken) {
-                            Elsewhere::No => {}
-                            Elsewhere::Copies => {
-                                plan.out.files.push((name, FileRestore::LeftCopies));
-                                continue;
-                            }
-                            Elsewhere::At(at, digest) => {
-                                taken.push(at.clone());
-                                plan.names.push((i, at.clone()));
-                                (name, now) = (at, Some(digest));
-                            }
+            for (i, (file, track)) in record.albums[a].files.iter().zip(tracks).enumerate() {
+                let (name, now) = match track {
+                    Track::At(name, now) => (name, now),
+                    left => {
+                        let left = match left {
+                            Track::Copies => FileRestore::LeftCopies,
+                            Track::Missing => FileRestore::LeftMissing,
+                            _ => FileRestore::LeftEdited,
+                        };
+                        plan.out.files.push((file.name.clone(), left));
+                        continue;
+                    }
+                };
+                if name != file.name {
+                    plan.names.push((i, name.clone()));
+                }
+                let mut result = FileRestore::Restored;
+                if now != file.sha256 {
+                    let expected = file.lead_sha256.as_deref().unwrap_or_default();
+                    match store.lead(&record.run_id, a, i, expected) {
+                        Ok(lead) => plan.wanted.push((i, now, lead)),
+                        Err(RecoveryError::Damaged) => {
+                            plan.out.damaged = true;
+                            result = FileRestore::RecoveryDamaged;
                         }
+                        Err(RecoveryError::Io(e)) => return Err(e),
                     }
                 }
-                let found = match &now {
-                    None => FileRestore::LeftMissing,
-                    Some(now) if *now == file.sha256 => FileRestore::Restored,
-                    Some(now) if Some(now) == file.after_sha256.as_ref() => {
-                        let expected = file.lead_sha256.as_deref().unwrap_or_default();
-                        match store.lead(&record.run_id, a, i, expected) {
-                            Ok(lead) => {
-                                plan.wanted.push((i, now.clone(), lead));
-                                FileRestore::Restored
-                            }
-                            Err(RecoveryError::Damaged) => {
-                                plan.out.damaged = true;
-                                FileRestore::RecoveryDamaged
-                            }
-                            Err(RecoveryError::Io(e)) => return Err(e),
-                        }
-                    }
-                    Some(_) => FileRestore::LeftEdited,
-                };
-                plan.out.files.push((name, found));
+                plan.out.files.push((name, result));
             }
             plans.push(plan);
         }
@@ -719,4 +846,90 @@ pub fn refresh_album(
         });
     });
     refreshed
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::path::PathBuf;
+
+    use super::*;
+
+    thread_local! {
+        /// The files read whole on this thread.
+        pub(super) static READ: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// An album of three written tracks, `1.flac` to `3.flac`, whose bytes are
+    /// their number.
+    fn album(dir: &Path) -> RunRecord {
+        let mut record = RunRecord::new("run", &dir.to_string_lossy(), "epoch");
+        record.add(&AlbumToWrite {
+            album_id: "album",
+            path: &dir.to_string_lossy(),
+            title: "",
+            artist: "",
+            release_id: "",
+            tracks: &[],
+            image: b"",
+        });
+        for n in ["1", "2", "3"] {
+            std::fs::write(dir.join(format!("{n}.flac")), n).unwrap();
+            record.albums[0].files.push(FileRecord {
+                name: format!("{n}.flac"),
+                len: 0,
+                sha256: sha256(format!("before {n}").as_bytes()),
+                lead_len: 0,
+                audio_md5: String::new(),
+                lead_sha256: None,
+                after_sha256: Some(sha256(n.as_bytes())),
+                state: FileState::Written,
+            });
+        }
+        std::fs::write(dir.join("notes.txt"), b"theirs").unwrap();
+        record
+    }
+
+    /// The names the files were found under and which files were read.
+    fn located(record: &RunRecord) -> (Vec<Option<String>>, Vec<String>) {
+        READ.take();
+        let names = locate(record, &[0])
+            .remove(0)
+            .into_iter()
+            .map(|t| match t {
+                Track::At(name, _) => Some(name),
+                _ => None,
+            })
+            .collect();
+        let mut read: Vec<String> = READ
+            .take()
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        read.sort();
+        (names, read)
+    }
+
+    #[test]
+    fn the_folder_is_read_only_when_a_name_is_lost_and_each_file_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let record = album(dir);
+        let at = |n: &str| Some(format!("{n}.flac"));
+        let tracks = ["1.flac", "2.flac", "3.flac"];
+        let (names, read) = located(&record);
+        assert_eq!(names, [at("1"), at("2"), at("3")]);
+        assert_eq!(read, tracks);
+        // An edit is no reason to look further.
+        std::fs::write(dir.join("3.flac"), b"edited").unwrap();
+        let (names, read) = located(&record);
+        assert_eq!(names, [at("1"), at("2"), None]);
+        assert_eq!(read, tracks);
+        // Exchanged names are.
+        std::fs::write(dir.join("1.flac"), b"2").unwrap();
+        std::fs::write(dir.join("2.flac"), b"1").unwrap();
+        let (names, read) = located(&record);
+        assert_eq!(names, [at("2"), at("1"), None]);
+        assert_eq!(read, ["1.flac", "2.flac", "3.flac", "notes.txt"]);
+    }
 }

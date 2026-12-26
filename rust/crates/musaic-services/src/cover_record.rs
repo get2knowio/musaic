@@ -59,7 +59,7 @@ pub enum FileState {
     Restored,
     LeftEdited,
     LeftMissing,
-    /// Its name is gone and more than one file has its content.
+    /// It is not under its name, and which file it is cannot be told.
     LeftCopies,
     /// A cover file that has another name now.
     LeftRenamed,

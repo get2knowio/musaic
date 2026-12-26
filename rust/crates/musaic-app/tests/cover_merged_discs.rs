@@ -191,6 +191,51 @@ fn tracks_of_a_merged_set_renamed_since_are_restored() {
     assert_eq!(outcomes(&c, &run), [Some("restored"); 2]);
 }
 
+/// A merged set in which a track of each disc has the other's name.
+fn exchanged_across_discs() -> (Covers, String, BTreeMap<String, String>, String, PathBuf) {
+    let (c, run, mut before) = both_written(Numbered::Through);
+    let (album, dir) = convert(&c);
+    std::fs::rename(dir.join(track_name(1)), dir.join("moving")).unwrap();
+    std::fs::rename(dir.join(track_name(3)), dir.join(track_name(1))).unwrap();
+    std::fs::rename(dir.join("moving"), dir.join(track_name(3))).unwrap();
+    let first = before.remove(&track_name(1)).unwrap();
+    let third = before.insert(track_name(3), first).unwrap();
+    before.insert(track_name(1), third);
+    (c, run, before, album, dir)
+}
+
+#[test]
+fn tracks_of_two_discs_that_exchanged_names_are_restored() {
+    let (c, run, want, album, dir) = exchanged_across_discs();
+    let out = restore(&c, &run, &album);
+    assert!(
+        out.files.iter().all(|f| f.1 == FileRestore::Restored),
+        "{out:?}"
+    );
+    assert_eq!(bytes_in(&dir), want);
+    assert_eq!(outcomes(&c, &run), [Some("restored"); 2]);
+}
+
+#[test]
+fn a_restore_across_discs_that_stopped_is_finished_by_another() {
+    let (mut c, run, want, album, dir) = exchanged_across_discs();
+    c.seams
+        .then(|point| !matches!(point, CoverPoint::Restore(_, Point::Restored(_))));
+    restore(&c, &run, &album);
+    c.restart();
+    let states: Vec<_> = c
+        .detail(&run)
+        .albums
+        .iter()
+        .flat_map(|a| a.files.clone())
+        .map(|f| f.1)
+        .collect();
+    assert_eq!(states, ["restored", "written", "written", "written"]);
+    restore(&c, &run, &album);
+    assert_eq!(bytes_in(&dir), want);
+    assert_eq!(outcomes(&c, &run), [Some("restored"); 2]);
+}
+
 // The conversion renumbers and retags the second disc, so its files are not
 // what the run left; the first disc's old names now name other content or the
 // same files with their disc tags gone.

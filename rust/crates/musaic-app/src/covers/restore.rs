@@ -251,7 +251,7 @@ pub(crate) fn restore(app: &App, run_id: &str, album_id: &str) -> Result<Restore
         Err(e) => {
             // Read back what was done before the failure.
             for a in &wanted {
-                super::reconcile::album(&mut record.albums[*a]);
+                super::reconcile::album(&mut record, *a);
             }
             record.info.refresh_owed = true;
             store.save(&record).map_err(internal)?;

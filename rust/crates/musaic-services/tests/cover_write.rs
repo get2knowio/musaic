@@ -272,6 +272,231 @@ fn the_new_name_is_recorded_before_the_file_is_replaced() {
     assert_eq!(found(&w)[2], Found::Written);
 }
 
+/// Give track `n` the name of track `to[n - 1]`, all at once.
+fn permute(w: &World, to: &[u8]) {
+    for n in 1..=to.len() as u8 {
+        rename(w, n, &format!("{n}.moving"));
+    }
+    for (n, to) in (1u8..).zip(to) {
+        std::fs::rename(w.dir.join(format!("{n}.moving")), w.dir.join(name(*to))).unwrap();
+    }
+}
+
+/// Every track as it was, under the name `to` gave it.
+fn assert_put_back(w: &World, to: &[u8]) {
+    let mut want = w.before.clone();
+    for (n, to) in (1u8..).zip(to) {
+        want.insert(name(*to), w.before[&name(n)].clone());
+    }
+    assert!(w.files() == want, "not the files as they were");
+    let album = &w.stored().albums[0];
+    assert_eq!(album.state, AlbumState::Restored);
+    for (file, to) in album.files.iter().zip(to) {
+        assert_eq!((&file.name, file.state), (&name(*to), FileState::Restored));
+    }
+}
+
+const SWAPPED: [u8; 3] = [2, 1, 3];
+const ROTATED: [u8; 3] = [2, 3, 1];
+
+#[test]
+fn tracks_that_exchanged_names_are_each_restored() {
+    for to in [SWAPPED, ROTATED] {
+        let w = World::new();
+        w.write();
+        permute(&w, &to);
+        let restored = w.restore();
+        for (n, to) in to.iter().enumerate() {
+            assert_eq!(restored.files[n], (name(*to), FileRestore::Restored));
+        }
+        assert_put_back(&w, &to);
+    }
+}
+
+// The names are recorded together before the first replacement: whatever was
+// done, each file is read back as the track it is, and another restore does
+// only the rest.
+#[test]
+fn a_restore_of_exchanged_names_stopped_at_any_file_is_finished_by_another() {
+    for to in [SWAPPED, ROTATED] {
+        for stop in 0..3 {
+            let w = World::new();
+            w.write();
+            permute(&w, &to);
+            w.restore_at(&stop_at(Point::Restored(stop)));
+            let want: Vec<Found> = (0..3)
+                .map(|i| match i <= stop {
+                    true => Found::NotWritten,
+                    false => Found::Written,
+                })
+                .collect();
+            assert_eq!(found(&w), want, "{to:?} {stop}");
+            let again = RefCell::new(Vec::new());
+            let restored = w.restore_at(&|point| {
+                again.borrow_mut().push(point);
+                Flow::Continue
+            });
+            assert!(restored.files.iter().all(|f| f.1 == FileRestore::Restored));
+            let rest: Vec<Point> = (stop + 1..3).map(Point::Restored).collect();
+            assert_eq!(*again.borrow(), rest, "{to:?} {stop}");
+            assert_put_back(&w, &to);
+        }
+    }
+}
+
+// Exchanged back between the two restores: one is as it was already, under a
+// name the record gives to the other.
+#[test]
+fn names_exchanged_again_after_a_stopped_restore_are_followed() {
+    let w = World::new();
+    w.write();
+    permute(&w, &SWAPPED);
+    w.restore_at(&stop_at(Point::Restored(0)));
+    permute(&w, &SWAPPED);
+    w.restore();
+    assert_put_back(&w, &[1, 2, 3]);
+}
+
+#[test]
+fn an_edited_track_beside_exchanged_names_is_left() {
+    let w = World::new();
+    w.write();
+    permute(&w, &SWAPPED);
+    std::fs::write(w.dir.join(name(3)), b"theirs").unwrap();
+    let restored = w.restore();
+    assert_eq!(restored.files[0], (name(2), FileRestore::Restored));
+    assert_eq!(restored.files[1], (name(1), FileRestore::Restored));
+    assert_eq!(restored.files[2], (name(3), FileRestore::LeftEdited));
+    assert_eq!(w.files()[&name(3)], b"theirs");
+}
+
+// Exchanged, and one of the two edited: what is under the other's name is
+// that other one, and the edited one is no track the run left.
+#[test]
+fn one_of_two_exchanged_tracks_that_was_edited_is_left() {
+    let w = World::new();
+    w.write();
+    permute(&w, &SWAPPED);
+    // The second track, under the first one's name.
+    std::fs::write(w.dir.join(name(1)), b"theirs").unwrap();
+    let restored = w.restore();
+    assert_eq!(restored.files[0], (name(1), FileRestore::LeftEdited));
+    assert_eq!(restored.files[1], (name(2), FileRestore::LeftMissing));
+    assert_eq!(w.files()[&name(1)], b"theirs");
+}
+
+// The name of a deleted track taken by another: that is the other one, not an
+// edit of the deleted one.
+#[test]
+fn a_track_whose_name_another_took_is_missing_not_edited() {
+    let w = World::new();
+    w.write();
+    std::fs::remove_file(w.dir.join(name(2))).unwrap();
+    rename(&w, 1, &name(2));
+    for _ in 0..2 {
+        let restored = w.restore();
+        assert_eq!(restored.files[0], (name(2), FileRestore::Restored));
+        assert_eq!(restored.files[1], (name(2), FileRestore::LeftMissing));
+        assert_eq!(w.files()[&name(2)], w.before[&name(1)]);
+    }
+    let album = &w.stored().albums[0];
+    assert_eq!(album.files[1].state, FileState::LeftMissing);
+    assert_eq!(album.state, AlbumState::PartlyRestored);
+}
+
+#[test]
+fn a_copy_of_one_of_two_exchanged_tracks_leaves_that_one() {
+    let w = World::new();
+    w.write();
+    permute(&w, &SWAPPED);
+    std::fs::copy(w.dir.join(name(2)), w.dir.join("copy.flac")).unwrap();
+    let written = w.files();
+    let restored = w.restore();
+    assert_eq!(restored.files[0].1, FileRestore::LeftCopies);
+    assert_eq!(restored.files[1], (name(1), FileRestore::Restored));
+    for file in [name(2), "copy.flac".into()] {
+        assert_eq!(w.files()[&file], written[&file], "{file}");
+    }
+}
+
+/// An album whose first two tracks are the same bytes.
+fn with_twins() -> World {
+    World::of([Flac::numbered(1), Flac::numbered(1), Flac::numbered(3)].to_vec())
+}
+
+#[test]
+fn identical_tracks_are_restored_under_whatever_names_they_have() {
+    // Both renamed; and one having taken the name of the third.
+    for third_moves in [false, true] {
+        let w = with_twins();
+        w.write();
+        if third_moves {
+            permute(&w, &ROTATED);
+        } else {
+            rename(&w, 1, "x.flac");
+            rename(&w, 2, "y.flac");
+        }
+        let restored = w.restore();
+        assert!(
+            restored.files.iter().all(|f| f.1 == FileRestore::Restored),
+            "{restored:?}"
+        );
+        let mut names: Vec<&String> = restored.files.iter().map(|f| &f.0).collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), 3, "each file is one track");
+        let mut now: Vec<_> = w.files().into_values().collect();
+        let mut before: Vec<_> = w.before.clone().into_values().collect();
+        now.sort();
+        before.sort();
+        assert!(now == before);
+    }
+}
+
+#[test]
+fn more_files_than_identical_tracks_are_all_left() {
+    let w = with_twins();
+    w.write();
+    rename(&w, 1, "x.flac");
+    rename(&w, 2, "y.flac");
+    std::fs::copy(w.dir.join("x.flac"), w.dir.join("z.flac")).unwrap();
+    let written = w.files();
+    let restored = w.restore();
+    for i in [0, 1] {
+        assert_eq!(restored.files[i].1, FileRestore::LeftCopies);
+    }
+    for file in ["x.flac", "y.flac", "z.flac"] {
+        assert_eq!(w.files()[file], written[file], "{file}");
+    }
+}
+
+// The same content as written and not the same before: which one a file is
+// can only be told by its name, so not once a name is lost.
+#[test]
+fn tracks_alike_only_as_written_are_left_once_one_is_renamed() {
+    for renamed in [false, true] {
+        let w = with_twins();
+        w.write();
+        let mut record = w.stored();
+        record.albums[0].files[1].sha256 = "0".repeat(64);
+        w.store.save(&record).unwrap();
+        if renamed {
+            rename(&w, 1, "x.flac");
+        }
+        let written = w.files();
+        let restored = w.restore();
+        if renamed {
+            assert_eq!(restored.files[0], (name(1), FileRestore::LeftCopies));
+            assert_eq!(restored.files[1], (name(2), FileRestore::LeftCopies));
+            assert_eq!(w.files()["x.flac"], written["x.flac"]);
+        } else {
+            assert_eq!(restored.files[0].1, FileRestore::Restored);
+        }
+        assert_eq!(w.files()[&name(2)], written[&name(2)]);
+        assert_eq!(restored.files[2].1, FileRestore::Restored);
+    }
+}
+
 #[test]
 fn a_renamed_cover_is_left_and_named() {
     let w = World::new();

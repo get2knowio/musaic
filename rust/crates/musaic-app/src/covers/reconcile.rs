@@ -11,7 +11,7 @@ use musaic_db::cover_runs::{self, Reason, RunState};
 use musaic_db::renames::rename_plan_row;
 use musaic_fsops::conversion_log::{self, Record};
 use musaic_services::cover_record::{AlbumRecord, AlbumState, FileState, Progress, RunRecord};
-use musaic_services::cover_write::{Found, inspect};
+use musaic_services::cover_write::{Found, inspect, inspect_restore};
 use musaic_tags::add_picture::temporary;
 
 use crate::App;
@@ -27,9 +27,10 @@ fn remove_leftovers(album: &AlbumRecord) {
     let _ = std::fs::remove_file(dir.join(".cover.jpg.musaic-cover.tmp"));
 }
 
-/// An album left in between: what its files say now. One whose folder cannot be
-/// listed is left as it is: that says nothing about its files.
-pub(crate) fn album(album: &mut AlbumRecord) -> bool {
+/// The album at `a`, left in between: what its files say now. One whose folder
+/// cannot be listed is left as it is: that says nothing about its files.
+pub(crate) fn album(record: &mut RunRecord, a: usize) -> bool {
+    let album = &record.albums[a];
     let writing = album.state == AlbumState::Writing;
     if !writing && album.state != AlbumState::Restoring {
         return false;
@@ -38,7 +39,12 @@ pub(crate) fn album(album: &mut AlbumRecord) -> bool {
         return false;
     }
     remove_leftovers(album);
-    let seen = inspect(album);
+    let seen = if writing {
+        inspect(album)
+    } else {
+        inspect_restore(record, a)
+    };
+    let album = &mut record.albums[a];
     let ours = seen.sidecar == Some(Found::Written);
     // Something of the write is, or may have been, on the disk.
     let mut wrote = ours;
@@ -46,7 +52,8 @@ pub(crate) fn album(album: &mut AlbumRecord) -> bool {
     // A merged album's cover file says nothing about its tracks.
     let mut all_written = ours || album.merged;
     let mut all_before = !ours && seen.sidecar != Some(Found::Different);
-    for (file, (_, found)) in album.files.iter_mut().zip(&seen.files) {
+    for (file, (name, found)) in album.files.iter_mut().zip(&seen.files) {
+        file.name.clone_from(name);
         match found {
             Found::Written => {
                 wrote = true;
@@ -68,6 +75,8 @@ pub(crate) fn album(album: &mut AlbumRecord) -> bool {
                     FileState::LeftEdited
                 };
             }
+            Found::Missing => file.state = FileState::LeftMissing,
+            Found::Copies => file.state = FileState::LeftCopies,
         }
         all_written &= *found == Found::Written;
         all_before &= *found == Found::NotWritten;
@@ -111,19 +120,22 @@ pub(crate) fn album(album: &mut AlbumRecord) -> bool {
 pub(crate) fn albums(app: &App, record: &mut RunRecord, only: Option<&[usize]>) {
     let mut drop = Vec::new();
     let mut changed = false;
-    for (i, a) in record.albums.iter_mut().enumerate() {
+    for i in 0..record.albums.len() {
         if only.is_some_and(|only| !only.contains(&i)) {
             continue;
         }
-        let ids = [a.album_id.clone()];
+        let ids = [record.albums[i].album_id.clone()];
         // Whoever has the album is at work on it.
         let Some(_slot) = app.gate().cover_album_slot(&[&ids[0]]) else {
             continue;
         };
-        if album(a) {
+        if album(record, i) {
             changed = true;
             record.info.refresh_owed = true;
-            if matches!(a.state, AlbumState::NotWritten | AlbumState::Restored) {
+            if matches!(
+                record.albums[i].state,
+                AlbumState::NotWritten | AlbumState::Restored
+            ) {
                 drop.push(i);
             }
         }

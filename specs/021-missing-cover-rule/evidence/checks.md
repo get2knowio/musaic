@@ -456,3 +456,34 @@ failures and `unwritable_config_dir_exits_1` skipped. `cover_moved_unheard`,
 `-D warnings` (db, fsops, services, checks, app, api) and the catalog check clean.
 Frontend: 1840 tests, lint, both type checks and the build. Nothing was run on Windows
 or macOS.
+
+## Follow-up 510
+
+Confirmed: two tracks of a run that exchanged names were both reported `left_edited` and
+neither was restored, as every recorded name was still there and the folder was not read.
+A name that holds another track of the run now counts as lost too, and the lost tracks are
+matched to the folder's files together, one file to one track. Each file is read at most
+once for this, and only the recorded names when none is lost. The read-back of a stopped
+restore uses the same search, so a stop before the new names were recorded no longer calls
+the tracks edited. A track whose name another took and that is nowhere is `left_missing`.
+What stays: a track renamed and edited is not found, and one whose name holds content the
+run did not record is `left_edited` without a search.
+
+Seen failing first in `cover_write.rs` (8 of the 10 new tests):
+`tracks_that_exchanged_names_are_each_restored`,
+`a_restore_of_exchanged_names_stopped_at_any_file_is_finished_by_another`,
+`an_edited_track_beside_exchanged_names_is_left`,
+`one_of_two_exchanged_tracks_that_was_edited_is_left`,
+`a_track_whose_name_another_took_is_missing_not_edited`,
+`a_copy_of_one_of_two_exchanged_tracks_leaves_that_one`,
+`identical_tracks_are_restored_under_whatever_names_they_have`,
+`tracks_alike_only_as_written_are_left_once_one_is_renamed`. The other two,
+`names_exchanged_again_after_a_stopped_restore_are_followed` and
+`more_files_than_identical_tracks_are_all_left`, passed before as well. The five new tests
+through the app (three in `cover_restore.rs`, two in `cover_merged_discs.rs`) were written
+after the fix and failed with the old sources put back. The unit test of what is read
+(`the_folder_is_read_only_when_a_name_is_lost_and_each_file_once`) was written with it.
+
+Tests: services 445, app 790 (1 ignored), api 474 (7 ignored) with the 9 baseline failures
+and `unwritable_config_dir_exits_1` skipped. fmt, clippy `-D warnings` (services, app) and
+the catalog check clean. No frontend source changed. Nothing was run on Windows or macOS.

@@ -14,6 +14,7 @@ use cover::{Covers, TRACKS};
 use musaic_app::app::CoverPoint;
 use musaic_app::ops::cover_rule::{FileRestore, Restored, RunSummary};
 use musaic_app::ops::{Details, OpError};
+use musaic_services::cover_record::{AlbumState, CoverStore};
 use musaic_services::cover_write::Point;
 use musaic_tags::FlacFile;
 use world::until;
@@ -369,6 +370,81 @@ fn tracks_the_app_renamed_since_are_restored_under_their_new_names() {
     assert_eq!(found(&again), whole());
     assert_eq!(again.files[0].0, named[0]);
     assert_eq!(c.files(), held);
+}
+
+/// Night Drive written by a run, its two tracks having exchanged names since:
+/// the run, and what each name has to hold once they are put back.
+fn written_and_exchanged() -> (Covers, String, [Vec<u8>; 2]) {
+    let c = Covers::on();
+    let run = c.prepared(&[NIGHT]);
+    let read = |t: &str| std::fs::read(c.dir(NIGHT).join(t)).unwrap();
+    let want = [read(TRACKS[1]), read(TRACKS[0])];
+    c.approve(&run);
+    c.finished(&run);
+    let at = |name: &str| c.dir(NIGHT).join(name);
+    std::fs::rename(at(TRACKS[0]), at("moving")).unwrap();
+    std::fs::rename(at(TRACKS[1]), at(TRACKS[0])).unwrap();
+    std::fs::rename(at("moving"), at(TRACKS[1])).unwrap();
+    (c, run, want)
+}
+
+fn assert_exchanged_and_put_back(c: &Covers, run: &str, want: &[Vec<u8>; 2]) {
+    for (track, bytes) in TRACKS.iter().zip(want) {
+        let now = std::fs::read(c.dir(NIGHT).join(track)).unwrap();
+        assert!(now == *bytes, "{track}");
+    }
+    let shown = c.album(run, NIGHT);
+    assert_eq!(shown.outcome, Some("restored"));
+    let names: Vec<&str> = shown.files.iter().map(|f| f.0.as_str()).collect();
+    assert_eq!(names, [TRACKS[1], TRACKS[0]]);
+}
+
+#[test]
+fn tracks_that_exchanged_names_are_restored_and_shown_under_those_they_have() {
+    let (c, run, want) = written_and_exchanged();
+    let out = restore(&c, &run, NIGHT).unwrap();
+    assert_eq!(found(&out), whole());
+    assert_eq!(out.files[0].0, TRACKS[1]);
+    assert_exchanged_and_put_back(&c, &run, &want);
+}
+
+#[test]
+fn a_restore_of_exchanged_names_that_stopped_is_read_back_and_finished() {
+    let (mut c, run, want) = written_and_exchanged();
+    c.seams
+        .then(|point| !matches!(point, CoverPoint::Restore(_, Point::Restored(0))));
+    restore(&c, &run, NIGHT).unwrap();
+    c.restart();
+    let shown = c.album(&run, NIGHT);
+    assert_eq!(shown.outcome, Some("partly_done"));
+    let states: Vec<_> = shown.files.iter().map(|f| (f.0.as_str(), f.1)).collect();
+    assert_eq!(states, [(TRACKS[1], "restored"), (TRACKS[0], "written")]);
+    assert_eq!(found(&restore(&c, &run, NIGHT).unwrap()), whole());
+    assert_exchanged_and_put_back(&c, &run, &want);
+}
+
+// The album is recorded as being restored before its files are looked for: a
+// stop in between leaves the names the run wrote under, and nothing put back.
+#[test]
+fn a_restore_that_stopped_before_it_recorded_the_names_is_read_back_as_written() {
+    let (mut c, run, want) = written_and_exchanged();
+    // As a process that died there leaves the record. The run writes it once
+    // more after its end.
+    let read = || CoverStore::open(&c.w.scratch.config.join("cover-runs"));
+    let mut record = until("the refresh after the run", || {
+        read().get(&run).filter(|r| !r.info.refresh_owed)
+    });
+    record.albums[0].state = AlbumState::Restoring;
+    let held = c.files();
+    read().save(&record).unwrap();
+    c.restart();
+    assert_eq!(c.files(), held);
+    let shown = c.album(&run, NIGHT);
+    assert_eq!(shown.outcome, Some("written"));
+    let states: Vec<_> = shown.files.iter().map(|f| (f.0.as_str(), f.1)).collect();
+    assert_eq!(states, [(TRACKS[1], "written"), (TRACKS[0], "written")]);
+    assert_eq!(found(&restore(&c, &run, NIGHT).unwrap()), whole());
+    assert_exchanged_and_put_back(&c, &run, &want);
 }
 
 #[test]

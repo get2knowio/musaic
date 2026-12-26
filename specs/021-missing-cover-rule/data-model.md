@@ -65,8 +65,8 @@ digest and track fingerprints, in order. An approval names it.
 `intact` → `used` (restored) or `discarded`; `damaged` when its own digest fails.
 
 Per file: `pending`, `recovery_kept`, `staged`, `written`, `different`; for a
-restore `restoring`, `restored`, `left_edited`, `left_missing`, `left_copies` (the
-name is gone and several files have the content), `left_renamed` (a `cover.jpg` that
+restore `restoring`, `restored`, `left_edited`, `left_missing`, `left_copies` (it is not under its
+name, and which file it is cannot be told), `left_renamed` (a `cover.jpg` that
 has another name now). The digest the
 file will have is recorded as `staged` before it replaces the original.
 
@@ -85,13 +85,22 @@ When a disc's album is folded into another by a multi-disc conversion, its entry
 follows to the surviving album and folder and is marked `merged` (left out of the file
 when false), so one record can list an album more than once; the leads stay where they are,
 by position. An entry that had not had its turn ends `gone`. File names are not changed
-by a rename or a merge. When a restore misses a recorded name it reads the plain files
-of the album's folder (no links, no subfolders) and takes the one track with exactly the
-content the run left; the record gets the new name before the file is replaced. A track
-that was also retagged or edited is not found: `left_missing`, or `left_edited` when it
-kept its name. With every recorded name still there the folder is not read, so two tracks
-that swapped names are both `left_edited`. A
-`cover.jpg` in the folder of a `merged` entry is never taken for the run's.
+by a rename or a merge. When a recorded name is gone, or holds another track of the
+run, a restore reads the plain files of the album's folder (no links, no subfolders), each
+once, and takes for each such track the one file with exactly the content the run left; so
+tracks that exchanged names are restored too, each under the name it has now. The record
+gets all the new names, in one write, before the first file is replaced, and a restore that
+stopped earlier is read back by the same search. A file is matched to one track at most.
+More files with a track's content than tracks that had it are all `left_copies`. Tracks
+with the same bytes before and after the write stand for each other; tracks alike only as
+written are all `left_copies` once one of them has lost its name.
+
+Limits: a track that was renamed and also retagged or edited is not found: `left_missing`.
+A name that holds content the run did not record is `left_edited`, and its track is not
+looked for: a file elsewhere with the written content may be the collector's copy. A track
+not found is listed under its recorded name, which another track can have by now.
+
+A `cover.jpg` in the folder of a `merged` entry is never taken for the run's.
 
 Each entry keeps its `position` in the run's database list (absent in older records).
 At start a record that names another album than the database follows it: by that row,
