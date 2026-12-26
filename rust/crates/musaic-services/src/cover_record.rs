@@ -34,6 +34,8 @@ pub enum AlbumState {
     PartlyRestored,
     /// Kept as it is by the collector.
     Kept,
+    /// Removed or merged away before its turn.
+    Gone,
 }
 
 impl AlbumState {
@@ -104,6 +106,9 @@ pub struct AlbumRecord {
     pub artist: String,
     pub release_id: String,
     pub image_sha256: String,
+    /// The size of the image as shown.
+    #[serde(default)]
+    pub image_bytes: u64,
     pub state: AlbumState,
     /// Why it was not, or not wholly, written (a stored reason's text).
     pub reason: Option<String>,
@@ -114,12 +119,61 @@ pub struct AlbumRecord {
     pub warnings: Vec<String>,
 }
 
+/// An album of the list that was not approved for writing, and why: kept so
+/// that the history survives the database's rows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftOutRecord {
+    pub album_id: Option<String>,
+    pub title: String,
+    pub artist: String,
+    pub release_id: Option<String>,
+    /// A stored reason's text; `None` for an album that was gone already.
+    pub reason: Option<String>,
+}
+
+/// Where an approved run is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Progress {
+    #[default]
+    Running,
+    Done,
+    /// The process that was carrying it out ended. It is never continued.
+    Interrupted,
+}
+
+/// What a run was, beside its albums.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RunInfo {
+    /// `scan` or `asked`.
+    pub kind: String,
+    pub scan_id: Option<String>,
+    pub scope: Option<String>,
+    /// The consent it was approved under.
+    pub consent_id: String,
+    pub created_at: String,
+    pub approved_at: String,
+    pub ended_at: Option<String>,
+    pub state: Progress,
+    /// Why it ended early.
+    pub reason: Option<String>,
+    /// Something was written that no library-wide refresh has covered.
+    pub refresh_owed: bool,
+    /// The recovery information was discarded.
+    pub discarded: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunRecord {
     pub version: u32,
     pub run_id: String,
     pub library: Library,
+    #[serde(default)]
+    pub info: RunInfo,
     pub albums: Vec<AlbumRecord>,
+    #[serde(default)]
+    pub left_out: Vec<LeftOutRecord>,
 }
 
 impl RunRecord {
@@ -131,7 +185,9 @@ impl RunRecord {
                 epoch: epoch.to_string(),
                 root: root.to_string(),
             },
+            info: RunInfo::default(),
             albums: Vec::new(),
+            left_out: Vec::new(),
         }
     }
 
@@ -144,6 +200,7 @@ impl RunRecord {
             artist: album.artist.to_string(),
             release_id: album.release_id.to_string(),
             image_sha256: sha256(album.image),
+            image_bytes: album.image.len() as u64,
             state: AlbumState::Pending,
             reason: None,
             files: album
@@ -185,6 +242,38 @@ impl RunRecord {
     }
 }
 
+impl AlbumRecord {
+    /// Whether what it was is still needed to restore from: something of it
+    /// was, or may have been, written and is not put back.
+    pub fn keeps_recovery(&self) -> bool {
+        matches!(
+            self.state,
+            AlbumState::Writing
+                | AlbumState::Written
+                | AlbumState::PartlyDone
+                | AlbumState::Restoring
+                | AlbumState::PartlyRestored
+                | AlbumState::Kept
+        ) && self.files.iter().any(|f| f.lead_sha256.is_some())
+    }
+}
+
+impl RunRecord {
+    /// The size of the recovery information kept for this run.
+    pub fn recovery_bytes(&self) -> u64 {
+        if self.info.discarded {
+            return 0;
+        }
+        self.albums
+            .iter()
+            .filter(|a| a.keeps_recovery())
+            .flat_map(|a| a.files.iter())
+            .filter(|f| f.lead_sha256.is_some())
+            .map(|f| f.lead_len)
+            .sum()
+    }
+}
+
 fn bare(name: &str) -> bool {
     !matches!(name, "" | "." | "..") && !name.contains(['/', '\\'])
 }
@@ -218,6 +307,8 @@ struct Index {
 pub struct CoverStore {
     dir: PathBuf,
     index: Mutex<Index>,
+    /// Held by whoever reads a record, changes it and writes it back.
+    edit: Mutex<()>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -264,7 +355,15 @@ impl CoverStore {
         Arc::new(CoverStore {
             dir: dir.to_path_buf(),
             index: Mutex::new(index),
+            edit: Mutex::new(()),
         })
+    }
+
+    /// Hold this while a record is read, changed and saved, so that nothing
+    /// written meanwhile is lost. Not reentrant: [`Self::album_renamed`] and
+    /// [`Self::give_up`] take it themselves.
+    pub fn edit(&self) -> MutexGuard<'_, ()> {
+        lock(&self.edit)
     }
 
     pub fn unreadable(&self) -> Vec<String> {
@@ -361,6 +460,7 @@ impl CoverStore {
 
     /// Change the records that list `album_id`, and write those changed.
     fn each_of(&self, album_id: &str, change: impl Fn(&mut AlbumRecord)) -> io::Result<()> {
+        let _edit = self.edit();
         let mut result = Ok(());
         for mut run in self.runs() {
             let mut found = false;
@@ -388,6 +488,33 @@ impl CoverStore {
                 LOG,
                 &format!("Could not move a cover record with its album: {e}"),
             );
+        }
+    }
+
+    /// Forget what was kept of one album, once it is restored.
+    pub fn drop_leads(&self, run_id: &str, album: usize) -> io::Result<()> {
+        if !bare(run_id) {
+            return Ok(());
+        }
+        match std::fs::remove_dir_all(self.dir.join(run_id).join(album.to_string())) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    /// Remove all recovery information of a run and record that it is gone.
+    /// The caller holds [`Self::edit`].
+    pub fn discard(&self, record: &mut RunRecord) -> io::Result<()> {
+        if !bare(&record.run_id) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "not a run id"));
+        }
+        // Said first: a stop in between must not offer a restore from what is
+        // half removed.
+        record.info.discarded = true;
+        self.save(record)?;
+        match std::fs::remove_dir_all(self.dir.join(&record.run_id)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
         }
     }
 

@@ -1488,3 +1488,41 @@ fn look_up_match(app: &App, id: &str) {
         settle(app);
     }
 }
+
+/// The cover rule never activated, active, and paused.
+fn set_cover_rule(app: &App, state: &str) {
+    if state == "off" {
+        return;
+    }
+    let ops = app.ops();
+    let rule = ops.cover_rule();
+    let digest = rule.preview().unwrap().digest;
+    when_free(|| rule.activate(&digest));
+    if state == "paused" {
+        rule.pause().unwrap();
+    }
+}
+
+#[test]
+fn one_albums_cover_approval_is_the_same_in_every_state_of_the_rule() {
+    let mut first = None;
+    for state in ["off", "active", "paused"] {
+        let w = world();
+        set_cover_rule(&w.app, state);
+        let preview = w.selecting(&|c| c.kind == ChangeKind::Cover);
+        assert_eq!(
+            w.save(&preview).record.state,
+            SaveState::Confirmed,
+            "{state}"
+        );
+        let written: BTreeMap<String, Vec<u8>> = snapshot(&w.night_dir())
+            .into_iter()
+            .map(|(name, (bytes, _))| (name, bytes))
+            .collect();
+        assert!(written.contains_key("cover.jpg"), "{state}");
+        match &first {
+            None => first = Some(written),
+            Some(off) => assert!(off == &written, "{state} wrote otherwise"),
+        }
+    }
+}

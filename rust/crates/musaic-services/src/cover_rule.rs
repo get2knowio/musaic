@@ -149,6 +149,7 @@ pub fn reason_text(reason: Reason) -> &'static str {
         Reason::Stopped => "The run was stopped before its turn.",
         Reason::Interrupted => "The app stopped before its turn.",
         Reason::Paused => "The rule was paused before its turn.",
+        Reason::NotApproved => "It was not among the albums approved.",
     }
 }
 

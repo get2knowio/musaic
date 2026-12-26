@@ -309,6 +309,56 @@ pub const EXTRA_ROUTES: &[(&str, &str, &str)] = &[
         "withdraw the consent to the cover rule (spec 021); not a route of the Python app",
     ),
     (
+        "GET",
+        routes::cover_rule::RUNS_ROUTE,
+        "the cover rule's lists and runs; writes nothing (spec 021); not a route of the Python app",
+    ),
+    (
+        "GET",
+        routes::cover_rule::RUN_ROUTE,
+        "one list or run of the cover rule; writes nothing (spec 021); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::cover_rule::PREPARE_ROUTE,
+        "have a list of covers prepared; writes no library file (spec 021); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::cover_rule::APPROVE_ROUTE,
+        "write what a shown list of covers holds (spec 021); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::cover_rule::CANCEL_ROUTE,
+        "end a list of covers that was not approved (spec 021); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::cover_rule::STOP_ROUTE,
+        "stop a cover run before its next album (spec 021); not a route of the Python app",
+    ),
+    (
+        "GET",
+        routes::cover_rule::IMAGE_ROUTE,
+        "the kept image of a listed album (spec 021); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::cover_rule::KEEP_ROUTE,
+        "keep a partly done album as it is; writes no file (spec 021); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::cover_rule::RESTORE_ROUTE,
+        "put a written album back where nothing changed it since (spec 021); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::cover_rule::DISCARD_ROUTE,
+        "remove the recovery information of a cover run (spec 021); not a route of the Python app",
+    ),
+    (
         "POST",
         RESEARCH_GROUP_CANCEL_ROUTE,
         "cancel the research behind one job card: its waiting or held requests, leaving those awaiting review (spec 006); not a route of the Python app",
@@ -1011,6 +1061,19 @@ fn routes() -> (Router<AppState>, Vec<RouteRow>) {
         .route(
             routes::cover_rule::DEACTIVATE_ROUTE,
             post(cover_rule::deactivate),
+        )
+        .route(routes::cover_rule::RUNS_ROUTE, get(cover_rule::runs))
+        .route(routes::cover_rule::RUN_ROUTE, get(cover_rule::run))
+        .route(routes::cover_rule::PREPARE_ROUTE, post(cover_rule::prepare))
+        .route(routes::cover_rule::APPROVE_ROUTE, post(cover_rule::approve))
+        .route(routes::cover_rule::CANCEL_ROUTE, post(cover_rule::cancel))
+        .route(routes::cover_rule::STOP_ROUTE, post(cover_rule::stop))
+        .route(routes::cover_rule::IMAGE_ROUTE, get(cover_rule::image))
+        .route(routes::cover_rule::KEEP_ROUTE, post(cover_rule::keep))
+        .route(routes::cover_rule::RESTORE_ROUTE, post(cover_rule::restore))
+        .route(
+            routes::cover_rule::DISCARD_ROUTE,
+            post(cover_rule::discard_recovery),
         )
         .route(
             RESEARCH_GROUP_CANCEL_ROUTE,

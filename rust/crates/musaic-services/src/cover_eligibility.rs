@@ -57,6 +57,12 @@ pub struct TrackFacts {
     pub audio_md5: String,
 }
 
+/// The track facts a list kept of an album, as stored; `None` when they cannot
+/// be read.
+pub fn stored_tracks(stored: &str) -> Option<Vec<TrackFacts>> {
+    serde_json::from_str(stored).ok()
+}
+
 /// An album's files, and the space writing its cover takes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Facts {
@@ -158,6 +164,67 @@ pub fn assess(
         image,
         facts,
     })))
+}
+
+/// What a list showed of one album.
+#[derive(Debug, Clone, Copy)]
+pub struct Listed<'a> {
+    pub release_id: &'a str,
+    pub image_sha256: &'a str,
+    pub tracks: &'a [TrackFacts],
+}
+
+/// What [`check_again`] reads besides the database and the files. No request
+/// is made: the image is the kept one.
+pub struct TurnEnv<'a> {
+    pub held: &'a HeldAlbums,
+    pub images: &'a ImageStore,
+    pub config_dir: &'a Path,
+    pub space: SpaceProbe<'a>,
+    pub open_for_write: &'a dyn Fn(&Path) -> io::Result<()>,
+}
+
+/// At an approved album's turn (FR-017): the image to write, if everything the
+/// list showed still holds; else why not. The same reads as [`assess`], in the
+/// same order.
+pub fn check_again(
+    conn: &Connection,
+    album_id: &str,
+    listed: &Listed<'_>,
+    env: &TurnEnv<'_>,
+) -> Result<Result<Vec<u8>, Reason>, musaic_db::Error> {
+    let Some(album) = evaluated_facts(conn, album_id)? else {
+        return Ok(Err(Reason::Missing));
+    };
+    if album.missing_since.is_some_and(|m| !m.is_empty()) {
+        return Ok(Err(Reason::Missing));
+    }
+    if !album.chosen || album.release_mbid.as_deref() != Some(listed.release_id) {
+        return Ok(Err(Reason::ReleaseChanged));
+    }
+    let Some(folder) = album.path.map(PathBuf::from) else {
+        return Ok(Err(Reason::Unreadable));
+    };
+    if env.held.ids.contains(album_id) || env.held.paths.contains(&*folder.to_string_lossy()) {
+        return Ok(Err(Reason::Held));
+    }
+    let tracks = match read_tracks(&folder, env.open_for_write) {
+        Ok(tracks) => tracks,
+        Err(reason) => return Ok(Err(reason)),
+    };
+    if tracks != listed.tracks {
+        return Ok(Err(Reason::ContentChanged));
+    }
+    let Ok(jpeg) = env.images.read(listed.image_sha256) else {
+        return Ok(Err(Reason::ImageChanged));
+    };
+    let facts = facts(tracks, jpeg.clone());
+    Ok(
+        match short_of_space(&folder, &facts, env.config_dir, env.space) {
+            Some(reason) => Err(reason),
+            None => Ok(jpeg),
+        },
+    )
 }
 
 /// The space the write of `jpeg` into `tracks` takes.

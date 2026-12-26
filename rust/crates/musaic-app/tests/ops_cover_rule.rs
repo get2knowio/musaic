@@ -3,8 +3,12 @@
 //! rows; nothing goes to the network.
 
 mod common;
+#[path = "common/cover_world.rs"]
+mod cover;
 #[path = "../../musaic-services/tests/common/batch.rs"]
 mod fixture;
+#[path = "common/dispatch_world.rs"]
+mod world;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -787,4 +791,298 @@ mod holds {
             .unwrap();
         assert_eq!(w.left(&album), Reason::ChecksUnfinished);
     }
+}
+
+// Lists asked for, and their approval. Invented albums with real layouts.
+
+use cover::{Covers, folder};
+use musaic_app::ops::cover_rule::{RunState, Scope};
+
+fn why<T: std::fmt::Debug>(result: Result<T, OpError>) -> String {
+    match result {
+        Err(OpError::Conflict {
+            details: Some(Details::CoverRule { reason }),
+            ..
+        }) => reason.to_string(),
+        Err(OpError::Gone {
+            code: Some(code), ..
+        }) => code.to_string(),
+        Err(OpError::InvalidInput { field, .. }) => format!("invalid {field}"),
+        other => panic!("not a refusal: {other:?}"),
+    }
+}
+
+/// Albums that qualify, scanned before the rule was activated, so that no
+/// scan owes a list.
+fn scanned(titles: &[&str]) -> (Covers, String) {
+    let c = Covers::off();
+    let scan = c.scan_of(titles);
+    c.activate();
+    (c, scan)
+}
+
+fn prepare(c: &Covers, scope: &Scope) -> String {
+    let id = c.w.app.ops().cover_rule().prepare(scope).unwrap();
+    c.run_in(&id, RunState::AwaitingApproval);
+    id
+}
+
+#[test]
+fn prepare_takes_the_library_a_scan_or_chosen_albums() {
+    let (c, scan) = scanned(&["Night Drive", "Day Drive"]);
+    let one = c.id("Night Drive");
+    for (scope, label, listed) in [
+        (Scope::Library, "library".to_string(), 2),
+        (Scope::Scan(scan.clone()), format!("scan:{scan}"), 2),
+        (
+            Scope::Albums(vec![one.clone(), one, "nothing".into()]),
+            "albums".into(),
+            1,
+        ),
+    ] {
+        let id = prepare(&c, &scope);
+        let detail = c.detail(&id);
+        assert_eq!(detail.run.kind, "asked");
+        assert_eq!(detail.run.scope, Some(label));
+        assert_eq!(detail.run.counts.eligible, listed);
+        c.w.app.ops().cover_rule().cancel(&id).unwrap();
+    }
+}
+
+#[test]
+fn prepare_needs_an_active_rule() {
+    let c = Covers::off();
+    let rule = |c: &Covers| why(c.w.app.ops().cover_rule().prepare(&Scope::Library));
+    assert_eq!(rule(&c), "not_active");
+    c.activate();
+    c.w.app.ops().cover_rule().pause().unwrap();
+    assert_eq!(rule(&c), "not_active");
+    c.w.app.ops().settings().set_cleanup_mode("manual").unwrap();
+    assert_eq!(rule(&c), "not_active");
+}
+
+#[test]
+fn prepare_with_no_albums_chosen_is_refused() {
+    let c = Covers::on();
+    let got = c.w.app.ops().cover_rule().prepare(&Scope::Albums(vec![]));
+    assert_eq!(why(got), "invalid scope");
+}
+
+#[test]
+fn a_second_asked_for_list_is_refused() {
+    let (c, _) = scanned(&["Night Drive"]);
+    prepare(&c, &Scope::Library);
+    let got = c.w.app.ops().cover_rule().prepare(&Scope::Library);
+    assert_eq!(why(got), "list_open");
+}
+
+#[test]
+fn a_gone_scan_is_refused() {
+    let c = Covers::on();
+    let got =
+        c.w.app
+            .ops()
+            .cover_rule()
+            .prepare(&Scope::Scan("no-such-scan".into()));
+    assert_eq!(why(got), "scan_gone");
+}
+
+#[test]
+fn a_list_shows_release_image_tracks_and_space_and_each_reason() {
+    let c = Covers::off();
+    for title in [
+        "Good",
+        "With Art",
+        "Has Folder Image",
+        "Undecided",
+        "No Image",
+    ] {
+        c.add(title);
+    }
+    for title in ["Good", "With Art", "Has Folder Image"] {
+        c.image(title);
+    }
+    let mut art = cover::track("With Art", 2);
+    art.picture = Some(3);
+    art.write(&c.dir("With Art").join(cover::TRACKS[1]));
+    std::fs::write(c.dir("Has Folder Image").join("Folder.JPG"), b"x").unwrap();
+    c.w.scan();
+    for title in ["Good", "With Art", "Has Folder Image", "No Image"] {
+        c.choose(title);
+    }
+    c.activate();
+    let id = prepare(&c, &Scope::Library);
+
+    let good = c.album(&id, "Good");
+    assert_eq!(good.outcome, Some("eligible"));
+    assert_eq!(good.release_mbid, Some(cover::release_of("Good")));
+    assert!(good.image);
+    assert_eq!(good.tracks, 2);
+    assert!(good.recovery_bytes > 0 && good.library_bytes > good.recovery_bytes);
+    for (title, reason) in [
+        ("With Art", "embedded_art"),
+        ("Has Folder Image", "cover_file_present"),
+        ("Undecided", "not_confirmed"),
+        ("No Image", "image_unavailable"),
+    ] {
+        assert_eq!(
+            c.outcome(&id, title),
+            (Some("left_out"), Some(reason.to_string())),
+            "{title}"
+        );
+    }
+}
+
+#[test]
+fn cancel_changes_nothing_in_the_library() {
+    let (c, _) = scanned(&["Night Drive"]);
+    let before = c.files();
+    let id = prepare(&c, &Scope::Library);
+    let ended = c.w.app.ops().cover_rule().cancel(&id).unwrap();
+    assert_eq!(ended.state, RunState::Cancelled);
+    assert_eq!(c.files(), before);
+    assert!(c.detail(&id).digest.is_none());
+    // Answered as it is.
+    let again = c.w.app.ops().cover_rule().cancel(&id).unwrap();
+    assert_eq!(again.state, RunState::Cancelled);
+    prepare(&c, &Scope::Library);
+}
+
+#[test]
+fn the_image_of_a_listed_album_is_served_and_of_no_other() {
+    let (c, _) = scanned(&["Night Drive"]);
+    let id = prepare(&c, &Scope::Library);
+    let rule = c.w.app.ops();
+    let image = rule.cover_rule().image(&id, &c.id("Night Drive")).unwrap();
+    assert_eq!(image.mime, "image/jpeg");
+    assert!(image.bytes.starts_with(&[0xFF, 0xD8]));
+    for (run, album) in [
+        (id.as_str(), "no-album"),
+        ("no-run", &c.id("Night Drive")),
+        (id.as_str(), "../cover-images"),
+    ] {
+        let got = rule.cover_rule().image(run, album);
+        assert!(matches!(got, Err(OpError::NotFound { .. })), "{got:?}");
+    }
+}
+
+#[test]
+fn an_approval_names_the_digest() {
+    let c = Covers::on();
+    let run = c.prepared(&["Night Drive"]);
+    let got =
+        c.w.app
+            .ops()
+            .cover_rule()
+            .approve(&run, "not the digest", None);
+    assert_eq!(why(got), "list_changed");
+    assert_eq!(c.detail(&run).run.state, RunState::AwaitingApproval);
+}
+
+#[test]
+fn a_changed_list_is_refused_and_stays() {
+    let c = Covers::on();
+    let run = c.prepared(&["Night Drive", "Day Drive"]);
+    let digest = c.detail(&run).digest.unwrap();
+    let before = c.files();
+    let gone = c.id("Day Drive");
+    c.w.sql(&format!("DELETE FROM albums WHERE id = '{gone}'"));
+    let got = c.w.app.ops().cover_rule().approve(&run, &digest, None);
+    assert_eq!(why(got), "list_changed");
+    assert_eq!(c.detail(&run).run.state, RunState::AwaitingApproval);
+    assert_eq!(c.files(), before);
+}
+
+#[test]
+fn a_subset_writes_only_those() {
+    let c = Covers::on();
+    let run = c.prepared(&["Night Drive", "Day Drive"]);
+    let day = c.bytes("Day Drive");
+    c.approve_only(&run, Some(&["Night Drive"])).unwrap();
+    c.finished(&run);
+    assert!(c.has_cover("Night Drive"));
+    assert_eq!(c.bytes("Day Drive"), day);
+    assert_eq!(
+        c.outcome(&run, "Day Drive"),
+        (Some("left_out"), Some("not_approved".into()))
+    );
+}
+
+#[test]
+fn an_album_not_on_the_list_or_an_empty_subset_is_refused() {
+    let c = Covers::on();
+    c.add("Undecided");
+    let run = c.prepared(&["Night Drive"]);
+    let digest = c.detail(&run).digest.unwrap();
+    let rule = c.w.app.ops();
+    for albums in [
+        vec![],
+        vec!["no-album".to_string()],
+        vec![c.id("Night Drive"), c.w.id(&folder("Undecided"))],
+    ] {
+        let got = rule.cover_rule().approve(&run, &digest, Some(&albums));
+        assert_eq!(why(got), "invalid albums", "{albums:?}");
+    }
+    assert_eq!(c.detail(&run).run.state, RunState::AwaitingApproval);
+}
+
+#[test]
+fn a_paused_or_lapsed_rule_refuses() {
+    let c = Covers::on();
+    let run = c.prepared(&["Night Drive"]);
+    let digest = c.detail(&run).digest.unwrap();
+    let ops = c.w.app.ops();
+    ops.cover_rule().pause().unwrap();
+    assert_eq!(
+        why(ops.cover_rule().approve(&run, &digest, None)),
+        "not_active"
+    );
+    // Lapsed, the list is ended.
+    ops.cover_rule().resume().unwrap();
+    ops.cover_rule().deactivate().unwrap();
+    assert_eq!(
+        why(ops.cover_rule().approve(&run, &digest, None)),
+        "not_awaiting_approval"
+    );
+}
+
+#[test]
+fn manual_refuses() {
+    let c = Covers::on();
+    let run = c.prepared(&["Night Drive"]);
+    let digest = c.detail(&run).digest.unwrap();
+    let ops = c.w.app.ops();
+    ops.settings().set_cleanup_mode("manual").unwrap();
+    assert_eq!(
+        why(ops.cover_rule().approve(&run, &digest, None)),
+        "mode_manual"
+    );
+}
+
+#[test]
+fn a_second_approval_of_one_list_is_refused() {
+    let c = Covers::on();
+    let run = c.prepared(&["Night Drive"]);
+    let digest = c.detail(&run).digest.unwrap();
+    c.approve(&run);
+    let got = c.w.app.ops().cover_rule().approve(&run, &digest, None);
+    assert_eq!(why(got), "not_awaiting_approval");
+    c.finished(&run);
+}
+
+#[test]
+fn manual_with_nothing_selected_prepares_and_writes_nothing() {
+    let c = Covers::off();
+    c.w.app.ops().settings().set_cleanup_mode("manual").unwrap();
+    let before = {
+        c.add("Night Drive");
+        c.image("Night Drive");
+        c.files()
+    };
+    let scan = c.w.scan_then(|_| c.choose("Night Drive"));
+    c.w.passes();
+    assert!(c.run_of(&scan).is_none());
+    assert_eq!(c.files(), before);
+    assert!(!c.w.scratch.config.join("cover-images").exists());
+    assert!(c.seams.points.lock().unwrap().is_empty());
 }

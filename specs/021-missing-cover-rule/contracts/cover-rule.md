@@ -12,13 +12,13 @@ cookie. Reads change nothing. Errors use the existing `OpError` rendering with t
 | `GET /runs` | `cover_rule.runs` | newest first, counts per outcome, `restorable`, `recoveryBytes` |
 | `GET /runs/{id}` | `cover_rule.run` | members with outcome, reason, per-file state; `digest` only while `awaiting_approval`; 404 `run_gone` |
 | `POST /prepare` `{scope}` | `cover_rule.prepare` | scope `library`, `{scan}`, `{albums:[…]}`; 409 `not_active`, 409 `list_open`, 410 `scan_gone` |
-| `POST /runs/{id}/approve` `{digest, albums?}` | `cover_rule.approve` | 409 `list_changed`, 409 `not_awaiting_approval`, 409 `mode_manual` |
-| `POST /runs/{id}/cancel` | `cover_rule.cancel` | a list not yet approved; changes nothing in the library |
-| `POST /runs/{id}/stop` | `cover_rule.stop` | a running run stops before its next album |
-| `POST /runs/{id}/albums/{album}/restore` | `cover_rule.restore` | result per file: `restored`, `left_edited`, `left_missing`, `recovery_damaged`, and `untouched` for a file that would have been restored had another file's recovery not been damaged; 409 `album_missing`, 409 `album_held`, 410 `recovery_discarded` |
-| `POST /runs/{id}/discard-recovery` `{confirm:true}` | `cover_rule.discard_recovery` | 409 `run_active`; refused while an album of the run is partly done |
+| `POST /runs/{id}/approve` `{digest, albums?}` | `cover_rule.approve` | 409 `list_changed`, 409 `not_awaiting_approval`, 409 `not_active`, 409 `mode_manual`, 409 `restore_running`; 422 for no album or one not on the list |
+| `POST /runs/{id}/cancel` | `cover_rule.cancel` | a list not yet approved; changes nothing in the library; 409 `not_awaiting_approval` |
+| `POST /runs/{id}/stop` | `cover_rule.stop` | a running run stops before its next album; 409 `not_running` |
+| `POST /runs/{id}/albums/{album}/restore` | `cover_rule.restore` | result per file: `restored`, `left_edited`, `left_missing`, `recovery_damaged`, and `untouched` for a file that would have been restored had another file's recovery not been damaged; 409 `other_library`, 409 `album_missing`, 409 `album_held`, 409 `run_active`, 409 `nothing_to_restore`, 409 `scan_running`, 410 `recovery_discarded` |
+| `POST /runs/{id}/discard-recovery` `{confirm:true}` | `cover_rule.discard_recovery` | 409 `run_active`, 409 `partly_done` (an album of the run is partly done), 409 `nothing_to_discard`; 422 without the confirmation |
 | `GET /runs/{id}/albums/{album}/image` | `cover_rule.image` | the kept JPEG of a listed album, and nothing else; 404 otherwise |
-| `POST /runs/{id}/albums/{album}/keep` | `cover_rule.keep` | a partly done album is kept as it is: ends the hold, writes no file, discards nothing |
+| `POST /runs/{id}/albums/{album}/keep` | `cover_rule.keep` | a partly done album is kept as it is: ends the hold, writes no file, discards nothing; 409 `not_partly_done`, 409 `album_held` |
 
 No response carries a filesystem path except the recovery location shown in `preview`, which
 is the config dir settings already show.

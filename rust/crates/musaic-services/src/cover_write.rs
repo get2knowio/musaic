@@ -415,7 +415,12 @@ pub fn restore_album(
             return Ok(out);
         }
     }
-    if let Some(sidecar) = &record.albums[a].sidecar {
+    if let Some(sidecar) = &record.albums[a].sidecar
+        // Removed by an earlier restore: one that is there since is not ours.
+        && sidecar.state == FileState::Restored
+    {
+        out.sidecar = Some(FileRestore::Restored);
+    } else if let Some(sidecar) = &record.albums[a].sidecar {
         let path = dir.join(&sidecar.name);
         out.sidecar = Some(match digest(&path) {
             Some(now) if now == sidecar.sha256 => {

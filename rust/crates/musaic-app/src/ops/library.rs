@@ -14,7 +14,7 @@ use musaic_services::covers::{self, FullCover};
 use musaic_services::library_ops;
 pub use musaic_services::library_ops::LibraryChoice;
 
-use super::error::OpError;
+use super::error::{Details, OpError};
 use super::record::{AlbumRecord, TrackRecord};
 use crate::App;
 
@@ -239,7 +239,13 @@ impl Library<'_> {
     /// while research for it is unresolved.
     pub fn remove_album(&self, id: &str) -> Result<DeletedAlbum, OpError> {
         let _guard = self.app.gate().begin_work()?;
-        let _slot = super::album_saves::album_slot(self.app, id)?;
+        // An album an unfinished cover write holds may be removed: that ends
+        // the hold.
+        let _slot = self
+            .app
+            .gate()
+            .cover_album_slot(&[id])
+            .ok_or_else(|| OpError::conflict(Details::AlbumBusy { unfinished: None }))?;
         let unaccounted = super::album_saves::before_removal(self.app, id);
         let conn = self.conn()?;
         library_ops::delete_album(
@@ -251,6 +257,12 @@ impl Library<'_> {
         )?;
         if let Some(save_id) = unaccounted {
             super::album_saves::after_removal(self.app, &save_id);
+        }
+        if let Err(e) = self.app.0.cover_store.give_up(id) {
+            self.app.log().warn(
+                "musaic.covers",
+                &format!("a removed album's cover record could not be updated: {e}"),
+            );
         }
         Ok(DeletedAlbum {
             album_id: id.to_string(),

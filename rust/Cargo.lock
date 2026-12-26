@@ -2768,6 +2768,7 @@ dependencies = [
 name = "musaic-app"
 version = "0.2.0-rc.2"
 dependencies = [
+ "image",
  "jsonschema",
  "musaic-ai",
  "musaic-checks",

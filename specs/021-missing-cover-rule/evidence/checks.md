@@ -128,3 +128,76 @@ a file with other hard links.
 (running as root); `unwritable_config_dir_exits_1` was skipped, as there. The one
 more ignored test is the `v30-rules.db` fixture generator. Frontend sources were
 not touched.
+
+## Phase 6
+
+| File | Seen failing before the code? |
+|---|---|
+| `musaic-app/tests/cover_after_scan.rs`, `cover_run.rs`, the list and approval tests of `ops_cover_rule.rs`, the added tests of `ops_album_saves.rs` and `ops_batches.rs` | No: written after the preparing pass, the run and the operations. Three faults of the code showed when they first ran (below) |
+| `musaic-app/tests/ops_scan_records.rs` | No: written with `coverRule` |
+| `musaic-api/tests/cover_rule_http.rs` (new tests), `cover_rule_acceptance.rs` | No: written after the routes |
+
+Found by the tests: a check left stale by a research lookup, with the sweeper
+idle, left an album out as `checks_unfinished` (the preparing pass now wakes the
+sweeper once before it decides); a Missing album would have been recorded as
+`gone`.
+
+Because they were written afterwards, a mutation check: with the gate's hook and
+the consent recheck under the lock both removed, `a_lapsed_consent`,
+`a_partly_done_album_refuses_every_other_writer` and
+`an_external_edit_after_the_first_track_leaves_the_album_partly_done` failed
+(33 of 36 passed); both were put back.
+
+What is narrower than its task:
+- T064: `a_partly_done_album_refuses_every_other_writer` calls the gate's slot, a
+  tag change, a tag edit and analysis. A save, a batch member, Fix all and an
+  assistant's rename and undo are not driven; each takes its album from
+  `WorkGate::album_slot` (`ops/album_saves.rs`, `musaic-services/src/batch_run.rs`,
+  `check_fixes.rs`, `vocabulary.rs`, `multi_disc_convert.rs`, `agent/run.rs`,
+  `agent/undo.rs`), which is what the test asserts.
+- T060: `an_album_a_save_took` holds the album with an unfinished conversion, not
+  with a save record.
+- T066: the two "same in every state" tests are in `ops_album_saves.rs` and
+  `ops_batches.rs`, where their worlds are.
+- T068: that no answer carries a library path is asserted by every successful
+  request of `cover_rule_acceptance.rs`, not by a test of that name.
+
+Checkpoint (T076): fmt clean; clippy `-D warnings` clean for -db, -services,
+-app, -api, -tags; catalog check clean. Tests: db 285 (8 ignored), services 417,
+app 728 (1 ignored), api 473 (7 ignored) with the 9 baseline failures of the
+crate. Spec 019's and 020's tests are unchanged; the shared helper
+`tests/common/dispatch_world.rs` gained image answers and a builder hook.
+`Cargo.lock` gained one line: `image` as a dev-dependency of `musaic-app`.
+
+## Phase 7
+
+| File | Seen failing before the code? |
+|---|---|
+| `musaic-app/tests/cover_restore.rs` | No: restore and discard were written with Phase 6. All but one test passed when first run; that one used an album tag, which changes no file |
+| `a_discard_that_was_cut_short_is_finished_at_the_next_start` | Yes: kept files were still there after the start |
+| `musaic-api/tests/cover_rule_http.rs` and `cover_rule_acceptance.rs`, restore and discard | No: written with the routes |
+
+Mutation check: with the other-holder check and the discarded check removed from
+`covers/restore.rs`, `a_held_album_is_refused` and
+`a_discarded_album_cannot_be_restored` failed; put back. Removing the Missing
+check there alone changes nothing: the row read that follows leaves Missing
+albums out, so the refusal holds either way.
+
+Added beyond the tasks: a discard cut short between recording it and removing
+the files is finished at the next start. A test of the temporary files a stopped
+write leaves (`a_crash_leaves_no_temporary_file_after_the_next_start`, written
+after the code) was added after the count below, which it raises by one.
+
+Checkpoint (T084): fmt clean; clippy `-D warnings` clean for -db, -services,
+-app, -api, -tags; catalog check clean. Every crate, one at a time: 3033 passed,
+17 failed, 22 ignored. The 17 are the starting point's (running as root): 9 in
+`musaic-api`, 5 in `musaic-fsops`, 3 in `musaic-tags`;
+`unwritable_config_dir_exits_1` was skipped, as there. Frontend sources were not
+touched. `cargo-about`, Windows and macOS were not run.
+
+The demonstrations: `an_untouched_album_is_restored_to_its_prior_hashes_sidecar_and_catalog_record`
+(approved and restored through the operations, the same bytes, no `cover.jpg`,
+the row as before) and step 5 of `cover_rule_acceptance.rs` over HTTP;
+`a_crash_after_a_track`, `a_crash_after_all_tracks`, `a_crash_after_the_sidecar`
+and `a_crash_during_a_restore` (nothing written again after the restart) and the
+pause test of `cover_run.rs`.

@@ -101,3 +101,117 @@ async fn the_rule_is_previewed_activated_paused_and_withdrawn() {
         "mode_manual",
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lists_and_runs_are_asked_for_and_refused() {
+    let sb = Sandbox::new();
+    let app = router(sb.state_no_lifespan());
+    let post =
+        async |path: &str, body: Option<Value>| call(&app, "POST", path, body.as_ref()).await;
+    let dir = json!({"library_dir": Sandbox::s(&sb.lib)});
+    assert_eq!(post("/api/config", Some(dir)).await.status, 200);
+
+    let r = call(&app, "GET", "/api/cover-rule/runs", None).await;
+    assert_eq!((r.status, r.json()), (200, json!({"runs": []})));
+
+    let library = json!({"scope": "library"});
+    conflict(
+        &post("/api/cover-rule/prepare", Some(library.clone())).await,
+        "not_active",
+    );
+    for bad in [
+        None,
+        Some(json!({})),
+        Some(json!({"scope": "all"})),
+        Some(json!({"scope": {}})),
+        Some(json!({"scope": {"scan": "a", "albums": []}})),
+        Some(json!({"scope": {"albums": "a"}})),
+        Some(json!({"scope": "library", "more": 1})),
+        Some(json!({"scope": {"albums": []}})),
+    ] {
+        let r = post("/api/cover-rule/prepare", bad.clone()).await;
+        assert_eq!(r.status, 422, "{bad:?}: {}", r.text());
+    }
+    let r = post(
+        "/api/cover-rule/prepare",
+        Some(json!({"scope": {"scan": "none"}})),
+    )
+    .await;
+    assert_eq!(r.status, 410, "{}", r.text());
+    assert_eq!(r.json()["code"], "scan_gone");
+
+    let preview = call(&app, "GET", "/api/cover-rule/preview", None)
+        .await
+        .json();
+    let digest = json!({"digest": preview["digest"]});
+    assert_eq!(
+        post("/api/cover-rule/activate", Some(digest)).await.status,
+        200
+    );
+    // Nothing to list: the list is done at once, and a second is refused only
+    // while one is open.
+    let r = post("/api/cover-rule/prepare", Some(library)).await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    assert_eq!(r.json()["kind"], "asked");
+    let id = r.json()["id"].as_str().unwrap().to_owned();
+    let r = post(&format!("/api/cover-rule/runs/{id}/cancel"), None).await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    conflict(
+        &post(&format!("/api/cover-rule/runs/{id}/stop"), None).await,
+        "not_running",
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unknown_run_or_an_id_that_is_a_path_is_not_found() {
+    let sb = Sandbox::new();
+    let app = router(sb.state_no_lifespan());
+    for id in ["none", "..%2F..%2Fconfig", "%2Fetc%2Fpasswd"] {
+        let run = format!("/api/cover-rule/runs/{id}");
+        for (method, path, body) in [
+            ("GET", run.clone(), None),
+            ("POST", format!("{run}/cancel"), None),
+            ("POST", format!("{run}/stop"), None),
+            (
+                "POST",
+                format!("{run}/approve"),
+                Some(json!({"digest": "x"})),
+            ),
+            ("GET", format!("{run}/albums/{id}/image"), None),
+            ("POST", format!("{run}/albums/{id}/keep"), None),
+            ("POST", format!("{run}/albums/{id}/restore"), None),
+            (
+                "POST",
+                format!("{run}/discard-recovery"),
+                Some(json!({"confirm": true})),
+            ),
+        ] {
+            let r = call(&app, method, &path, body.as_ref()).await;
+            // An encoded slash reads as a separator here, so such a path may
+            // reach another route's refusal of the method.
+            assert!(
+                r.status == 404 || (id != "none" && r.status == 405),
+                "{method} {path}: {}",
+                r.text()
+            );
+            assert!(!r.text().contains(&Sandbox::s(&sb.cfg)), "{}", r.text());
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn discarding_needs_a_confirmation_in_the_body() {
+    let sb = Sandbox::new();
+    let app = router(sb.state_no_lifespan());
+    let path = "/api/cover-rule/runs/none/discard-recovery";
+    for bad in [
+        None,
+        Some(json!({})),
+        Some(json!({"confirm": "true"})),
+        Some(json!({"confirm": true, "more": 1})),
+        Some(json!({"confirm": false})),
+    ] {
+        let r = call(&app, "POST", path, bad.as_ref()).await;
+        assert_eq!(r.status, 422, "{bad:?}: {}", r.text());
+    }
+}

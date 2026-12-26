@@ -22,6 +22,8 @@ pub enum Subject {
     Batch,
     /// A run of the automation rule.
     AutomationRun,
+    /// A list or run of the cover rule, or an album of one.
+    CoverRun,
 }
 
 /// Which "no library" it is.

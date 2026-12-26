@@ -124,6 +124,7 @@ async fn looking_at_every_album_changes_nothing() {
         // The cover rule's status and preview (spec 021).
         "/api/cover-rule".to_owned(),
         "/api/cover-rule/preview".to_owned(),
+        "/api/cover-rule/runs".to_owned(),
         format!("/api/scan/records/{scan_id}/albums?kind=new"),
         // Spec 019: the research preference's status.
         "/api/research/after-scan".to_owned(),

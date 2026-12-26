@@ -249,6 +249,16 @@ fn the_extra_route_list_is_exactly_this() {
             "POST /api/cover-rule/pause",
             "POST /api/cover-rule/resume",
             "POST /api/cover-rule/deactivate",
+            "GET /api/cover-rule/runs",
+            "GET /api/cover-rule/runs/{id}",
+            "POST /api/cover-rule/prepare",
+            "POST /api/cover-rule/runs/{id}/approve",
+            "POST /api/cover-rule/runs/{id}/cancel",
+            "POST /api/cover-rule/runs/{id}/stop",
+            "GET /api/cover-rule/runs/{id}/albums/{album}/image",
+            "POST /api/cover-rule/runs/{id}/albums/{album}/keep",
+            "POST /api/cover-rule/runs/{id}/albums/{album}/restore",
+            "POST /api/cover-rule/runs/{id}/discard-recovery",
             // Deliberate addition (spec 006, FR-036): Cancel on a research
             // request's card cancels the request behind it.
             "POST /api/ai/jobs/{job_id}/cancel",

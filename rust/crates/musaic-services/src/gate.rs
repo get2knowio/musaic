@@ -123,11 +123,17 @@ pub struct DeferredRerun {
 /// were refused during the restore.
 pub type AfterRestore = Arc<dyn Fn(DeferredRerun) + Send + Sync>;
 
+/// Whether an album is in between because of an unfinished cover write (spec
+/// 021): a record that outlives the process, unlike an [`AlbumSlot`]. No
+/// other writer may take such an album, after a restart too.
+pub type CoverHeld = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 /// The gate. Shared through an `Arc` so guards can outlive the request.
 #[derive(Default)]
 pub struct WorkGate {
     state: Mutex<State>,
     after_restore: OnceLock<AfterRestore>,
+    cover_held: OnceLock<CoverHeld>,
 }
 
 impl std::fmt::Debug for WorkGate {
@@ -253,9 +259,28 @@ impl WorkGate {
         ids.iter().any(|id| s.albums.contains(*id))
     }
 
+    /// The hook [`album_slot`](Self::album_slot) asks about unfinished cover
+    /// writes. Set once (later calls are ignored).
+    pub fn set_cover_held(&self, hook: CoverHeld) {
+        let _ = self.cover_held.set(hook);
+    }
+
     /// The writer's place for every one of `ids`, or for none of them when
-    /// one already has a writer.
+    /// one already has a writer or is held by an unfinished cover write.
     pub fn album_slot(self: &Arc<Self>, ids: &[&str]) -> Option<AlbumSlot> {
+        // Asked before the lock: the hook reads records and folders.
+        if let Some(held) = self.cover_held.get()
+            && ids.iter().any(|id| held(id))
+        {
+            return None;
+        }
+        self.cover_album_slot(ids)
+    }
+
+    /// [`album_slot`](Self::album_slot) for what may act on an album an
+    /// unfinished cover write holds: that write's run, its reconciliation, a
+    /// restore, "keep as it is", and the removal of the album.
+    pub fn cover_album_slot(self: &Arc<Self>, ids: &[&str]) -> Option<AlbumSlot> {
         let mut s = self.lock();
         if ids.iter().any(|id| s.albums.contains(*id)) {
             return None;

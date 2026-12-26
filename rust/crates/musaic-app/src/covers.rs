@@ -4,16 +4,25 @@
 //! change to Manual, a change of the rule.
 //!
 //! Lock order, for whoever takes more than one: the work gate, an album's
-//! slot, this lock. It is never held together with the automation rule's, and
-//! never over a lookup, a download or a publication.
+//! slot, the record store's edit lock, this lock. It is never held together
+//! with the automation rule's, and never over a lookup, a download or a
+//! publication. The approved run holds it over one album's write, so that once
+//! a pause, a withdrawal or a lapse has returned, nothing more is written.
 
-use std::sync::{Mutex, MutexGuard};
+pub(crate) mod prepare;
+pub(crate) mod reconcile;
+pub(crate) mod restore;
+pub(crate) mod run;
 
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use musaic_db::cover_runs::{self, CoverRunOwed, RunState, SkipReason};
 use musaic_events::Event;
 use musaic_services::cover_consent::{
     self as consent, Binding, LapsedReason, State, Status, Stored,
 };
 use musaic_services::cover_rule;
+use musaic_services::cover_write::Point;
 use musaic_services::settings_patch::CleanupMode;
 
 use crate::App;
@@ -22,6 +31,26 @@ use crate::ops::OpError;
 /// The name `SettingsChanged` carries for a change of the consent.
 pub(crate) const SETTING: &str = "cover_rule";
 const LOG_TARGET: &str = "musaic.covers";
+
+/// Where an approved run or a restore is, for a test to look or to stop it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CoverPoint {
+    /// About to take the next album of a run.
+    Turn(String),
+    /// A recorded point of an album's write.
+    Write(String, Point),
+    /// An album's write is recorded and not yet announced.
+    Written(String),
+    /// A recorded point of a restore.
+    Restore(String, Point),
+}
+
+/// Called at each [`CoverPoint`]; `false` stops there, as a process that died
+/// would.
+pub type CoverHook = Arc<dyn Fn(&CoverPoint) -> bool + Send + Sync>;
+
+/// Reads the free space of the volume a folder is on.
+pub type FreeSpace = Arc<dyn Fn(&std::path::Path) -> std::io::Result<u64> + Send + Sync>;
 
 /// The lock over the consent file.
 #[derive(Debug, Default)]
@@ -71,9 +100,49 @@ pub(crate) fn lapse_for_mode(app: &App) -> Result<(), OpError> {
         consent::lapse(app.config_dir(), LapsedReason::ModeChanged).map_err(internal)?
     };
     if lapsed {
+        end_lists(app);
         publish_change(app);
     }
     Ok(())
+}
+
+/// The run `run_id` moved.
+pub(crate) fn report(app: &App, run_id: &str) {
+    app.bus().publish(&Event::CoverRuleChanged {
+        run_id: run_id.to_owned(),
+    });
+}
+
+/// End the lists not yet approved: their consent is gone. An approved run is
+/// ended by its own thread. A failure is only logged: an approval checks the
+/// consent again.
+pub(crate) fn end_lists(app: &App) {
+    let ended = || -> Result<Vec<String>, OpError> {
+        let conn = musaic_db::open_connection(app.db_path())?;
+        let mut ended = Vec::new();
+        for run in cover_runs::list(&conn)? {
+            if matches!(
+                run.state,
+                RunState::Owed | RunState::Evaluating | RunState::AwaitingApproval
+            ) && cover_runs::set_state(
+                &conn,
+                &run.id,
+                RunState::Skipped,
+                Some(SkipReason::Lapsed),
+                &app.now_iso(),
+            )? {
+                ended.push(run.id);
+            }
+        }
+        Ok(ended)
+    };
+    match ended() {
+        Ok(ids) => ids.iter().for_each(|id| report(app, id)),
+        Err(e) => app.log().error(
+            LOG_TARGET,
+            &format!("the waiting cover lists could not be ended: {e:?}"),
+        ),
+    }
 }
 
 /// Write the lapse a consent is due, against the configured folder. A failure
@@ -90,11 +159,89 @@ pub(crate) fn check(app: &App) {
         }
     };
     match lapsed() {
-        Ok(true) => publish_change(app),
+        Ok(true) => {
+            end_lists(app);
+            publish_change(app);
+        }
         Ok(false) => {}
         Err(e) => app.log().error(
             LOG_TARGET,
             &format!("the cover rule's consent could not be checked: {e:?}"),
         ),
+    }
+}
+
+/// Whether a scan of `library` that commits now is owed a list.
+fn owed(app: &App, library: &str) -> Option<CoverRunOwed> {
+    check(app);
+    let _lock = app.0.covers.lock();
+    let (stored, status) = effective(app, Some(library)).ok()?;
+    let Stored::Consent(consent) = stored else {
+        return None;
+    };
+    let skipped = match status {
+        Status::Active => None,
+        Status::Paused => Some(SkipReason::Paused),
+        _ => return None,
+    };
+    Some(CoverRunOwed {
+        consent_id: consent.consent_id,
+        skipped,
+    })
+}
+
+/// Have every desktop scan record the list it owes.
+pub(crate) fn wire(app: &App) {
+    let weak = Arc::downgrade(&app.0);
+    app.0.scan.set_covers_owed(Arc::new(move |library| {
+        weak.upgrade().and_then(|inner| owed(&App(inner), library))
+    }));
+}
+
+/// The library folder as runs hold it in the database.
+pub(crate) fn resolved(library: &str) -> String {
+    musaic_scan::py_resolve(std::path::Path::new(library))
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// The albums nothing else may be done with now: what a conversion, a save or
+/// an unfinished cover write holds, and the members of a running batch, which
+/// it writes one at a time.
+pub(crate) fn held_with_batches(app: &App) -> musaic_services::scan::HeldAlbums {
+    let mut held = app.held_albums();
+    for batch in app.0.batch_records.list() {
+        if batch.header.state == musaic_services::batch_record::BatchState::Running {
+            held.ids
+                .extend(batch.header.members.iter().map(|m| m.album_id.clone()));
+        }
+    }
+    held
+}
+
+/// Remove the kept images that no list and no record names any more.
+pub(crate) fn clean_images(app: &App, conn: &rusqlite::Connection) {
+    let cleaned = || -> Result<(), OpError> {
+        let mut keep = std::collections::BTreeSet::new();
+        for run in cover_runs::list(conn)? {
+            keep.extend(
+                cover_runs::albums(conn, &run.id)?
+                    .into_iter()
+                    .filter_map(|a| a.image_sha256),
+            );
+        }
+        for record in app.0.cover_store.runs() {
+            keep.extend(record.albums.into_iter().map(|a| a.image_sha256));
+        }
+        musaic_services::cover_images::ImageStore::new(app.config_dir())
+            .remove_unreferenced(&keep)
+            .map_err(internal)?;
+        Ok(())
+    };
+    if let Err(e) = cleaned() {
+        app.log().warn(
+            LOG_TARGET,
+            &format!("unused cover images could not be removed: {e:?}"),
+        );
     }
 }

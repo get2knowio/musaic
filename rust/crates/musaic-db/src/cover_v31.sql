@@ -41,7 +41,7 @@ CREATE TABLE cover_run_albums (
          'layout_unsupported','held','missing','checks_unfinished',
          'insufficient_recovery_capacity','insufficient_library_capacity','space_unknown',
          'content_changed','release_changed','consent_ended','offline','io','stopped',
-         'interrupted','paused')),
+         'interrupted','paused','not_approved')),
     release_mbid TEXT,
     image_sha256 TEXT,
     -- Per track, as JSON with bare file names: never a path.

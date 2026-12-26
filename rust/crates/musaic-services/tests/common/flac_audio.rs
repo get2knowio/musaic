@@ -23,6 +23,8 @@ pub struct Flac {
     /// An embedded picture of this type.
     pub picture: Option<u32>,
     pub audio: Vec<u8>,
+    /// How long STREAMINFO says the track is.
+    pub seconds: u64,
 }
 
 impl Default for Flac {
@@ -50,6 +52,7 @@ impl Flac {
             id3_prefix: false,
             picture: None,
             audio,
+            seconds: 1,
         }
     }
 
@@ -59,7 +62,7 @@ impl Flac {
         info.extend_from_slice(&4096u16.to_be_bytes());
         info.extend_from_slice(&4096u16.to_be_bytes());
         info.extend_from_slice(&[0; 6]);
-        let packed: u64 = (44100u64 << 44) | (1 << 41) | (15 << 36) | 44100;
+        let packed: u64 = (44100u64 << 44) | (1 << 41) | (15 << 36) | (44100 * self.seconds);
         info.extend_from_slice(&packed.to_be_bytes());
         info.extend_from_slice(&[7; 16]);
         blocks.push((0, info));

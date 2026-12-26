@@ -1,6 +1,8 @@
 //! The bodies of the cover rule's routes (spec 021).
 
-use musaic_app::ops::cover_rule::{Preview, Rule, RuleState, Status};
+use musaic_app::ops::cover_rule::{
+    FileRestore, Preview, Restored, Rule, RuleState, RunAlbum, RunDetail, RunSummary, Status,
+};
 use serde_json::{Value, json};
 
 fn rule(r: &Rule) -> Value {
@@ -51,5 +53,94 @@ pub fn preview(p: &Preview) -> Value {
         "stops": p.stops,
         "reasons": reasons,
         "recoveryLocation": p.recovery_location,
+    })
+}
+
+pub fn summary(r: &RunSummary) -> Value {
+    let n = &r.counts;
+    let mut out = json!({
+        "id": r.id,
+        "kind": r.kind,
+        "scanId": r.scan_id,
+        "scope": r.scope,
+        "state": r.state.as_str(),
+        "counts": {
+            "eligible": n.eligible,
+            "leftOut": n.left_out,
+            "written": n.written,
+            "partlyDone": n.partly_done,
+            "restored": n.restored,
+            "partlyRestored": n.partly_restored,
+            "gone": n.gone,
+            "pending": n.pending,
+        },
+        "here": r.here,
+        "restorable": r.restorable,
+        "recoveryBytes": r.recovery_bytes,
+        "recoveryDiscarded": r.recovery_discarded,
+        "createdAt": r.created_at,
+        "endedAt": r.ended_at,
+    });
+    if let Some(reason) = &r.reason {
+        out["reason"] = json!(reason);
+    }
+    out
+}
+
+pub fn runs(list: &[RunSummary]) -> Value {
+    json!({"runs": list.iter().map(summary).collect::<Vec<_>>()})
+}
+
+fn album(a: &RunAlbum) -> Value {
+    let files: Vec<Value> = a
+        .files
+        .iter()
+        .map(|(name, state)| json!({"name": name, "state": state}))
+        .collect();
+    json!({
+        "albumId": a.album_id,
+        "title": a.title,
+        "artist": a.artist,
+        "outcome": a.outcome,
+        "reason": a.reason,
+        "releaseMbid": a.release_mbid,
+        "hasImage": a.image,
+        "tracks": a.tracks,
+        "recoveryBytes": a.recovery_bytes,
+        "libraryBytes": a.library_bytes,
+        "files": files,
+        "sidecar": a.sidecar,
+    })
+}
+
+pub fn run(d: &RunDetail) -> Value {
+    let mut out = summary(&d.run);
+    out["albums"] = d.albums.iter().map(album).collect::<Vec<_>>().into();
+    if let Some(digest) = &d.digest {
+        out["digest"] = json!(digest);
+    }
+    out
+}
+
+fn restore_result(r: FileRestore) -> &'static str {
+    match r {
+        FileRestore::Restored => "restored",
+        FileRestore::LeftEdited => "left_edited",
+        FileRestore::LeftMissing => "left_missing",
+        FileRestore::RecoveryDamaged => "recovery_damaged",
+        FileRestore::Untouched => "untouched",
+    }
+}
+
+pub fn restored(r: &Restored) -> Value {
+    let files: Vec<Value> = r
+        .files
+        .iter()
+        .map(|(name, result)| json!({"name": name, "result": restore_result(*result)}))
+        .collect();
+    json!({
+        "files": files,
+        "sidecar": r.sidecar.map(restore_result),
+        "damaged": r.damaged,
     })
 }

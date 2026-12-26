@@ -352,6 +352,7 @@ impl Automation<'_> {
         let held = crate::app::held(
             &musaic_services::multi_disc_convert::log_dir(app.config_dir()),
             &app.0.saves,
+            &app.0.cover_store,
             Some(&library),
         );
         let albums =

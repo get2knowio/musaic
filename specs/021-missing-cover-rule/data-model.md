@@ -20,14 +20,16 @@ and by run and album. No row holds a filesystem path.
   `awaiting_approval`, `running`, `done`, `skipped`, `cancelled`,
   `interrupted`. Nothing leaves `done`, `skipped`, `cancelled`, `interrupted`.
 - Album outcomes: `eligible`, `left_out`, `written`, `partly_done`, `restored`,
-  `partly_restored`, `gone`.
+  `partly_restored`, `gone`. A run answered from its record also says
+  `writing`, `restoring` and `kept`.
 - Reasons (checked list): `not_confirmed`, `no_release_id`,
   `image_unavailable`, `image_invalid`, `image_changed`, `embedded_art`,
   `cover_file_present`, `unreadable`, `not_writable`, `same_file`,
   `layout_unsupported`, `held`, `missing`, `checks_unfinished`,
   `insufficient_recovery_capacity`, `insufficient_library_capacity`,
   `space_unknown`, `content_changed`, `release_changed`, `consent_ended`,
-  `offline`, `io`, `stopped`, `interrupted`, `paused`.
+  `offline`, `io`, `stopped`, `interrupted`, `paused`, `not_approved` (on the
+  list, and not among the albums approved).
 - The database holds owed runs and lists not yet approved; from the approval
   on, the record under `cover-runs/` is the authority. Finished runs are dropped
   90 days after they ended.
@@ -64,8 +66,14 @@ restore `restoring`, `restored`, `left_edited`, `left_missing`. The digest the
 file will have is recorded as `staged` before it replaces the original.
 
 The record also keeps each album's own state: `pending`, `writing`, `written`,
-`not_written`, `partly_done`, `restoring`, `restored`, `partly_restored`, `kept`.
+`not_written`, `partly_done`, `restoring`, `restored`, `partly_restored`, `kept`,
+`gone` (its row went before its turn).
 `writing`, `partly_done` and `restoring` hold the album. A recovery is damaged when
 a track's kept lead is gone or its digest is not the recorded one; the record
 file carries no digest of its own, and one that cannot be read is left in place
 and reported.
+
+A run's record also holds what the history needs once the database's rows are
+pruned or restored over (kind, scan, scope, consent id, the times, state and
+reason, whether a refresh is owed, whether recovery was discarded) and the
+albums it left out, each with its reason.

@@ -83,12 +83,13 @@ stored!(
         Stopped = "stopped",
         Interrupted = "interrupted",
         Paused = "paused",
+        NotApproved = "not_approved",
     }
 );
 
 impl Reason {
     /// Every reason, in the order they are explained.
-    pub const ALL: [Reason; 25] = [
+    pub const ALL: [Reason; 26] = [
         Reason::NotConfirmed,
         Reason::NoReleaseId,
         Reason::Missing,
@@ -113,6 +114,7 @@ impl Reason {
         Reason::Paused,
         Reason::Stopped,
         Reason::Interrupted,
+        Reason::NotApproved,
         Reason::Io,
     ];
 }
@@ -299,6 +301,28 @@ pub fn waiting(conn: &Connection, library_path: &str) -> Result<Vec<Run>> {
         &format!("WHERE r.state = 'awaiting_approval' AND {HERE} ORDER BY r.rowid"),
         [library_path],
     )
+}
+
+/// Whether a list is still to be prepared.
+pub fn any_preparing(conn: &Connection) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM cover_runs WHERE state IN ('owed','evaluating'))",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+/// Count a failed request for a listed album; returns how many there were.
+pub fn count_try(conn: &Connection, run_id: &str, album_id: &str) -> Result<u32> {
+    Ok(conn
+        .query_row(
+            "UPDATE cover_run_albums SET tries = tries + 1
+             WHERE run_id = ?1 AND album_id = ?2 RETURNING tries",
+            [run_id, album_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or_default())
 }
 
 /// Whether a list is still to be prepared or written.

@@ -3,6 +3,10 @@
 //! running or incomplete; and the retry. Offline, with a stub fingerprinter.
 
 mod common;
+#[path = "common/cover_world.rs"]
+mod cover;
+#[path = "common/dispatch_world.rs"]
+mod world;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -820,4 +824,27 @@ fn the_summary_and_the_records_carry_the_research_after_each_scan() {
         .unwrap();
     assert!(summary(&app).research.is_none());
     assert!(records().iter().all(|l| l.research.is_none()));
+}
+
+#[test]
+fn a_scan_says_how_many_are_ready_and_left_out() {
+    let c = cover::Covers::on();
+    c.add("Undecided");
+    let scan = c.scan_of(&["Night Drive", "Day Drive"]);
+    let run = c.listed(&scan);
+    let of = |c: &cover::Covers| {
+        let listed = c.w.app.ops().scan().records().unwrap();
+        let summary = c.w.app.ops().scan().summary().unwrap().unwrap();
+        assert_eq!(listed[0].cover_rule, summary.cover_rule);
+        summary.cover_rule.expect("a list")
+    };
+    let ready = of(&c);
+    assert_eq!(
+        (ready.run_id, ready.eligible, ready.written, ready.left_out),
+        (run.clone(), 2, 0, 1)
+    );
+    c.approve_only(&run, Some(&["Night Drive"])).unwrap();
+    c.finished(&run);
+    let done = of(&c);
+    assert_eq!((done.eligible, done.written, done.left_out), (0, 1, 2));
 }
