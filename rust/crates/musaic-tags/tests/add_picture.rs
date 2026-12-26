@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use invented::{Flac, odd_layouts};
 use musaic_tags::FlacFile;
-use musaic_tags::add_picture::{AddError, commit, stage};
+use musaic_tags::add_picture::{AddError, commit, stage, stage_lead};
 use musaic_tags::cover::front_picture_block;
 use musaic_tags::lead::{Lead, read_lead};
 use sha2::{Digest, Sha256};
@@ -214,4 +214,53 @@ fn an_edit_between_the_stage_and_the_commit_is_refused() {
     assert!(matches!(commit(staged), Err(AddError::Changed)));
     assert_eq!(std::fs::read(&path).unwrap(), edited);
     assert_eq!(names(t.path()), ["a.flac"]);
+}
+
+/// Everything before the audio of a written file.
+fn lead_of(flac: &Flac, bytes: &[u8]) -> Vec<u8> {
+    bytes[..bytes.len() - flac.audio.len()].to_vec()
+}
+
+#[test]
+fn a_track_with_the_longest_name_is_written() {
+    let t = tempfile::tempdir().unwrap();
+    // As long as a name may be, in bytes; some of them of two.
+    let path = t.path().join(format!("{}é.flac", "n".repeat(248)));
+    assert_eq!(path.file_name().unwrap().len(), 255);
+    Flac::numbered(1).write(&path);
+    add(&path);
+    assert!(read_lead(&path).unwrap().has_art());
+    assert_eq!(names(t.path()).len(), 1);
+}
+
+#[test]
+fn a_lead_that_could_not_be_put_back_is_not_added_to() {
+    // Readable, and over the largest that can be read with a picture in it.
+    let flac = Flac {
+        paddings: vec![(1 << 24) - 1; 3],
+        ..Flac::default()
+    };
+    let (t, path) = file(&flac);
+    assert!(read_lead(&path).is_ok());
+    let before = sha(&std::fs::read(&path).unwrap());
+    assert!(matches!(refused(&path, &before), AddError::Unsupported(_)));
+    assert_eq!(names(t.path()), ["a.flac"]);
+}
+
+// A second name given to the file since the write must not keep it from being
+// put back; the other name keeps what it has.
+#[cfg(unix)]
+#[test]
+fn a_lead_is_put_back_in_a_file_linked_since() {
+    let flac = Flac::numbered(1);
+    let (t, path) = file(&flac);
+    let before = std::fs::read(&path).unwrap();
+    add(&path);
+    let written = std::fs::read(&path).unwrap();
+    let other = t.path().join("other.flac");
+    std::fs::hard_link(&path, &other).unwrap();
+    assert!(matches!(refused(&path, &sha(&written)), AddError::Linked));
+    commit(stage_lead(&path, &sha(&written), &lead_of(&flac, &before)).unwrap()).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(std::fs::read(&other).unwrap(), written);
 }

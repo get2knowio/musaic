@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 
 use crate::cover::{fits_picture_block, front_picture_block};
 use crate::flac::create_replacement;
-use crate::lead::{LayoutError, Lead, PADDING, PICTURE, read_lead_from};
+use crate::lead::{LayoutError, Lead, MAX_LEAD_TO_ADD_TO, PADDING, PICTURE, read_lead_from};
 use crate::preserve;
 
 #[derive(Debug, thiserror::Error)]
@@ -45,13 +45,23 @@ impl From<LayoutError> for AddError {
     }
 }
 
-/// Where the new file is written before it takes `path`'s name.
+/// The longest file name every supported filesystem takes, in bytes.
+const MAX_NAME: usize = 255;
+
+/// Where the new file is written before it takes `path`'s name. A track whose
+/// name leaves no room for the addition gets a digest of it instead: found out
+/// at its turn, that would leave the album partly done.
 pub fn temporary(path: &Path) -> PathBuf {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    path.with_file_name(format!(".{name}.musaic-cover.tmp"))
+    let whole = format!(".{name}.musaic-cover.tmp");
+    path.with_file_name(if whole.len() <= MAX_NAME {
+        whole
+    } else {
+        format!(".{}.musaic-cover.tmp", hex(&Sha256::digest(&name)))
+    })
 }
 
 /// What tells the file replaced is still the one copied.
@@ -133,9 +143,12 @@ fn with_picture(lead: &Lead, picture: &[u8]) -> Vec<u8> {
 /// Write the file `path` would become with `jpeg` as its front picture, if it
 /// is the file whose whole-file SHA-256 is `expected` and has no picture.
 pub fn stage(path: &Path, expected: &str, jpeg: &[u8]) -> Result<Staged, AddError> {
-    stage_with(path, expected, |lead| {
+    stage_with(path, expected, true, |lead| {
         if lead.has_art() {
             return Err(AddError::HasArt);
+        }
+        if lead.bytes.len() as u64 > MAX_LEAD_TO_ADD_TO {
+            return Err(AddError::Unsupported("the metadata is too large"));
         }
         if !fits_picture_block(jpeg.len()) {
             return Err(AddError::TooLarge);
@@ -146,14 +159,16 @@ pub fn stage(path: &Path, expected: &str, jpeg: &[u8]) -> Result<Staged, AddErro
 
 /// Write the file `path` would become with `bytes` for everything before its
 /// audio, if it is the file whose digest is `expected`. This puts a kept lead
-/// back; the caller compares [`Staged::sha256`] with the digest it wants.
+/// back; the caller compares [`Staged::sha256`] with the digest it wants. A
+/// hard link made since is no obstacle: the other name keeps what it has.
 pub fn stage_lead(path: &Path, expected: &str, bytes: &[u8]) -> Result<Staged, AddError> {
-    stage_with(path, expected, |_| Ok(bytes.to_vec()))
+    stage_with(path, expected, false, |_| Ok(bytes.to_vec()))
 }
 
 fn stage_with(
     path: &Path,
     expected: &str,
+    refuse_hard_links: bool,
     head: impl FnOnce(&Lead) -> Result<Vec<u8>, AddError>,
 ) -> Result<Staged, AddError> {
     let meta = fs::symlink_metadata(path)?;
@@ -162,7 +177,7 @@ fn stage_with(
     // Windows: std has no hard-link count.
     #[cfg(not(unix))]
     let linked = false;
-    if meta.file_type().is_symlink() || linked {
+    if meta.file_type().is_symlink() || (linked && refuse_hard_links) {
         return Err(AddError::Linked);
     }
     let seen = Seen::of(path)?;

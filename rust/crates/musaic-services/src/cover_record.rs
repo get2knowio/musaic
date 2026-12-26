@@ -442,6 +442,11 @@ impl CoverStore {
     /// The albums a scan and every other writer must leave alone: those of
     /// this library that are in between. Not one whose folder is not there.
     pub fn held(&self, root: Option<&str>) -> HeldAlbums {
+        self.held_but(root, |_| false)
+    }
+
+    /// [`Self::held`] without the albums `left_out` names by id.
+    pub fn held_but(&self, root: Option<&str>, left_out: impl Fn(&str) -> bool) -> HeldAlbums {
         let mut held = HeldAlbums::default();
         for run in lock(&self.index).runs.values() {
             for album in run.albums.iter().filter(|a| a.state.holds()) {
@@ -449,7 +454,7 @@ impl CoverStore {
                     std::fs::metadata(&album.path)
                         .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
                 };
-                if same_root(&run.library.root, root) && !gone() {
+                if same_root(&run.library.root, root) && !gone() && !left_out(&album.album_id) {
                     held.ids.insert(album.album_id.clone());
                     held.paths.insert(album.path.clone());
                 }

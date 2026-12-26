@@ -20,7 +20,7 @@ use musaic_checks::{CheckEnv, CheckError, Granularity};
 use musaic_db::cover_runs::Reason;
 use musaic_db::release_confirmations::evaluated_facts;
 use musaic_tags::cover::front_picture_block;
-use musaic_tags::lead::{LayoutError, read_lead_from};
+use musaic_tags::lead::{LayoutError, MAX_LEAD_TO_ADD_TO, read_lead_from};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -152,10 +152,7 @@ pub fn assess(
         Err(ImageError::NoAnswer) => return Ok(Assessment::NoAnswer),
         Err(ImageError::Io(_)) => return Ok(Assessment::Left(Reason::Io)),
     };
-    let Ok(jpeg) = env.images.read(&image.sha256) else {
-        return Ok(Assessment::Left(Reason::Io));
-    };
-    let facts = facts(tracks, jpeg);
+    let facts = facts(tracks, image.bytes);
     if let Some(reason) = short_of_space(&folder, &facts, env.config_dir, env.space) {
         return Ok(Assessment::Left(reason));
     }
@@ -218,7 +215,7 @@ pub fn check_again(
     let Ok(jpeg) = env.images.read(listed.image_sha256) else {
         return Ok(Err(Reason::ImageChanged));
     };
-    let facts = facts(tracks, jpeg.clone());
+    let facts = facts(tracks, jpeg.len() as u64);
     Ok(
         match short_of_space(&folder, &facts, env.config_dir, env.space) {
             Some(reason) => Err(reason),
@@ -227,11 +224,10 @@ pub fn check_again(
     )
 }
 
-/// The space the write of `jpeg` into `tracks` takes.
-pub fn facts(tracks: Vec<TrackFacts>, jpeg: Vec<u8>) -> Facts {
-    let image = jpeg.len() as u64;
-    // The block and its header.
-    let block = 4 + front_picture_block(jpeg).len() as u64;
+/// The space the write of a JPEG of `image` bytes into `tracks` takes.
+pub fn facts(tracks: Vec<TrackFacts>, image: u64) -> Facts {
+    // The block's header, its fields beside the picture, and the picture.
+    let block = 4 + front_picture_block(Vec::new()).len() as u64 + image;
     let largest = tracks.iter().map(|t| t.len).max().unwrap_or(0);
     Facts {
         recovery_bytes: tracks.iter().map(|t| t.lead_len).sum(),
@@ -371,6 +367,9 @@ pub fn read_track(path: &Path, file: String) -> Result<TrackFacts, Reason> {
     })?;
     if lead.has_art() {
         return Err(Reason::EmbeddedArt);
+    }
+    if lead.bytes.len() as u64 > MAX_LEAD_TO_ADD_TO {
+        return Err(Reason::LayoutUnsupported);
     }
     io::copy(&mut r, &mut io::sink()).map_err(unreadable)?;
     Ok(TrackFacts {

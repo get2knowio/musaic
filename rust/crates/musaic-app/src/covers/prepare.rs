@@ -114,6 +114,9 @@ struct State {
 #[derive(Default)]
 pub(crate) struct Preparer {
     state: Mutex<State>,
+    /// Held from before an image is fetched until the list names it, so that
+    /// it is not removed as one nothing names.
+    pub(super) images: Mutex<()>,
 }
 
 /// What the consent says about a list being prepared.
@@ -159,6 +162,11 @@ fn rule_first(host: &Host<'_>, scan_id: &str) -> Result<bool, OpError> {
 impl Preparer {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Hold this while an image is fetched and until it is named.
+    pub(crate) fn fetching(&self) -> MutexGuard<'_, ()> {
+        self.images.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Do the next thing for the lists to prepare: those of scans, oldest scan
@@ -316,6 +324,7 @@ impl Preparer {
             }
         }
         let held = super::held_with_batches(app);
+        let _images = self.fetching();
         let (found, answered) = assess(app, conn, album, host.transport, &held, &checks)?;
         if (host.interrupted)() {
             return Ok(Pass::Stopped);

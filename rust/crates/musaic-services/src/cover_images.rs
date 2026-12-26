@@ -116,6 +116,13 @@ impl ImageStore {
         }
     }
 
+    /// The size of the kept file, if there is one. What it holds is not read:
+    /// [`Self::read`] is what says it is still the image.
+    pub fn size(&self, sha256: &str) -> Option<u64> {
+        let meta = std::fs::metadata(self.path(sha256)?).ok()?;
+        meta.is_file().then_some(meta.len())
+    }
+
     /// Remove every file of the folder that no digest of `keep` names: the
     /// images no list and no unfinished record needs, and what a stop left.
     pub fn remove_unreferenced(&self, keep: &BTreeSet<String>) -> io::Result<usize> {

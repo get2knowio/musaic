@@ -395,23 +395,35 @@ fn turn(app: &App, record: &RunRecord) -> Result<Pass, OpError> {
     };
     let _db = app.0.db_gate.read().unwrap_or_else(|e| e.into_inner());
     let mut conn = musaic_db::open_connection(app.db_path())?;
+    let held = super::held_with_batches(app);
+    // Taken before the album is looked up, so that a rename under way is over.
+    let Some(_slot) = app.gate().cover_album_slot(&[&id]) else {
+        if held.ids.contains(&id) {
+            return leave(app, run_id, a, Some(Reason::Held));
+        }
+        return Ok(Pass::Waits(recheck));
+    };
+    let store = app.0.cover_store.clone();
+    // Read again: `record` is from before the wait for all of the above. A
+    // renamed album has its turn under its new id.
+    let same = |r: &RunRecord| {
+        r.info.state == Progress::Running
+            && r.albums[a].state == AlbumState::Pending
+            && r.albums[a].album_id == id
+    };
+    if !store.get(run_id).is_some_and(|r| same(&r)) {
+        return Ok(Pass::Progressed);
+    }
     let Some(row) = evaluated_facts(&conn, &id)? else {
         return leave(app, run_id, a, None);
     };
     if row.missing_since.is_some_and(|m| !m.is_empty()) {
         return leave(app, run_id, a, Some(Reason::Missing));
     }
-    let held = super::held_with_batches(app);
     let path = row.path.unwrap_or_default();
     if held.ids.contains(&id) || held.paths.contains(&path) {
         return leave(app, run_id, a, Some(Reason::Held));
     }
-    if app.gate().has_writer(&[&id]) {
-        return Ok(Pass::Waits(recheck));
-    }
-    let Some(_slot) = app.gate().cover_album_slot(&[&id]) else {
-        return Ok(Pass::Waits(recheck));
-    };
     let tracks = listed(&album.files);
     let images = ImageStore::new(app.config_dir());
     let env = TurnEnv {
@@ -430,9 +442,8 @@ fn turn(app: &App, record: &RunRecord) -> Result<Pass, OpError> {
         Ok(jpeg) => jpeg,
         Err(why) => return leave(app, run_id, a, Some(why)),
     };
-    let store = app.0.cover_store.clone();
     let edit = store.edit();
-    let Some(mut record) = store.get(run_id) else {
+    let Some(mut record) = store.get(run_id).filter(same) else {
         return Ok(Pass::Progressed);
     };
     let owed = record.info.refresh_owed;
@@ -448,7 +459,8 @@ fn turn(app: &App, record: &RunRecord) -> Result<Pass, OpError> {
         let _lock = app.0.covers.lock();
         let go = !app.scan().is_running()
             && !app.0.cover_runner.quitting()
-            && matches!(may(app, &record)?, May::Write);
+            // Not known is not allowed: the album goes back to waiting.
+            && matches!(may(app, &record), Ok(May::Write));
         if !go {
             record.albums[a].state = AlbumState::Pending;
             record.info.refresh_owed = owed;
@@ -480,7 +492,13 @@ fn turn(app: &App, record: &RunRecord) -> Result<Pass, OpError> {
         }
     }
     drop(edit);
-    mirror(&conn, run_id, &id, outcome, why, &app.now_iso())?;
+    // The record has it. What was written is announced either way.
+    if let Err(e) = mirror(&conn, run_id, &id, outcome, why, &app.now_iso()) {
+        app.log().error(
+            LOG_TARGET,
+            &format!("a cover run's album could not be noted in the database: {e:?}"),
+        );
+    }
     if wrote {
         if !hook(app, &CoverPoint::Written(id.clone())) {
             return Ok(Pass::Died);

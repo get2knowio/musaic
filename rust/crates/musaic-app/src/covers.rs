@@ -14,7 +14,7 @@ pub(crate) mod reconcile;
 pub(crate) mod restore;
 pub(crate) mod run;
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 use musaic_db::cover_runs::{self, CoverRunOwed, RunState, SkipReason};
 use musaic_events::Event;
@@ -119,8 +119,18 @@ pub(crate) fn report(app: &App, run_id: &str) {
 pub(crate) fn end_lists(app: &App) {
     let ended = || -> Result<Vec<String>, OpError> {
         let conn = musaic_db::open_connection(app.db_path())?;
+        let runs = cover_runs::list(&conn)?;
+        // Read after the lists: one prepared under the consent that holds now
+        // (given while this one's end was on its way) is not ended.
+        let current = match consent::load(app.config_dir()) {
+            Stored::Consent(c) if c.state != State::Lapsed => Some(c.consent_id),
+            _ => None,
+        };
         let mut ended = Vec::new();
-        for run in cover_runs::list(&conn)? {
+        for run in runs {
+            if current.as_deref() == Some(run.consent_id.as_str()) {
+                continue;
+            }
             if matches!(
                 run.state,
                 RunState::Owed | RunState::Evaluating | RunState::AwaitingApproval
@@ -219,8 +229,15 @@ pub(crate) fn held_with_batches(app: &App) -> musaic_services::scan::HeldAlbums 
     held
 }
 
-/// Remove the kept images that no list and no record names any more.
+/// Remove the kept images that no list and no record names any more. While
+/// one is being fetched this does nothing: it is not named yet, and what is
+/// left is removed the next time.
 pub(crate) fn clean_images(app: &App, conn: &rusqlite::Connection) {
+    let _images = match app.0.cover_preparer.images.try_lock() {
+        Ok(images) => images,
+        Err(TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(TryLockError::WouldBlock) => return,
+    };
     let cleaned = || -> Result<(), OpError> {
         let mut keep = std::collections::BTreeSet::new();
         for run in cover_runs::list(conn)? {

@@ -30,6 +30,9 @@ pub struct Seams {
     pub free: AtomicU64,
     pub points: Mutex<Vec<CoverPoint>>,
     pub act: Mutex<Option<CoverAct>>,
+    /// Done once, the next time the free space is read: for a list being
+    /// prepared, after an album's image is fetched and before the list names it.
+    pub at_space: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Seams {
@@ -102,7 +105,13 @@ impl Covers {
             let (at, free) = (held.clone(), held.clone());
             builder
                 .cover_hook(Arc::new(move |p| at.reach(p)))
-                .free_space(Arc::new(move |_| Ok(free.free.load(Ordering::SeqCst))))
+                .free_space(Arc::new(move |_| {
+                    let act = free.at_space.lock().unwrap().take();
+                    if let Some(act) = act {
+                        act();
+                    }
+                    Ok(free.free.load(Ordering::SeqCst))
+                }))
         });
         Covers {
             w: World::off_tweaked(true, tweak),

@@ -319,3 +319,55 @@ untracked synthetic-library link.
 ## Follow-up issues
 
 #496 to #503 are filed: #496 in-place metadata saves, #497 hard links on Windows, #498 offline albums, #499 stale checks after a lookup, #500 writers against a partly done album, #501 the question of writes without an approval at that time, #502 the first-track art flag, #503 saying why a list is waiting.
+
+## Review
+
+2026-12-26, by hand, against `origin/main...976b740`. Each defect below was
+found by reading. Those with a test were seen failing on the reviewed code and
+pass now.
+
+| Found | Fixed | Test |
+|---|---|---|
+| Unused images are removed when a run ends or a list is cancelled, also while another list is being prepared: an image just fetched and not yet named was deleted, and the album failed at its turn | the preparing pass holds a lock from the fetch until the list names the image; the removal is skipped while it is held | `an_image_just_fetched_is_not_removed_as_unused` |
+| An album renamed as its turn began was recorded `gone` | the album's slot is taken first, then the record is read again | `an_album_renamed_as_its_turn_begins_is_written_and_not_gone` |
+| An approval that failed in the database after its record was saved answered with an error and was carried out | the record is taken back; a list left waiting beside its record is ended at the next start | `an_approval_that_fails_writes_nothing` |
+| A database error after an album was written skipped its events and the re-read of its row | logged, and the rest goes on | `a_written_album_is_announced_when_the_database_cannot_note_it` |
+| A partly done album whose folder went and came back stayed Missing for ever: the scan left it alone because it was held, and a Missing album cannot be restored | the scan does not leave out a held album whose row is Missing | `a_partly_done_album_whose_folder_went_and_returned_can_be_restored` |
+| After a crash just before `cover.jpg` was created, a later identical one of the collector's would have been removed by a restore | the sidecar is dropped from the record when it is read back as never created | `a_sidecar_never_created_is_not_taken_for_the_runs` |
+| A restore that failed before the first file made a wholly written album partly done, and held it | read back as written | `a_restore_that_fails_before_the_first_file_leaves_the_album_written` |
+| A track given a hard link, or replaced by a symbolic link, after the write made every restore of the album fail | a hard link is no obstacle (the other name keeps its content); a symbolic link is left as edited and the other tracks are restored | `a_lead_is_put_back_in_a_file_linked_since`, `a_link_put_in_a_tracks_place_is_left_and_the_others_are_restored` |
+| Metadata between 48 and 64 MiB could exceed 64 MiB with the picture, and was then refused by the restore | such a track is `layout_unsupported` | `a_lead_that_could_not_be_put_back_is_not_added_to`, `metadata_too_large_to_be_put_back` |
+| A track whose name is over 236 bytes had no room for the temporary name, found out only at its turn | such a temporary file is named by a digest | `a_track_with_the_longest_name_is_written` |
+| A rename that reports a failure but was done was counted as not written, and what was kept of the file was dropped | the file is read back before that is decided | `a_new_file_in_place_counts_as_written_whatever_the_rename_said` |
+| Another writer could take an album between the question whether it is held and the taking of its place | the question is asked with the place taken | `a_held_album_is_asked_about_with_its_place_taken` (not seen failing) |
+
+Fixed without a test of its own: an error reading the consent just before the
+write left the album `writing`; turning the rule on could end a list prepared
+under the new consent; a run carried out from a copy of its record did not look
+at the state again; a sidecar was forgotten when the folder could not be listed
+after creating it; a restore did not look again whether the recovery was
+discarded meanwhile, nor at a held folder; a list's detail and its approval read
+every image in full (now the size only: whether the bytes are still the image is
+checked at the album's turn).
+
+Tests that proved too little: with the check removed, nothing failed for a scan
+that starts during a turn, a restore during a scan, or a start with the album's
+folder away. Added: `a_scan_that_starts_during_the_turn_is_waited_for`,
+`a_restore_during_a_scan_is_refused_and_changes_nothing`,
+`an_interrupted_album_whose_folder_is_away_at_the_start_is_read_back_later`
+(each fails without its check),
+`an_edit_of_the_last_track_before_the_write_leaves_the_album_whole`,
+`a_file_that_would_not_be_the_recorded_one_is_left`,
+`a_rename_that_fails_over_the_old_file_writes_nothing`. A fixed sleep in
+`an_absent_library_folder_is_waited_for_and_marks_nothing` now waits for turns.
+Still without a test that fails when it alone is removed, because another check
+covers it: the Missing check of a restore, the comparison of the tracks at the
+turn (repeated before the first write), and the library and consent comparison of
+an approval.
+
+After the fixes: tags 146 passed with the 3 baseline failures, services 424, app
+759 (1 ignored), api 474 (7 ignored) with the 9 baseline failures and
+`unwritable_config_dir_exits_1` skipped. fmt, clippy `-D warnings` (tags,
+services, app, api) and the catalog check clean. `cover_run`, `cover_restore` and
+`cover_after_scan` passed 5 more runs in a row. No frontend source changed, so its
+checks were not run again; nothing was run on Windows or macOS.

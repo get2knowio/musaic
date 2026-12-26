@@ -208,11 +208,31 @@ fn carry_out(
         album.files[i].state = FileState::Staged;
         save(store, record)?;
         at(hook, Point::Recorded(i))?;
-        add_picture::commit(staged).map_err(|e| add_reason(&e))?;
-        at(hook, Point::Renamed(i))?;
-        if digest(&path).as_deref() != Some(after.as_str()) {
-            record.albums[a].files[i].state = FileState::Different;
-            return Err(Reason::Io.into());
+        let committed = add_picture::commit(staged);
+        if committed.is_ok() {
+            at(hook, Point::Renamed(i))?;
+        }
+        let now = digest(&path);
+        if now.as_deref() != Some(after.as_str()) {
+            let file = &mut record.albums[a].files[i];
+            return Err(match committed {
+                // Refused before the rename.
+                Err(e) if !matches!(e, AddError::Io(_)) => add_reason(&e),
+                Err(e) => {
+                    // A rename that failed may have been done all the same.
+                    // Unless the old file is seen to be there, what was kept
+                    // of it is still needed.
+                    if now.as_deref() != Some(file.sha256.as_str()) {
+                        file.state = FileState::Different;
+                    }
+                    add_reason(&e)
+                }
+                Ok(()) => {
+                    file.state = FileState::Different;
+                    Reason::Io
+                }
+            }
+            .into());
         }
         record.albums[a].files[i].state = FileState::Written;
         save(store, record)?;
@@ -406,8 +426,11 @@ pub fn restore_album(
                     Err(e) => return Err(io::Error::other(e)),
                 }
             }
-            // The audio is not what the lead was kept for.
-            Ok(_) | Err(AddError::Changed) => out.files[i].1 = FileRestore::LeftEdited,
+            // The audio is not what the lead was kept for, or a link stands
+            // where the file was: not what the run left.
+            Ok(_) | Err(AddError::Changed | AddError::Linked) => {
+                out.files[i].1 = FileRestore::LeftEdited
+            }
             Err(AddError::Io(e)) => return Err(e),
             Err(e) => return Err(io::Error::other(e)),
         }

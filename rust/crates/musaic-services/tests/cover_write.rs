@@ -288,3 +288,85 @@ fn a_written_album_refreshes_its_row_and_publishes() {
         ]
     );
 }
+
+// Every track is looked at before the first is written: one changed further on
+// leaves the whole album as it was, not partly done.
+#[test]
+fn an_edit_of_the_last_track_before_the_write_leaves_the_album_whole() {
+    let w = World::new();
+    let mut flac = Flac::numbered(3);
+    flac.tags.push(("MOOD".into(), "calm".into()));
+    flac.write(&w.dir.join(name(3)));
+    let before = w.files();
+    assert_eq!(w.write(), WriteOutcome::NotWritten(Reason::ContentChanged));
+    assert_eq!(w.files(), before);
+}
+
+// A rename that reports a failure may have been done all the same (a network
+// volume): the file is the one written, so it counts as written and stays
+// restorable. (Windows does not let the test replace the file while the write
+// holds it open.)
+#[cfg(unix)]
+#[test]
+fn a_new_file_in_place_counts_as_written_whatever_the_rename_said() {
+    let w = World::new();
+    let path = w.dir.join(name(1));
+    let done = when(Point::Recorded(0), || {
+        std::fs::rename(musaic_tags::add_picture::temporary(&path), &path).unwrap();
+    });
+    assert_eq!(w.write_at(&done), WriteOutcome::Written);
+    assert_eq!(w.stored().albums[0].files[0].state, FileState::Written);
+    w.restore();
+    assert_eq!(w.files(), w.before);
+}
+
+#[test]
+fn a_rename_that_fails_over_the_old_file_writes_nothing() {
+    let w = World::new();
+    let path = w.dir.join(name(1));
+    let lose = when(Point::Recorded(0), || {
+        std::fs::remove_file(musaic_tags::add_picture::temporary(&path)).unwrap();
+    });
+    assert_eq!(
+        w.write_at(&lose),
+        WriteOutcome::NotWritten(Reason::ContentChanged)
+    );
+    assert_eq!(w.files(), w.before);
+}
+
+// What would be put back must be the file recorded before the write, or it is
+// not put back.
+#[test]
+fn a_file_that_would_not_be_the_recorded_one_is_left() {
+    let w = World::new();
+    w.write();
+    let written = w.files();
+    let mut record = w.stored();
+    record.albums[0].files[1].sha256 = "0".repeat(64);
+    w.store.save(&record).unwrap();
+    let restored = w.restore();
+    assert_eq!(restored.files[1].1, FileRestore::LeftEdited);
+    assert_eq!(w.files()[&name(2)], written[&name(2)]);
+    assert_eq!(w.files()[&name(1)], w.before[&name(1)]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_put_in_a_tracks_place_is_left_and_the_others_are_restored() {
+    let w = World::new();
+    w.write();
+    let path = w.dir.join(name(1));
+    let elsewhere = w.config.join("moved.flac");
+    std::fs::rename(&path, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
+    let written = std::fs::read(&elsewhere).unwrap();
+    let restored = w.restore();
+    assert_eq!(restored.files[0].1, FileRestore::LeftEdited);
+    assert!(path.is_symlink());
+    assert_eq!(std::fs::read(&elsewhere).unwrap(), written);
+    for n in 2..=3 {
+        assert_eq!(w.files()[&name(n)], w.before[&name(n)]);
+    }
+    assert!(!w.dir.join("cover.jpg").exists());
+    assert_eq!(w.stored().albums[0].state, AlbumState::PartlyRestored);
+}

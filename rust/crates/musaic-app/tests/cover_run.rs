@@ -317,8 +317,14 @@ fn a_merged_or_removed_album_is_gone() {
     assert_eq!(c.bytes("Day Drive"), before);
 }
 
-#[test]
-fn a_renamed_album_with_the_same_content_is_written() {
+/// An album in a folder its tags do not name, listed; and what renames the
+/// folder as the finding proposes.
+fn misnamed() -> (
+    Covers,
+    String,
+    PathBuf,
+    impl Fn(&musaic_app::App) -> bool + Send,
+) {
     let c = Covers::on();
     c.add("Night Drive");
     c.image("Night Drive");
@@ -351,25 +357,46 @@ fn a_renamed_album_with_the_same_content_is_written() {
         panic!("not derived");
     };
     let dir = plan.dir_rename.expect("a folder rename");
-    until("the rename", || {
-        c.w.app
-            .ops()
-            .fixes()
-            .apply_filename_rename(
-                finding,
-                &[],
-                Some(&musaic_app::ops::fixes::PlanEntry {
-                    old: dir.old.clone(),
-                    new: dir.new.clone(),
-                }),
-            )
-            .ok()
-    });
     let renamed = c.w.lib.join(&dir.new);
-    assert!(renamed.is_dir() && !old.exists(), "{renamed:?}");
+    let rename = move |app: &musaic_app::App| {
+        let entry = musaic_app::ops::fixes::PlanEntry {
+            old: dir.old.clone(),
+            new: dir.new.clone(),
+        };
+        app.ops()
+            .fixes()
+            .apply_filename_rename(finding, &[], Some(&entry))
+            .is_ok()
+    };
+    (c, run, renamed, rename)
+}
+
+#[test]
+fn a_renamed_album_with_the_same_content_is_written() {
+    let (c, run, renamed, rename) = misnamed();
+    until("the rename", || rename(&c.w.app).then_some(()));
+    assert!(renamed.is_dir());
     c.approve(&run);
     c.finished(&run);
     assert_eq!(c.detail(&run).run.counts.written, 1);
+    assert!(renamed.join("cover.jpg").is_file());
+}
+
+#[test]
+fn an_album_renamed_as_its_turn_begins_is_written_and_not_gone() {
+    let (c, run, renamed, rename) = misnamed();
+    let app = c.w.app.clone();
+    let done = AtomicBool::new(false);
+    c.seams.then(move |point| {
+        if matches!(point, CoverPoint::Turn(_)) && !done.swap(true, Ordering::SeqCst) {
+            until("the rename", || rename(&app).then_some(()));
+        }
+        true
+    });
+    c.approve(&run);
+    c.finished(&run);
+    let counts = c.detail(&run).run.counts;
+    assert_eq!((counts.written, counts.gone), (1, 0));
     assert!(renamed.join("cover.jpg").is_file());
 }
 
@@ -555,6 +582,79 @@ fn a_scan_or_restore_between_two_albums_is_let_in() {
     });
 }
 
+/// Wait until the run has looked at an album's turn `n` times: whatever the
+/// ones before the last came to is over.
+fn turns(c: &Covers, n: usize) {
+    until("the turns", || {
+        let points = c.seams.points.lock().unwrap();
+        let seen = points
+            .iter()
+            .filter(|p| matches!(p, CoverPoint::Turn(_)))
+            .count();
+        (seen >= n).then_some(())
+    });
+}
+
+// A scan that starts while the album is being looked at read its row before
+// the write: the album waits, unwritten.
+#[test]
+fn a_scan_that_starts_during_the_turn_is_waited_for() {
+    let c = Covers::on();
+    let run = c.prepared(&["Night Drive"]);
+    let before = c.files();
+    let gate = c.w.scan_gate.clone();
+    gate.0.store(true, Ordering::SeqCst);
+    let (app, seams) = (c.w.app.clone(), c.seams.clone());
+    let asked = AtomicBool::new(false);
+    c.seams.then(move |point| {
+        if matches!(point, CoverPoint::Turn(_)) && !asked.swap(true, Ordering::SeqCst) {
+            let app = app.clone();
+            // The free space is read after the turn found no scan running.
+            *seams.at_space.lock().unwrap() = Some(Box::new(move || {
+                app.ops().scan().start(true).unwrap();
+            }));
+        }
+        true
+    });
+    c.approve(&run);
+    turns(&c, 3);
+    assert!(c.w.app.scan().is_running());
+    assert_eq!(c.files(), before);
+    assert_eq!(c.outcome(&run, "Night Drive"), (Some("eligible"), None));
+    gate.0.store(false, Ordering::SeqCst);
+    c.finished(&run);
+    assert_eq!(c.outcome(&run, "Night Drive"), written());
+}
+
+// A folder that cannot be listed says nothing about its files: a start on an
+// absent drive must not settle what the run did, or forget what it kept.
+#[test]
+fn an_interrupted_album_whose_folder_is_away_at_the_start_is_read_back_later() {
+    let mut c = Covers::on();
+    let run = c.prepared(&["Night Drive"]);
+    let id = c.id("Night Drive");
+    let before = c.bytes("Night Drive");
+    let died = Arc::new(AtomicBool::new(false));
+    let at = died.clone();
+    c.seams.then(move |p| {
+        let stop = matches!(p, CoverPoint::Write(_, Point::Renamed(0)));
+        at.fetch_or(stop, Ordering::SeqCst);
+        !stop
+    });
+    c.approve(&run);
+    until("the point", || died.load(Ordering::SeqCst).then_some(()));
+    let away = c.w.scratch.tmp.path().join("aside");
+    std::fs::rename(c.dir("Night Drive"), &away).unwrap();
+    c.restart();
+    assert_eq!(c.outcome(&run, "Night Drive").0, Some("writing"));
+    std::fs::rename(&away, c.dir("Night Drive")).unwrap();
+    until("the work gate", || {
+        c.w.app.ops().cover_rule().restore(&run, &id).ok()
+    });
+    assert_eq!(c.outcome(&run, "Night Drive").0, Some("restored"));
+    assert_eq!(c.bytes("Night Drive"), before);
+}
+
 #[test]
 fn an_absent_library_folder_is_waited_for_and_marks_nothing() {
     let c = Covers::on();
@@ -571,7 +671,7 @@ fn an_absent_library_folder_is_waited_for_and_marks_nothing() {
     until("a turn with the folder away", || {
         away.exists().then_some(())
     });
-    std::thread::sleep(std::time::Duration::from_millis(200));
+    turns(&c, 3);
     assert_eq!(c.detail(&run).run.state, RunState::Running);
     assert_eq!(
         c.w.count("SELECT COUNT(*) FROM albums WHERE missing_since IS NOT NULL"),
@@ -908,4 +1008,111 @@ fn a_crash_leaves_no_temporary_file_after_the_next_start() {
     for path in &left {
         assert!(!path.exists(), "{path:?}");
     }
+}
+
+/// The database refuses to put a run, or an album of one, in `state`.
+fn refuse(c: &Covers, table: &str, column: &str, state: &str) {
+    c.w.sql(&format!(
+        "CREATE TRIGGER refused BEFORE UPDATE ON {table} WHEN NEW.{column} = '{state}'
+         BEGIN SELECT RAISE(ABORT, 'refused by the test'); END"
+    ));
+}
+
+#[test]
+fn an_approval_that_fails_writes_nothing() {
+    let mut c = Covers::on();
+    let run = c.prepared(&["Night Drive"]);
+    let before = c.files();
+    refuse(&c, "cover_runs", "state", "running");
+    assert!(c.approve_only(&run, None).is_err());
+    assert_eq!(c.outcome(&run, "Night Drive"), left("interrupted"));
+    assert_eq!(c.detail(&run).run.state, RunState::Interrupted);
+    c.w.sql("DROP TRIGGER refused");
+    c.restart();
+    assert_eq!(c.files(), before);
+    assert!(c.seams.points.lock().unwrap().is_empty(), "no album's turn");
+    // The list does not go on waiting beside its record.
+    let ops = c.w.app.ops();
+    assert!(ops.cover_rule().status().unwrap().lists.is_empty());
+}
+
+#[test]
+fn a_written_album_is_announced_when_the_database_cannot_note_it() {
+    let c = Covers::on();
+    let run = c.prepared(&["Night Drive"]);
+    let seen = events(&c);
+    refuse(&c, "cover_run_albums", "outcome", "written");
+    c.approve(&run);
+    c.finished(&run);
+    let id = c.id("Night Drive");
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, Event::AlbumCoverChanged { album_id } if *album_id == id))
+    );
+    assert_eq!(c.outcome(&run, "Night Drive"), written());
+}
+
+#[test]
+fn a_partly_done_album_whose_folder_went_and_returned_can_be_restored() {
+    let (c, run) = partly_done();
+    let id = c.id("Night Drive");
+    let away = c.w.scratch.tmp.path().join("aside");
+    let missing = || {
+        c.w.count("SELECT COUNT(*) FROM albums WHERE missing_since IS NOT NULL")
+    };
+    std::fs::rename(c.dir("Night Drive"), &away).unwrap();
+    c.w.scan_as(true);
+    assert_eq!(missing(), 1);
+    std::fs::rename(&away, c.dir("Night Drive")).unwrap();
+    // Every other writer is still refused, before the scan and after it.
+    assert!(c.w.app.gate().album_slot(&[&id]).is_none());
+    c.w.scan_as(false);
+    assert_eq!(missing(), 0);
+    assert!(c.w.app.gate().album_slot(&[&id]).is_none());
+    until("the work gate", || {
+        c.w.app.ops().cover_rule().restore(&run, &id).ok()
+    });
+    assert_eq!(c.outcome(&run, "Night Drive").0, Some("partly_restored"));
+}
+
+// Between the record of the sidecar and the file: it was never created, so
+// one that is there later is the collector's, even with the same bytes.
+#[test]
+fn a_sidecar_never_created_is_not_taken_for_the_runs() {
+    let mut c = Covers::on();
+    let run = c.prepared(&["Night Drive"]);
+    let id = c.id("Night Drive");
+    let image = c.w.app.ops().cover_rule().image(&run, &id).unwrap().bytes;
+    let died = Arc::new(AtomicBool::new(false));
+    let at = died.clone();
+    c.seams.then(move |p| {
+        let stop = matches!(p, CoverPoint::Write(_, Point::TracksDone));
+        at.fetch_or(stop, Ordering::SeqCst);
+        !stop
+    });
+    c.approve(&run);
+    until("the point", || died.load(Ordering::SeqCst).then_some(()));
+    let path =
+        c.w.scratch
+            .config
+            .join("cover-runs")
+            .join(format!("{run}.json"));
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let sha = record["albums"][0]["image_sha256"].clone();
+    record["albums"][0]["sidecar"] =
+        serde_json::json!({"name": "cover.jpg", "sha256": sha, "state": "staged"});
+    std::fs::write(&path, record.to_string()).unwrap();
+    c.restart();
+    assert_eq!(files_of(&c, &run), ["written", "written"]);
+
+    let sidecar = c.dir("Night Drive").join("cover.jpg");
+    std::fs::write(&sidecar, &image).unwrap();
+    until("the work gate", || {
+        c.w.app.ops().cover_rule().restore(&run, &id).ok()
+    });
+    assert_eq!(std::fs::read(&sidecar).unwrap(), image);
+    assert_eq!(c.outcome(&run, "Night Drive").0, Some("restored"));
 }

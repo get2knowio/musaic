@@ -701,8 +701,23 @@ impl AppBuilder {
         let saves = state.0.saves.clone();
         let config = state.0.config.clone();
         let covers = state.0.cover_store.clone();
+        let db = state.0.db_path.clone();
         state.0.scan.set_held(Arc::new(move || {
-            held(&logs, &saves, &covers, config.load().library_dir.as_deref())
+            let library = config.load().library_dir;
+            let library = library.as_deref();
+            let mut held = held_by_others(&logs, &saves, library);
+            // A Missing album that a cover write left in between is the scan's
+            // to find again: held, it would stay Missing, and a Missing album
+            // cannot be restored. Every other writer is still refused.
+            let conn = musaic_db::open_connection(&db).ok();
+            let missing = |id: &str| {
+                conn.as_ref().is_some_and(|conn| {
+                    musaic_db::albums::missing_since(conn, id)
+                        .is_ok_and(|m| m.is_some_and(|m| !m.is_empty()))
+                })
+            };
+            extend_held(&mut held, covers.held_but(library, missing));
+            held
         }));
         // An album an unfinished cover write holds takes no other writer,
         // after a restart too.
@@ -877,12 +892,28 @@ pub(crate) fn held(
     covers: &CoverStore,
     library: Option<&str>,
 ) -> musaic_services::scan::HeldAlbums {
-    let mut held = musaic_services::multi_disc_convert::held_albums(conversions);
-    for more in [saves.held(library), covers.held(library)] {
-        held.ids.extend(more.ids);
-        held.paths.extend(more.paths);
-    }
+    let mut held = held_by_others(conversions, saves, library);
+    extend_held(&mut held, covers.held(library));
     held
+}
+
+/// [`held`] without what a cover run or restore holds.
+fn held_by_others(
+    conversions: &std::path::Path,
+    saves: &SaveStore,
+    library: Option<&str>,
+) -> musaic_services::scan::HeldAlbums {
+    let mut held = musaic_services::multi_disc_convert::held_albums(conversions);
+    extend_held(&mut held, saves.held(library));
+    held
+}
+
+fn extend_held(
+    held: &mut musaic_services::scan::HeldAlbums,
+    more: musaic_services::scan::HeldAlbums,
+) {
+    held.ids.extend(more.ids);
+    held.paths.extend(more.paths);
 }
 
 /// The application's parts. Fields are public so a host (musaic-api's

@@ -71,7 +71,11 @@ pub fn create_with(
     if let Ok(d) = std::fs::File::open(dir) {
         let _ = d.sync_all();
     }
-    let listed = musaic_scan::listed_spelling(dir, NAME, &names(dir)?, Some(&entry));
+    // It is there: a folder that cannot be listed now must not make the caller
+    // forget the file is its own.
+    let listed = names(dir)
+        .ok()
+        .and_then(|names| musaic_scan::listed_spelling(dir, NAME, &names, Some(&entry)));
     Ok(listed
         .and_then(|n| n.into_string().ok())
         .unwrap_or_else(|| NAME.to_string()))

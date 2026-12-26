@@ -174,7 +174,7 @@ the synthetic library).
   `v16-empty.db`, `v16-synthetic-offline.db`, and `v20-jobs.db`, `v22-jobs.db`,
   `v23-jobs.db` (synthetic old job rows in every status and type, made by the ignored
   generator `musaic-db/tests/make_job_fixtures.rs`) and `v24-library.db` (written by a
-  v24 build, for the v25 migration), `v25-research.db` (for the v26 migration), `v26-pairings.db` (for the v27 migration), `v27-scans.db` (for the v28 migration), `v28-research.db` (for the v29 migration) `v29-matches.db` (for the v30 migration) and `v30-rules.db` (for the v31 migration); see `rust/testdata/db/README.md`.
+  v24 build, for the v25 migration), `v25-research.db` (for the v26 migration), `v26-pairings.db` (for the v27 migration), `v27-scans.db` (for the v28 migration), `v28-research.db` (for the v29 migration), `v29-matches.db` (for the v30 migration) and `v30-rules.db` (for the v31 migration); see `rust/testdata/db/README.md`.
 - **Private tier**: recorded third-party API answers and data derived from a real music
   library are not in this repository. Tests that need them look in
   `$MUSAIC_PRIVATE_TESTDATA` (or `../private-testdata` next to `rust/` when the variable
@@ -526,7 +526,9 @@ nothing and nobody is marked Missing from a partial walk.
   outside the database so that a restore of it loses neither. Recovery information is kept
   until the collector discards it. What an interrupted write did is read back from the files
   (`musaic-app/src/covers/reconcile.rs`); nothing recorded is written again. A partly done
-  album is held until it is restored or kept.
+  album is held until it is restored or kept. One exception, for the scan alone: such an
+  album whose row is Missing is not held from it, so that a returned folder is Present
+  again and can be restored.
 - A Missing album is never a member of a reviewed batch, and one that goes Missing before its
   turn is skipped. A batch's record is under `<config dir>/album-save-batches/`, outside the
   database too; one still marked running at start is shown as interrupted and never carried

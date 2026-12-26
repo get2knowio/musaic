@@ -491,3 +491,35 @@ fn a_discard_that_was_cut_short_is_finished_at_the_next_start() {
     assert!(!dir.exists());
     assert!(run_summary(&c, &run).recovery_discarded);
 }
+
+#[test]
+fn a_restore_that_fails_before_the_first_file_leaves_the_album_written() {
+    let (c, run) = written_one();
+    let before = c.files();
+    // The new file cannot be made beside the first track.
+    let in_the_way = musaic_tags::add_picture::temporary(&c.dir(NIGHT).join(TRACKS[0]));
+    std::fs::create_dir(&in_the_way).unwrap();
+    let got = restore(&c, &run, NIGHT);
+    assert!(matches!(got, Err(OpError::Internal { .. })), "{got:?}");
+    assert_eq!(c.outcome(&run, NIGHT), (Some("written"), None));
+    std::fs::remove_dir(&in_the_way).unwrap();
+    assert_eq!(c.files(), before);
+    let id = c.id(NIGHT);
+    assert!(c.w.app.gate().album_slot(&[&id]).is_some(), "not held");
+    assert_eq!(found(&restore(&c, &run, NIGHT).unwrap()), whole());
+}
+
+#[test]
+fn a_restore_during_a_scan_is_refused_and_changes_nothing() {
+    use std::sync::atomic::Ordering;
+    let (c, run) = written_one();
+    let before = c.files();
+    c.w.scan_gate.0.store(true, Ordering::SeqCst);
+    settled(|| c.w.app.ops().scan().start(true).map(drop)).unwrap();
+    assert_eq!(reason(restore(&c, &run, NIGHT)), "scan_running");
+    assert_eq!(c.files(), before);
+    assert_eq!(c.outcome(&run, NIGHT).0, Some("written"));
+    c.w.scan_gate.0.store(false, Ordering::SeqCst);
+    until("the scan", || (!c.w.app.scan().is_running()).then_some(()));
+    assert_eq!(found(&restore(&c, &run, NIGHT).unwrap()), whole());
+}

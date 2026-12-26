@@ -268,13 +268,16 @@ impl WorkGate {
     /// The writer's place for every one of `ids`, or for none of them when
     /// one already has a writer or is held by an unfinished cover write.
     pub fn album_slot(self: &Arc<Self>, ids: &[&str]) -> Option<AlbumSlot> {
-        // Asked before the lock: the hook reads records and folders.
+        let slot = self.cover_album_slot(ids)?;
+        // Asked with the place taken: a cover write that ends in between would
+        // otherwise leave the album held and let this writer in. Not under the
+        // lock: the hook reads records and folders.
         if let Some(held) = self.cover_held.get()
             && ids.iter().any(|id| held(id))
         {
             return None;
         }
-        self.cover_album_slot(ids)
+        Some(slot)
     }
 
     /// [`album_slot`](Self::album_slot) for what may act on an album an
@@ -435,6 +438,21 @@ mod tests {
         assert!(g.begin(WorkKind::QuickFixAll).is_err());
         drop(rg);
         assert_eq!(g.snapshot(), (0, false));
+    }
+
+    // A cover write that becomes partly done as another writer asks: the
+    // question is asked with the place taken, so nothing can finish between.
+    #[test]
+    fn a_held_album_is_asked_about_with_its_place_taken() {
+        let g = WorkGate::new();
+        let weak = Arc::downgrade(&g);
+        g.set_cover_held(Arc::new(move |id| {
+            assert!(weak.upgrade().unwrap().has_writer(&[id]));
+            id == "held"
+        }));
+        assert!(g.album_slot(&["held"]).is_none());
+        assert!(!g.album_held("held"), "the place is given back");
+        assert!(g.album_slot(&["free"]).is_some());
     }
 
     // One writer per album: all the asked albums or none, freed on drop.

@@ -460,6 +460,7 @@ impl CoverRule<'_> {
         let library = resolved(&self.library()?);
         let held = covers::held_with_batches(app);
         let checks = covers::prepare::unfinished(app, &conn, &library)?;
+        let _images = app.0.cover_preparer.fetching();
         let (found, _) =
             covers::prepare::assess(app, &conn, album_id, &app.0.transport, &held, &checks)?;
         Ok(found)
@@ -640,13 +641,14 @@ impl CoverRule<'_> {
             .as_deref()
             .and_then(stored_tracks)
             .unwrap_or_default();
-        let jpeg = row
+        // The size only: a list can have thousands.
+        let size = row
             .image_sha256
             .as_deref()
-            .and_then(|sha| ImageStore::new(self.app.config_dir()).read(sha).ok());
-        let image = jpeg.is_some();
+            .and_then(|sha| ImageStore::new(self.app.config_dir()).size(sha));
+        let image = size.is_some();
         let count = tracks.len();
-        let facts = cover_eligibility::facts(tracks, jpeg.unwrap_or_default());
+        let facts = cover_eligibility::facts(tracks, size.unwrap_or(0));
         RunAlbum {
             album_id: row.album_id.clone(),
             title: row.title.clone(),
@@ -677,7 +679,7 @@ impl CoverRule<'_> {
                     outcome: Some(album_outcome(a.state)),
                     reason: a.reason.clone(),
                     release_mbid: Some(a.release_id.clone()),
-                    image: images.read(&a.image_sha256).is_ok(),
+                    image: images.size(&a.image_sha256).is_some(),
                     tracks: a.files.len(),
                     recovery_bytes: recovery,
                     library_bytes: 0,
@@ -878,11 +880,15 @@ impl CoverRule<'_> {
                     message: "Choose albums that are on the list and ready.".into(),
                 });
             }
-            let record = self.approved(&conn, &run, &rows, &chosen)?;
+            let mut record = self.approved(&conn, &run, &rows, &chosen)?;
             // The record first: without it nothing is ever written.
             app.0.cover_store.save(&record).map_err(internal)?;
             let now = app.now_iso();
-            if !cover_runs::set_state(&conn, run_id, RunState::Running, None, &now)? {
+            let running = cover_runs::set_state(&conn, run_id, RunState::Running, None, &now);
+            if !matches!(running, Ok(true)) {
+                // Refused, so it must not be carried out.
+                self.withdraw(&mut record, &now);
+                running?;
                 return Err(not_waiting());
             }
             for row in &rows {
@@ -890,7 +896,7 @@ impl CoverRule<'_> {
                     && row.outcome == Some(Outcome::Eligible)
                     && !chosen.contains(id)
                 {
-                    cover_runs::answer(
+                    let left = cover_runs::answer(
                         &conn,
                         run_id,
                         id,
@@ -902,12 +908,38 @@ impl CoverRule<'_> {
                             facts: None,
                         },
                         &now,
-                    )?;
+                    );
+                    // The approval stands: the record says the same.
+                    if let Err(e) = left {
+                        app.log().error(
+                            "musaic.covers",
+                            &format!("an album not approved could not be noted: {e}"),
+                        );
+                    }
                 }
             }
         }
         self.moved(run_id);
         self.summary(run_id)
+    }
+
+    /// Take back an approval that could not be completed. The caller holds the
+    /// consent lock, so nothing of it has been written.
+    fn withdraw(&self, record: &mut RunRecord, now: &str) {
+        let reason = Some(Reason::Interrupted.as_str().to_owned());
+        record.info.state = Progress::Interrupted;
+        record.info.reason = reason.clone();
+        record.info.ended_at = Some(now.to_owned());
+        for album in &mut record.albums {
+            album.state = AlbumState::NotWritten;
+            album.reason = reason.clone();
+        }
+        if let Err(e) = self.app.0.cover_store.save(record) {
+            self.app.log().error(
+                "musaic.covers",
+                &format!("an approval could not be taken back: {e}"),
+            );
+        }
     }
 
     /// The record of an approval: what each chosen album was listed with.
@@ -955,8 +987,8 @@ impl CoverRule<'_> {
                 .unwrap_or_default();
             let sha = row.image_sha256.clone().ok_or_else(unreadable)?;
             let image_bytes = ImageStore::new(self.app.config_dir())
-                .read(&sha)
-                .map_or(0, |j| j.len() as u64);
+                .size(&sha)
+                .unwrap_or(0);
             record.add(&AlbumToWrite {
                 album_id: id,
                 path: &path,

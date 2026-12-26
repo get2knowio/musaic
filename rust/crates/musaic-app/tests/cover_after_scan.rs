@@ -380,3 +380,22 @@ fn research_does_not_wait_for_the_list() {
     c.w.service.2.silent.lock().unwrap().clear();
     c.listed(&scan);
 }
+
+#[test]
+fn an_image_just_fetched_is_not_removed_as_unused() {
+    let c = Covers::on();
+    let first = c.prepared(&["Night Drive"]);
+    let (app, id) = (c.w.app.clone(), first.clone());
+    *c.seams.at_space.lock().unwrap() = Some(Box::new(move || {
+        app.ops().cover_rule().cancel(&id).unwrap();
+    }));
+    let second = c.prepared(&["Another Drive"]);
+    assert!(c.seams.at_space.lock().unwrap().is_none());
+    assert_eq!(
+        c.detail(&first).run.state,
+        musaic_app::ops::cover_rule::RunState::Cancelled
+    );
+    c.approve(&second);
+    c.finished(&second);
+    assert_eq!(c.outcome(&second, "Another Drive"), (Some("written"), None));
+}

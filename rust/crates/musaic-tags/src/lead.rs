@@ -14,6 +14,10 @@ use std::path::Path;
 /// The largest lead handled.
 pub const MAX_LEAD: u64 = 64 * 1024 * 1024;
 
+/// The largest lead a picture may be added to: with the largest picture block
+/// it is still one that can be read, or the file could not be put back.
+pub const MAX_LEAD_TO_ADD_TO: u64 = MAX_LEAD - 4 - crate::flac::MAX_BLOCK_SIZE as u64;
+
 const STREAMINFO: u8 = 0;
 const VORBIS_COMMENT: u8 = 4;
 pub(crate) const PADDING: u8 = 1;

@@ -408,3 +408,14 @@ fn an_album_that_is_gone_is_missing() {
     w.sql("DELETE FROM albums");
     assert_eq!(w.left(), Reason::Missing);
 }
+
+#[test]
+fn metadata_too_large_to_be_put_back() {
+    let w = world();
+    Flac {
+        paddings: vec![(1 << 24) - 1; 3],
+        ..Flac::numbered(2)
+    }
+    .write(&w.dir.join(name(2)));
+    assert_eq!(w.left(), Reason::LayoutUnsupported);
+}

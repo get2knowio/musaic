@@ -31,6 +31,13 @@ fn missing() -> OpError {
     )
 }
 
+fn discarded() -> OpError {
+    gone(
+        "recovery_discarded",
+        "Its recovery information was discarded.",
+    )
+}
+
 pub(crate) fn restore(app: &App, run_id: &str, album_id: &str) -> Result<Restored, OpError> {
     let _guard = app.gate().begin(WorkKind::AlbumSave)?;
     let store = app.0.cover_store.clone();
@@ -48,10 +55,7 @@ pub(crate) fn restore(app: &App, run_id: &str, album_id: &str) -> Result<Restore
         ));
     }
     if record.info.discarded {
-        return Err(gone(
-            "recovery_discarded",
-            "Its recovery information was discarded.",
-        ));
+        return Err(discarded());
     }
     let conn = musaic_db::open_connection(app.db_path())?;
     if musaic_db::renames::rename_plan_row(&conn, album_id)?.is_none()
@@ -97,6 +101,9 @@ pub(crate) fn restore(app: &App, run_id: &str, album_id: &str) -> Result<Restore
     let mut conn = musaic_db::open_connection(app.db_path())?;
     let edit = store.edit();
     let mut record = store.get(run_id).ok_or_else(|| unknown(run_id))?;
+    if record.info.discarded {
+        return Err(discarded());
+    }
     let album = &record.albums[a];
     let before = (album.state, album.reason.clone());
     match album.state {
@@ -130,6 +137,9 @@ pub(crate) fn restore(app: &App, run_id: &str, album_id: &str) -> Result<Restore
     let path = row.path.unwrap_or_default();
     if !Path::new(&path).is_dir() {
         return Err(missing());
+    }
+    if held.paths.contains(&path) {
+        return Err(held_now());
     }
     record.albums[a].path = path.clone();
     // Recorded before the scan is looked for: one that starts from now on

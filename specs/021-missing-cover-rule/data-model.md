@@ -31,7 +31,9 @@ and by run and album. No row holds a filesystem path.
   `offline`, `io`, `stopped`, `interrupted`, `paused`, `not_approved` (on the
   list, and not among the albums approved).
 - The database holds owed runs and lists not yet approved; from the approval
-  on, the record under `cover-runs/` is the authority. Finished runs are dropped
+  on, the record under `cover-runs/` is the authority. An approval the database
+  refuses after the record is saved is taken back: the record ends `interrupted`
+  and nothing is written. Finished runs are dropped
   90 days after they ended.
 - A rename moves the listed album; a removed or merged-away album's undecided
   row ends `gone`.
@@ -68,7 +70,10 @@ file will have is recorded as `staged` before it replaces the original.
 The record also keeps each album's own state: `pending`, `writing`, `written`,
 `not_written`, `partly_done`, `restoring`, `restored`, `partly_restored`, `kept`,
 `gone` (its row went before its turn).
-`writing`, `partly_done` and `restoring` hold the album. A recovery is damaged when
+`writing`, `partly_done` and `restoring` hold the album (from every writer; from a
+scan only while its row is not Missing). A `cover.jpg` found never to have been
+created by an interrupted write is dropped from the record, so that a later one is
+never taken for the run's. A recovery is damaged when
 a track's kept lead is gone or its digest is not the recorded one; the record
 file carries no digest of its own, and one that cannot be read is left in place
 and reported.

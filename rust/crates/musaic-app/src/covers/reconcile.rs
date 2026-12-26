@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use musaic_db::cover_runs::{self, Reason};
+use musaic_db::cover_runs::{self, Reason, RunState};
 use musaic_services::cover_record::{AlbumRecord, AlbumState, FileState, Progress, RunRecord};
 use musaic_services::cover_write::{Found, inspect};
 use musaic_tags::add_picture::temporary;
@@ -68,11 +68,14 @@ pub(crate) fn album(album: &mut AlbumRecord) -> bool {
         all_written &= *found == Found::Written;
         all_before &= *found == Found::NotWritten;
     }
+    if writing && seen.sidecar == Some(Found::NotWritten) {
+        // Never created: one that is there later is the collector's.
+        album.sidecar = None;
+    }
     if let Some(sidecar) = &mut album.sidecar {
         sidecar.state = match seen.sidecar {
             Some(Found::Written) => FileState::Written,
             Some(Found::Different) => FileState::Different,
-            _ if writing => FileState::Pending,
             _ => FileState::Restored,
         };
     }
@@ -85,6 +88,9 @@ pub(crate) fn album(album: &mut AlbumRecord) -> bool {
         } else {
             (AlbumState::NotWritten, interrupted)
         }
+    } else if all_written {
+        // Stopped before it put anything back.
+        (AlbumState::Written, None)
     } else if as_written {
         // A restore stopped with something still as it was written.
         (AlbumState::PartlyDone, interrupted)
@@ -143,8 +149,9 @@ pub(crate) fn albums(app: &App, record: &mut RunRecord, only: Option<usize>) {
 pub(crate) fn at_start(app: &App) {
     let now = app.now_iso();
     let guard = app.gate().begin_work();
-    if let Ok(conn) = musaic_db::open_connection(app.db_path())
-        && let Err(e) = cover_runs::interrupt_unfinished(&conn, &now)
+    let conn = musaic_db::open_connection(app.db_path()).ok();
+    if let Some(conn) = &conn
+        && let Err(e) = cover_runs::interrupt_unfinished(conn, &now)
     {
         app.log().warn(
             LOG_TARGET,
@@ -170,6 +177,16 @@ pub(crate) fn at_start(app: &App) {
                     &format!("an interrupted cover run could not be recorded: {e}"),
                 );
             }
+        }
+        // An approval cut short left its list waiting beside the record.
+        if let Some(conn) = &conn
+            && let Err(e) =
+                cover_runs::set_state(conn, &record.run_id, RunState::Interrupted, None, &now)
+        {
+            app.log().warn(
+                LOG_TARGET,
+                &format!("an interrupted cover list could not be ended: {e}"),
+            );
         }
         albums(app, &mut record, None);
         // A stop between saying so and removing the files leaves some behind.
