@@ -31,4 +31,4 @@
 
 ## Notes
 
-- Seven clarifications were decided without the collector; they are listed in the spec.
+- Eleven clarifications were decided without the collector; they are listed in the spec.
