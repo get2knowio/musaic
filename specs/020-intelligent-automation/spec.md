@@ -25,8 +25,10 @@ The collector was not available; each question was settled with the most defensi
 option, and the reasons are given.
 
 - Q: What exactly counts as "one specific release supported by consistent artist, title,
-  track count, order and durations"? → A: After a complete look at every release of every
-  candidate release group, exactly one release fits, where a fit means: the album artist
+  track count, order and durations"? → A: After a complete look at every release of the album's
+  observed release group and of every group the name search finds whose artist and title
+  agree (if the search has more such groups than it lists, the evidence is incomplete),
+  exactly one release fits, where a fit means: the album artist
   and the album title agree with the files' own tags; the release has as many tracks as
   the album has files, disc by disc; every file is paired with one track in the same
   order; every paired track's title agrees; and every track has a known duration within
@@ -38,14 +40,17 @@ option, and the reasons are given.
 - Q: What makes the evidence incomplete? → A: Any of: the list of releases was cut short;
   a release's tracklist or a duration is unknown; a file's duration or number cannot be
   read; the lookup failed or the app is offline; a fingerprint or tag needed for the
-  comparison is missing. Incomplete evidence never confirms. Reason: stated in the prompt.
+  comparison is missing. A release already ruled out by known facts (for example a
+  different track count) does not make the evidence incomplete. Incomplete evidence never
+  confirms. Reason: stated in the prompt.
 - Q: What may never count as confirmation? → A: A stored release group, a stored release
   id written by an ordinary lookup, a match score of any height, an assistant's proposal
   or suggestion, a release named in a research request, or a release held from an earlier
   comparison that is no longer current. Only a fresh evaluation by the rule counts.
 - Q: Which prior decisions keep the rule away from an album? → A: A match the collector
-  chose; a rejection ("wrong match") of the release's group; a discarded or declined
-  suggestion about the album's identity; an ignored finding about its match; an
+  chose; any rejected match ("wrong match") on the album; a discarded or declined
+  suggestion about the album's identity, for as long as its record is kept (clearing
+  finished research removes it); an ignored finding about its match; an
   unresolved research request or a suggestion awaiting approval for the album. Such an
   album is left exactly as it is and listed as excluded with its reason.
 - Q: How is a confirmed release kept apart from an observed release group? → A: The
@@ -78,6 +83,10 @@ option, and the reasons are given.
   scope and shows the albums the rule would confirm and those it would not, with reasons.
   Nothing changes until the collector approves that list, and each album is checked again
   just before its confirmation.
+- Q: What happens to a scan that completes while the rule is paused? → A: It is recorded
+  as skipped, as research after scans does for a paused preference; resuming does not go
+  back to it, and Run now can cover its albums. A run already under way when the pause
+  arrives stops before its next album and continues on resume.
 - Q: Can an automated confirmation be withdrawn? → A: With the means that exist: the
   collector can choose another match or reject the match. Activity links each decision to
   its album. A one-step withdrawal that leaves no rejection behind is left for later.
@@ -262,8 +271,8 @@ the rule settled, and no question is asked twice.
 - The app is offline: the rule evaluates nothing, confirms nothing and waits; research
   after scans is not held back for longer than its own waiting rules allow.
 - The library folder is absent (an unmounted drive): the rule waits.
-- An album is held by an unfinished save or a multi-disc conversion: it is skipped until
-  the hold ends.
+- An album is held by an unfinished save or a multi-disc conversion: it is looked at
+  last; if it is still held, it is recorded as excluded, and Run now can cover it later.
 - An album is renamed, merged or removed between the scan and the rule: a renamed album
   is evaluated under its new identity; a merged or removed one is recorded as gone.
 - A multi-disc set kept in several folders: each folder alone has fewer tracks than the
@@ -311,7 +320,7 @@ the rule settled, and no question is asked twice.
 **The rule**
 
 - **FR-010**: The rule MUST confirm a release only when a complete, current evaluation
-  finds exactly one release that fits as defined in Clarifications: agreeing album artist
+  (of the groups named in Clarifications) finds exactly one release that fits: agreeing album artist
   and title, equal track counts per disc, every file paired in order, agreeing track
   titles and every duration known and within tolerance.
 - **FR-011**: Incomplete evidence, a failed lookup, a cut-short list of releases or two or
@@ -408,7 +417,9 @@ the rule settled, and no question is asked twice.
 - **SC-005**: Reporting a completion twice, restarting mid-run and crashing mid-run each
   leave every album decided at most once and no owed scan forgotten.
 - **SC-006**: Every automated confirmation can be found in Activity with rule, time,
-  evidence, album and outcome after a restart.
+  evidence, album and outcome after a restart, for as long as run history is kept (the
+  scan records kept, and 90 days for Run now). The confirmation's own record of who
+  confirmed, when and from what stays with the album.
 - **SC-007**: With 10,000 albums, opening the preview takes under two seconds and the
   rule's idle cost is not noticeable in Review's response time.
 
