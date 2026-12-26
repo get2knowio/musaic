@@ -368,6 +368,32 @@ fn stored(app: &App, s: &common::Scratch) -> Vec<(std::path::PathBuf, Option<Vec
         .collect()
 }
 
+/// [`stored`] once the app's background work has gone quiet. A scan is
+/// followed by fingerprinting and check runs that write to the database on
+/// their own threads; a comparison of bytes taken while they still run would
+/// blame the operation under test for their writes.
+fn stored_at_rest(app: &App, s: &common::Scratch) -> Vec<(std::path::PathBuf, Option<Vec<u8>>)> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    let mut last = stored(app, s);
+    let mut same_since = std::time::Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_millis(100));
+        let quiet = app.bus().wait_background_idle(Duration::from_secs(1))
+            && app.gate().snapshot() == (0, false);
+        let now = stored(app, s);
+        if now != last || !quiet {
+            last = now;
+            same_since = std::time::Instant::now();
+        } else if same_since.elapsed() >= Duration::from_secs(2) {
+            return last;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the app's background work kept writing"
+        );
+    }
+}
+
 /// A folder that cannot be used changes nothing: the folder in use stays in
 /// use, with `config.json` and the database as they were.
 #[test]
@@ -392,7 +418,7 @@ fn a_refused_folder_choice_changes_nothing() {
             bad.push(locked);
         }
     }
-    let before = stored(&app, &s);
+    let before = stored_at_rest(&app, &s);
     for path in bad {
         let err = app
             .ops()
@@ -517,7 +543,7 @@ fn stored_resolution_only_reads_what_is_held() {
         app.gate().snapshot() == (0, false)
     });
 
-    let before = stored(&app, &s);
+    let before = stored_at_rest(&app, &s);
     let held = lib.stored_resolution(&id).unwrap().expect("memoized");
     assert_eq!(held.to_dict(), looked_up.resolution.to_dict());
     assert_eq!(sent(), asked, "the stored read asks nothing");
