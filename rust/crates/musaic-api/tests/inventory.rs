@@ -242,6 +242,13 @@ fn the_extra_route_list_is_exactly_this() {
             "POST /api/automation/run-now",
             "POST /api/automation/runs/{id}/approve",
             "POST /api/automation/runs/{id}/cancel",
+            // Deliberate addition (spec 021): the cover rule's consent.
+            "GET /api/cover-rule",
+            "GET /api/cover-rule/preview",
+            "POST /api/cover-rule/activate",
+            "POST /api/cover-rule/pause",
+            "POST /api/cover-rule/resume",
+            "POST /api/cover-rule/deactivate",
             // Deliberate addition (spec 006, FR-036): Cancel on a research
             // request's card cancels the request behind it.
             "POST /api/ai/jobs/{job_id}/cancel",

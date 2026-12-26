@@ -11,11 +11,14 @@ and a handler must follow are in `specs/001-operations-without-http/contracts/`
 and the per-route inventory.
 
 Groups: `system`, `library`, `scan`, `settings`, `database`, `tags`, `analyze`, `apply`,
-`checks`, `fixes`, `jobs`, `review`, `editions`, `research`, `automation`, `album_saves`, `batches`, `agent`.
+`checks`, `fixes`, `jobs`, `review`, `editions`, `research`, `automation`, `cover_rule`, `album_saves`, `batches`, `agent`.
 
 The `automation` group is the rule of Intelligent automation (spec 020): its status, the preview
 and consent, its runs, and Run now. No operation of this group writes a music file; the albums
 are evaluated and confirmed on the research dispatcher's thread, not inside a request.
+
+The `cover_rule` group is the rule that adds missing covers (spec 021): its status, the preview
+and consent. The consent alone writes no music file.
 
 The `batches` group is a reviewed batch of album saves. A prepared batch is held in memory (four
 at most) and writes nothing; its totals and their digest are computed there, never by a face, and
@@ -66,11 +69,11 @@ requirement FR-019.
 ## The inventory
 
 The table below has one row per row of `musaic_api::route_table()`, in registration order.
-**157 rows**: 64 routes of the Python app (its one-album apply stream and cover upload, which
+**163 rows**: 64 routes of the Python app (its one-album apply stream and cover upload, which
 wrote without a preview, are withdrawn; its provider list, queue resume, job retry and
 acted-on routes are removed: Musaic has no built-in model, research goes to an assistant
-the user added; its `GET /api/scan/stream`, which started a scan on connect, is retired), the 91 `EXTRA_ROUTES` (the agent bridge's routes among them), and 2 routing aliases
-(`DELETE /api/ai/jobs/stream`, `POST /api/ai/jobs/active/{album_id}`). **148 rows are
+the user added; its `GET /api/scan/stream`, which started a scan on connect, is retired), the 97 `EXTRA_ROUTES` (the agent bridge's routes among them), and 2 routing aliases
+(`DELETE /api/ai/jobs/stream`, `POST /api/ai/jobs/active/{album_id}`). **154 rows are
 operation-bearing** (each names exactly one operation, which `operations_inventory.rs`
 checks); 4 are HTTP face only (the two aliases and the two static-file routes).
 **9 rows are streamed**: the scan (`scan.follow`), 4 runs (analyze, quick-fix-all, the
@@ -214,6 +217,12 @@ is `{*full_path}` and a path parameter keeps its name). Further cells are free t
 | `POST` | `/api/automation/run-now` | automation | thin adapter | guard; for a scan scope its record is current; under the consent lock: the rule is active and no other such run is open; writes the run and its albums; `AutomationChanged`; the dispatcher's thread evaluates them and writes nothing to the catalog | `automation.run_now_prepare` | the run id | Conflict (`restore_running`, `not_active`, `run_now_open`), Gone (`scan_gone`), InvalidInput, Internal | no | body 422, guard, scan (410), active (409), open (409), write |
 | `POST` | `/api/automation/runs/{id}/approve` | automation | thin adapter | guard; under the consent lock: the run waits for approval, the rule is active under the same consent, the digest is the list's; the run goes on; `AutomationChanged` | `automation.run_now_approve` | RunSummary | NotFound (`run_gone`), Conflict (`restore_running`, `not_awaiting_approval`, `not_active`, `list_changed`), Internal | no | body 422, guard, run (404), state, active, digest, write |
 | `POST` | `/api/automation/runs/{id}/cancel` | automation | thin adapter | guard; an unfinished Run now ends `cancelled` (a finished one is answered as it is); what it confirmed stays, and one `BulkBatchCompleted` covers it; `AutomationChanged` | `automation.run_now_cancel` | RunSummary | NotFound (`run_gone`), Conflict (`restore_running`, `not_run_now`), Internal | no | guard, run (404), kind, write |
+| `GET` | `/api/cover-rule` | cover_rule | thin adapter | reads only: the cleanup mode, the consent file, the database epoch, and the lists that wait; a consent that no longer holds is reported `lapsed` without being written; no guard, no event | `cover_rule.status` | Status (`state`, `reason`, `mode`, `rule`, `activatedAt`, `recovery`, `lists`) | Internal | no | default |
+| `GET` | `/api/cover-rule/preview` | cover_rule | thin adapter | reads only: the database epoch; no lookup, nothing written | `cover_rule.preview` | Preview (the rule's lists, `reasons`, `recoveryLocation`, `digest`) | Conflict (`no_library`), Internal | no | default |
+| `POST` | `/api/cover-rule/activate` | cover_rule | thin adapter | guard; under the consent lock: the mode is not Manual, the library folder, the digest of the rule, library and database; writes `cover-rule.json`; `SettingsChanged(cover_rule)`; writes no music file and changes no album | `cover_rule.activate` | Status | Conflict (`restore_running`, `mode_manual`, `no_library`, `rule_changed`), Internal | no | body 422, guard, mode (409), library (409), digest (409), write |
+| `POST` | `/api/cover-rule/pause` | cover_rule | thin adapter | under the consent lock: the consent counts as active; writes it paused; `SettingsChanged(cover_rule)` | `cover_rule.pause` | Status | Conflict (`not_active`), Internal | no | default |
+| `POST` | `/api/cover-rule/resume` | cover_rule | thin adapter | under the consent lock: the consent counts as paused (a lapsed one never does); writes it active; `SettingsChanged(cover_rule)` | `cover_rule.resume` | Status | Conflict (`not_paused`), Internal | no | default |
+| `POST` | `/api/cover-rule/deactivate` | cover_rule | thin adapter | removes the consent file; `SettingsChanged(cover_rule)` when there was one | `cover_rule.deactivate` | Status | Internal | no | default |
 | `POST` | `/api/ai/jobs/{job_id}/cancel` | jobs | carries behaviour | guard; every queued, claimed or running item of one job card (group id, old group id, or the old job id its requests name) cancelled in one transaction, as "Cancel research" does (an audit, outbox and event-history row each); awaiting review and finished items untouched; `AgentStateChanged(work)` after the commit (FR-036) | `jobs.cancel_research_group` | GroupCancelled (`id`, `cancelled`) | Busy, NotFound, Conflict (nothing waiting or held, or an old job's history record), Internal | no | guard, card (404), cancel (409) |
 | `GET` | `/api/review` | review | thin adapter | reads only, in one read transaction: open findings, research requests of the current epoch and folder, pending permission requests and each check's last finished run, with, while the app is offline, how many Present albums a check that asks MusicBrainz has not looked at (`needsNetwork`, in no count), folded into one row per album, group rows and counts; no guard, no event; a part that cannot be read is named in `incomplete` and the rest is given | `review.snapshot` | ReviewSnapshot | Internal | no | default |
 | `GET` | `/api/ai/jobs` | jobs | thin adapter | the research requests as job cards (one per request group, in the Python app's job shape) and the history records of old jobs; status list splitting (values not trimmed; the HTTP face splits, the operation takes a slice); body construction; a card whose requests all belong to a batch is left out (the batch is listed by `/api/research/batches`) | `jobs.list` | Vec of Job | Internal | no | default |

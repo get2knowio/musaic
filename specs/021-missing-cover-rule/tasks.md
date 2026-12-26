@@ -46,13 +46,40 @@ The Gate includes the boundary tests, which keep passing in every slice: `musaic
 
 ## Phase 1: Starting point
 
-- [ ] T001 Build the UI (`npm ci` first), generate the synthetic library if absent (restore `rust/testdata/synthetic-library/library.manifest.json` afterwards), run the Gate, and start `specs/021-missing-cover-rule/evidence/checks.md`: date, commit, test counts per crate, frontend test count, and every failure that exists before this feature.
-- [ ] T002 Settle the notes at the end of this file, taking each resolution unless the code shows otherwise, and amend `plan.md`, `research.md`, `data-model.md`, `contracts/cover-rule.md`, `quickstart.md` and, where a note says a statement needs rewording, `spec.md`, all in `specs/021-missing-cover-rule/`, before any code. If a note is settled otherwise, amend the tasks that cite it. Write the outcome under "Settled" below. N14, N18, N21 and N8 change the design most: settle them first.
-- [ ] T003 **Before `SCHEMA_VERSION` is raised**, add an ignored generator `make_v30_cover_fixture` to `musaic-db/tests/make_job_fixtures.rs` (shaped like `make_v29_automation_fixture`), run it with the current (v30) build and commit `rust/testdata/db/v30-rules.db`: invented albums with no match, a chosen release with a collector's and with a rule's confirmation, a Missing album; scan records with dispatches; one automation run in every state of both kinds, with a decision of every outcome; one research request per state. Add its paragraph to `rust/testdata/db/README.md`.
+- [X] T001 Build the UI (`npm ci` first), generate the synthetic library if absent (restore `rust/testdata/synthetic-library/library.manifest.json` afterwards), run the Gate, and start `specs/021-missing-cover-rule/evidence/checks.md`: date, commit, test counts per crate, frontend test count, and every failure that exists before this feature.
+- [X] T002 Settle the notes at the end of this file, taking each resolution unless the code shows otherwise, and amend `plan.md`, `research.md`, `data-model.md`, `contracts/cover-rule.md`, `quickstart.md` and, where a note says a statement needs rewording, `spec.md`, all in `specs/021-missing-cover-rule/`, before any code. If a note is settled otherwise, amend the tasks that cite it. Write the outcome under "Settled" below. N14, N18, N21 and N8 change the design most: settle them first.
+- [X] T003 **Before `SCHEMA_VERSION` is raised**, add an ignored generator `make_v30_cover_fixture` to `musaic-db/tests/make_job_fixtures.rs` (shaped like `make_v29_automation_fixture`), run it with the current (v30) build and commit `rust/testdata/db/v30-rules.db`: invented albums with no match, a chosen release with a collector's and with a rule's confirmation, a Missing album; scan records with dispatches; one automation run in every state of both kinds, with a decision of every outcome; one research request per state. Add its paragraph to `rust/testdata/db/README.md`.
 
 ### Settled (T002)
 
-To be written by T002.
+Every note is taken as written, with these points made precise while settling
+them against the code. `plan.md`, `data-model.md`, `contracts/cover-rule.md`
+and `research.md` say the same; `spec.md` already carried the rewording of N26.
+
+- **N14 (tables)**: `cover_runs` and `cover_run_albums` as in `data-model.md`.
+  `kind` is `scan` (owed by a scan) or `asked` ("Prepare now"). Outcomes are
+  `eligible`, `left_out`, `written`, `partly_done`, `restored`,
+  `partly_restored`, `gone`: what spec 020's `changed`, `excluded` and
+  `could_not_evaluate` would say is a reason here. Finished runs are dropped
+  from the database 90 days after they ended (the record files keep the
+  history of what was approved).
+- **N15 (owed)**: as for the release rule, only a scan the collector started
+  owes a list. The storage and the scan service's hook are Phase 2; the app
+  sets the hook together with the preparing pass (T070), so that no run is
+  owed while nothing can work it.
+- **N18, N21, N8**: taken as written.
+- **N20**: taken as written (Phase 6).
+- **N3, N5 (reasons)**: a symlinked track, two tracks that are one file and a
+  track with another hard link are all `same_file`; an ID3v2 prefix, audio
+  without a frame sync and the like are `layout_unsupported`.
+- **N11**: `fs4` 1.1 (`fs4::available_space`), MIT OR Apache-2.0. A short
+  library volume is `insufficient_library_capacity`, a short config volume
+  `insufficient_recovery_capacity`.
+- **N23**: the cover consent reuses `automation_consent`'s types and rules with
+  its own file name; "the mode allows it" is "the mode is not Manual". The
+  change of cleanup mode lapses this consent before the mode is stored and
+  again after it, so the two rules' locks are never held together.
+- **N24**: sixteen routes; an unknown run is 404.
 
 ## Phase 2: Slice 1 - Storage and plumbing (FR-001, FR-011, FR-027)
 
@@ -62,22 +89,22 @@ To be written by T002.
 
 ### Failing tests first
 
-- [ ] T004 `musaic-db/tests/v31_migration.rs` (new, shaped like `v30_migration.rs`), on a temp copy of T003's file: `a_v30_library_gains_the_cover_tables`, `nothing_else_changes_row_for_row` (every automation run and decision included), `running_twice_changes_nothing`, `a_new_database_has_the_same_schema`; `PRAGMA foreign_key_check` is empty (N14).
-- [ ] T005 Extend for v31 wherever they name the newest version or list tables: `musaic-db/tests/{v29_migration,v30_migration,old_schemas,fresh_db,python_written_db,delegated_work,research_all_migration,v27_migration,scan_commits_migration,backup_restore}.rs`, `musaic-db/tests/support/delegation_schema.rs` and `musaic-api/tests/schema_upgrade_copy.rs`. `v30_migration.rs:90` asserts `SCHEMA_VERSION == 30`: pin the literal it upgrades to instead.
-- [ ] T006 `musaic-db/tests/cover_runs.rs` (new): `a_scan_has_at_most_one_cover_run`, `a_scan_can_have_a_run_of_each_rule`, `nothing_leaves_a_finished_state`, `owed_runs_come_back_in_commit_order`, `an_album_is_listed_once_per_run`, `a_waiting_list_outlives_its_trimmed_scan_record`, `an_owed_run_keeps_its_scan_record`, `several_scans_can_each_have_a_waiting_list`, `only_one_asked_for_list_is_open`, `evaluating_and_running_become_interrupted_at_start`, `runs_of_another_library_or_epoch_end_as_scan_gone`, `rows_hold_no_path` (N14, N16).
-- [ ] T007 In `musaic-db/tests/cover_runs.rs`: `the_release_rules_reads_never_see_a_cover_run`: with a cover run in every state, `automation_runs::{owed,open_run_now,for_scan,list,any_unfinished}` answer as without them.
-- [ ] T008 `musaic-db/tests/cover_runs.rs`: `a_rename_moves_the_listed_album`, `an_adopted_folder_keeps_it`, `a_removed_album_ends_as_gone_and_keeps_its_name`; `musaic-db/tests/merge_album_rows.rs`: `a_merged_album_on_a_waiting_list_ends_as_gone`. The test over `ALBUM_ID_HOLDERS` covers the new table (N14).
-- [ ] T009 `musaic-services/tests/scan_owed.rs`: `an_active_cover_rule_owes_one_run_for_a_scan_with_new_albums`, `a_scan_without_new_albums_owes_none`, `a_paused_cover_rule_records_the_run_as_skipped`, `an_interrupted_scan_owes_nothing`, `both_rules_owe_their_own_run`; the owed row is written in the snapshot save's transaction (N15).
-- [ ] T010 [P] `musaic-events/tests/cover_rule_changed.rs` (new, shaped like `automation_changed.rs`): `a_run_report_starts_nothing_and_reaches_the_relay` (no rerun, no sweep wake, no findings notify), `the_report_is_not_album_scoped_and_round_trips`; add the kind to `ADDED_KINDS` in `musaic-events/tests/golden_events.rs`.
+- [X] T004 `musaic-db/tests/v31_migration.rs` (new, shaped like `v30_migration.rs`), on a temp copy of T003's file: `a_v30_library_gains_the_cover_tables`, `nothing_else_changes_row_for_row` (every automation run and decision included), `running_twice_changes_nothing`, `a_new_database_has_the_same_schema`; `PRAGMA foreign_key_check` is empty (N14).
+- [X] T005 Extend for v31 wherever they name the newest version or list tables: `musaic-db/tests/{v29_migration,v30_migration,old_schemas,fresh_db,python_written_db,delegated_work,research_all_migration,v27_migration,scan_commits_migration,backup_restore}.rs`, `musaic-db/tests/support/delegation_schema.rs`, `musaic-api/tests/schema_upgrade_copy.rs`, and (found when run) `musaic-db/tests/{v25_migration,remove_album_records}.rs`. `v30_migration.rs:90` asserts `SCHEMA_VERSION == 30`: pin the literal it upgrades to instead.
+- [X] T006 `musaic-db/tests/cover_runs.rs` (new): `a_scan_has_at_most_one_cover_run`, `a_scan_can_have_a_run_of_each_rule`, `nothing_leaves_a_finished_state`, `owed_runs_come_back_in_commit_order`, `an_album_is_listed_once_per_run`, `a_waiting_list_outlives_its_trimmed_scan_record`, `an_owed_run_keeps_its_scan_record`, `several_scans_can_each_have_a_waiting_list`, `only_one_asked_for_list_is_open`, `evaluating_and_running_become_interrupted_at_start`, `runs_of_another_library_or_epoch_end_as_scan_gone`, `rows_hold_no_path` (N14, N16).
+- [X] T007 In `musaic-db/tests/cover_runs.rs`: `the_release_rules_reads_never_see_a_cover_run`: with a cover run in every state, `automation_runs::{owed,open_run_now,for_scan,list,any_unfinished}` answer as without them.
+- [X] T008 `musaic-db/tests/cover_runs.rs`: `a_rename_moves_the_listed_album`, `an_adopted_folder_keeps_it`, `a_removed_album_ends_as_gone_and_keeps_its_name`; `musaic-db/tests/merge_album_rows.rs`: `a_merged_album_on_a_waiting_list_ends_as_gone`. The test over `ALBUM_ID_HOLDERS` covers the new table (N14).
+- [X] T009 `musaic-services/tests/scan_owed.rs`: `an_active_cover_rule_owes_one_run_for_a_scan_with_new_albums`, `a_scan_without_new_albums_owes_none`, `a_paused_cover_rule_records_the_run_as_skipped`, `an_interrupted_scan_owes_nothing`, `both_rules_owe_their_own_run`; the owed row is written in the snapshot save's transaction (N15).
+- [X] T010 [P] `musaic-events/tests/cover_rule_changed.rs` (new, shaped like `automation_changed.rs`): `a_run_report_starts_nothing_and_reaches_the_relay` (no rerun, no sweep wake, no findings notify), `the_report_is_not_album_scoped_and_round_trips`; add the kind to `ADDED_KINDS` in `musaic-events/tests/golden_events.rs`.
 
 ### Implementation
 
-- [ ] T011 `musaic-db/src/cover_v31.sql` and the step in `musaic-db/src/migrate.rs` (after `v29_to_v30`: immediate transaction, version re-read, literal version write), `SCHEMA_VERSION = 31` in `musaic-db/src/lib.rs`. Tables `cover_runs` and `cover_run_albums` as N14 says; no existing table is rebuilt.
-- [ ] T012 `musaic-db/src/cover_runs.rs`: runs, their albums, states, outcomes and reasons as closed enums, counts, reads newest first, retention, `interrupt_unfinished`, `skip_gone`; `scan_commits::trim` in `musaic-db/src/scan_commits.rs` keeps a record with an `owed` or `evaluating` cover run (N14).
-- [ ] T013 `musaic-db/src/renames.rs` (`ALBUM_ID_HOLDERS`, its length and the inventory in the doc) and `musaic-db/src/merge.rs` (undecided rows end as `gone`).
-- [ ] T014 `musaic-db/src/albums.rs`: a `covers` field beside `Keeping.automation`, written in `save_snapshot_keeping`; `musaic-services/src/scan.rs`: the hook that supplies it, beside the one for the automation rule (N15).
-- [ ] T015 `CoverRuleChanged { run_id }` in `musaic-events/src/event.rs` (doc, enum, kinds, names, fields, parse) and in the report list of `musaic-events/src/catalog.rs` (`is_rerun_finished`).
-- [ ] T016 Checkpoint: run the Gate; record it in `evidence/checks.md`. `git diff --stat` shows no edit of a spec 020 test beyond those of T005.
+- [X] T011 `musaic-db/src/cover_v31.sql` and the step in `musaic-db/src/migrate.rs` (after `v29_to_v30`: immediate transaction, version re-read, literal version write), `SCHEMA_VERSION = 31` in `musaic-db/src/lib.rs`. Tables `cover_runs` and `cover_run_albums` as N14 says; no existing table is rebuilt.
+- [X] T012 `musaic-db/src/cover_runs.rs`: runs, their albums, states, outcomes and reasons as closed enums, counts, reads newest first, retention, `interrupt_unfinished`, `skip_gone`; `scan_commits::trim` in `musaic-db/src/scan_commits.rs` keeps a record with an `owed` or `evaluating` cover run (N14).
+- [X] T013 `musaic-db/src/renames.rs` (`ALBUM_ID_HOLDERS`, its length and the inventory in the doc) and `musaic-db/src/merge.rs` (undecided rows end as `gone`).
+- [X] T014 `musaic-db/src/albums.rs`: a `covers` field beside `Keeping.automation`, written in `save_snapshot_keeping`; `musaic-services/src/scan.rs`: the hook that supplies it, beside the one for the automation rule (N15).
+- [X] T015 `CoverRuleChanged { run_id }` in `musaic-events/src/event.rs` (doc, enum, kinds, names, fields, parse) and in the report list of `musaic-events/src/catalog.rs` (`is_rerun_finished`).
+- [X] T016 Checkpoint: run the Gate; record it in `evidence/checks.md`. `git diff --stat` shows no edit of a spec 020 test beyond those of T005.
 
 ## Phase 3: Slice 2 - Consent (US1; FR-001 to FR-006, FR-030)
 
@@ -87,22 +114,22 @@ To be written by T002.
 
 ### Failing tests first
 
-- [ ] T017 [US1] `musaic-services/tests/cover_consent.rs` (new): `no_file_is_off`, `written_and_read_back`, `an_unreadable_file_is_reported_and_not_overwritten`, `an_unknown_version_is_unreadable`, `a_pause_survives_a_restart`, `resume_never_lifts_a_lapse`, `the_first_lapse_reason_is_kept`, `assisted_to_intelligent_is_no_lapse`, `manual_is_a_lapse`, `another_rule_digest_is_a_lapse`, `the_two_rules_files_never_touch_each_other`. `musaic-services/tests/automation_consent.rs` passes unedited (N23).
-- [ ] T018 [US1] `musaic-app/tests/ops_cover_rule.rs` (new), one per state: `status_off`, `status_active`, `status_paused`, `status_lapsed_restored`, `status_lapsed_library_changed`, `status_lapsed_mode_changed`, `status_lapsed_rule_changed`, `status_unavailable_in_manual_with_the_reason`, `status_unreadable`; `status_and_preview_write_nothing`.
-- [ ] T019 [US1] Same file: `preview_names_eligibility_evidence_embedding_sidecar_recovery_timing_and_every_left_out_reason` (the reasons are compared with the enum, so a new one cannot be forgotten), `preview_says_nothing_is_written_before_an_approval`, `no_text_claims_every_change_can_be_undone` (FR-002, FR-025).
-- [ ] T020 [US1] Same file: `activate_needs_the_previewed_digest` (`rule_changed`), `activate_is_refused_in_manual` (`mode_manual`), `activate_needs_a_library`, `activate_is_refused_during_a_restore`, `activating_writes_no_library_file_and_no_catalog_row`, `activating_one_rule_leaves_the_other_as_it_is`, `pause_needs_active`, `resume_needs_paused`, `deactivate_removes_consent`, `each_change_publishes_settings_changed_cover_rule`.
-- [ ] T021 [US1] Same file: `a_restore_lapses_the_cover_consent`, `another_library_folder_lapses_it`, `the_same_folder_respelled_does_not`, `changing_to_manual_lapses_it_before_the_mode_is_stored`, `returning_from_manual_does_not_revive_it`, `leaving_intelligent_for_assisted_lapses_only_the_release_rule` (FR-004; N23).
-- [ ] T022 [US1] `musaic-api/tests/cover_rule_http.rs` (new): bodies and status codes of the six routes of this slice as the contract says; `musaic-api/tests/browse_reads_only.rs` lists the two reads; `musaic-api/tests/inventory.rs` lists the routes.
-- [ ] T023 `musaic-app/tests/ops_cover_rule.rs`: `no_assistant_tool_reaches_the_rule`: the tool registry's names and count are as before and none names the rule (FR-030).
+- [X] T017 [US1] `musaic-services/tests/cover_consent.rs` (new): `no_file_is_off`, `written_and_read_back`, `an_unreadable_file_is_reported_and_not_overwritten`, `an_unknown_version_is_unreadable`, `a_pause_survives_a_restart`, `resume_never_lifts_a_lapse`, `the_first_lapse_reason_is_kept`, `assisted_to_intelligent_is_no_lapse`, `manual_is_a_lapse`, `another_rule_digest_is_a_lapse`, `the_two_rules_files_never_touch_each_other`. `musaic-services/tests/automation_consent.rs` passes unedited (N23).
+- [X] T018 [US1] `musaic-app/tests/ops_cover_rule.rs` (new), one per state: `status_off`, `status_active`, `status_paused`, `status_lapsed_restored`, `status_lapsed_library_changed`, `status_lapsed_mode_changed`, `status_lapsed_rule_changed`, `status_unavailable_in_manual_with_the_reason`, `status_unreadable`; `status_and_preview_write_nothing`.
+- [X] T019 [US1] Same file: `preview_names_eligibility_evidence_embedding_sidecar_recovery_timing_and_every_left_out_reason` (the reasons are compared with the enum, so a new one cannot be forgotten), `preview_says_nothing_is_written_before_an_approval`, `no_text_claims_every_change_can_be_undone` (FR-002, FR-025).
+- [X] T020 [US1] Same file: `activate_needs_the_previewed_digest` (`rule_changed`), `activate_is_refused_in_manual` (`mode_manual`), `activate_needs_a_library`, `activate_is_refused_during_a_restore`, `activating_writes_no_library_file_and_no_catalog_row`, `activating_one_rule_leaves_the_other_as_it_is`, `pause_needs_active`, `resume_needs_paused`, `deactivate_removes_consent`, `each_change_publishes_settings_changed_cover_rule`.
+- [X] T021 [US1] Same file: `a_restore_lapses_the_cover_consent`, `another_library_folder_lapses_it`, `the_same_folder_respelled_does_not`, `changing_to_manual_lapses_it_before_the_mode_is_stored`, `returning_from_manual_does_not_revive_it`, `leaving_intelligent_for_assisted_lapses_only_the_release_rule` (FR-004; N23).
+- [X] T022 [US1] `musaic-api/tests/cover_rule_http.rs` (new): bodies and status codes of the six routes of this slice as the contract says; `musaic-api/tests/browse_reads_only.rs` lists the two reads; `musaic-api/tests/inventory.rs` lists the routes.
+- [X] T023 `musaic-app/tests/ops_cover_rule.rs`: `no_assistant_tool_reaches_the_rule`: the tool registry's names and count are as before and none names the rule (FR-030).
 
 ### Implementation
 
-- [ ] T024 [US1] `musaic-services/src/automation_consent.rs`: the file name and the "mode allows" fact become parameters of inner functions, the public API stays as wrappers for `automation.json`; `musaic-services/src/cover_consent.rs` for `cover-rule.json` (N23).
-- [ ] T025 [US1] `musaic-services/src/cover_rule.rs`: rule id `add-missing-front-cover`, version 1, its digest, the preview's lists as closed enums (N23).
-- [ ] T026 [US1] `musaic-app/src/covers.rs`: the consent lock, `effective`, `check`; the lapse calls beside the automation rule's in `musaic-app/src/ops/{database,library,settings}.rs` and `musaic-app/src/app.rs` (N23).
-- [ ] T027 [US1] `musaic-app/src/ops/cover_rule.rs` (`status`, `preview`, `activate`, `pause`, `resume`, `deactivate`), the group in `musaic-app/src/ops/mod.rs`, and `musaic-app/tests/ops_all_groups.rs`.
-- [ ] T028 [US1] `musaic-api/src/routes/cover_rule.rs`, `musaic-api/src/render/cover_rule.rs`, the routes and `EXTRA_ROUTES` in `musaic-api/src/lib.rs`, six rows and the totals in `docs/operations.md`.
-- [ ] T029 Checkpoint: run the Gate; record it.
+- [X] T024 [US1] `musaic-services/src/automation_consent.rs`: the file name and the "mode allows" fact become parameters of inner functions, the public API stays as wrappers for `automation.json`; `musaic-services/src/cover_consent.rs` for `cover-rule.json` (N23).
+- [X] T025 [US1] `musaic-services/src/cover_rule.rs`: rule id `add-missing-front-cover`, version 1, its digest, the preview's lists as closed enums (N23).
+- [X] T026 [US1] `musaic-app/src/covers.rs`: the consent lock, `effective`, `check`; the lapse calls beside the automation rule's in `musaic-app/src/ops/{database,library,settings}.rs` and `musaic-app/src/app.rs` (N23).
+- [X] T027 [US1] `musaic-app/src/ops/cover_rule.rs` (`status`, `preview`, `activate`, `pause`, `resume`, `deactivate`), the group in `musaic-app/src/ops/mod.rs`, and `musaic-app/tests/ops_all_groups.rs`.
+- [X] T028 [US1] `musaic-api/src/routes/cover_rule.rs`, `musaic-api/src/render/cover_rule.rs`, the routes and `EXTRA_ROUTES` in `musaic-api/src/lib.rs`, six rows and the totals in `docs/operations.md`.
+- [X] T029 Checkpoint: run the Gate; record it.
 
 ## Phase 4: Slice 3 - Evidence and eligibility (US2; FR-007 to FR-010)
 
@@ -112,22 +139,22 @@ To be written by T002.
 
 ### Failing tests first
 
-- [ ] T030 `musaic-services/tests/common/flac_audio.rs` (new helper, included with `#[path]` by other crates): FLACs with invented audio bytes that start with a frame sync, a non-zero MD5, and options for padding, several padding blocks, an odd SEEKTABLE, an unknown APPLICATION block, a comment that is not UTF-8, an ID3v2 prefix and a picture of any type. The existing helpers write headers only and cannot be used here (N13).
-- [ ] T031 [US2] `musaic-tags/tests/flac_layout.rs` (new): `the_lead_is_everything_before_the_first_frame`, `an_id3_prefix_is_unsupported`, `no_audio_is_unsupported`, `audio_without_a_frame_sync_is_unsupported`, `an_invalid_block_type_is_unsupported`, `a_lead_over_the_cap_is_unsupported`, `a_picture_of_any_type_is_seen`, `a_picture_kept_in_a_comment_is_seen` (N3).
-- [ ] T032 [US2] `musaic-tags/tests/cover_inputs.rs`: `strict_conversion_returns_an_error_where_the_usual_one_returns_the_input`, `a_jpeg_too_large_for_a_picture_block_is_refused` (FR-010; N10).
-- [ ] T033 [US2] `musaic-services/tests/cover_image.rs` (new), stub transport: `the_front_of_the_exact_release_is_asked_for_never_the_groups`, `a_404_is_image_unavailable`, `a_body_that_is_no_image_is_image_invalid`, `a_failed_conversion_keeps_nothing`, `a_failed_request_is_not_an_answer`, `the_kept_file_is_named_by_its_digest_and_read_back`, `a_damaged_kept_image_is_refused`, `an_image_nothing_names_is_removed`, `one_a_list_or_unfinished_record_names_is_kept` (N10).
-- [ ] T034 [US2] `musaic-services/tests/cover_eligibility.rs` (new), one test per reason, each also asserting that nothing in the folder changed: `a_confirmed_album_without_art_qualifies`, `not_confirmed`, `a_chosen_mark_without_a_release_id`, `one_track_with_embedded_art` (the third track only), `embedded_art_of_another_type`, `an_existing_sidecar` (`cover.jpg`, `Folder.JPG`, `front.png`, `COVER.jpeg`), `an_unreadable_track`, `a_read_only_target` (N9), `two_tracks_are_one_file`, `a_track_with_another_hard_link` (Unix), `a_track_that_is_a_symlink` (Unix), `an_unsupported_layout`, `a_missing_album`, `an_absent_folder` (N3, N8).
-- [ ] T035 [US2] Same file: `exhausted_recovery_storage`, `exhausted_library_space`, `space_that_cannot_be_read_is_unknown_and_refuses`, `the_space_needed_is_the_sum_the_list_shows` (FR-008; N11).
-- [ ] T036 [US2] `musaic-app/tests/ops_cover_rule.rs`: `held_by_a_save`, `held_by_a_conversion`, `held_by_a_running_batch`, `checks_unfinished`, `a_check_that_could_not_look_at_it` (N12, N20).
+- [X] T030 `musaic-services/tests/common/flac_audio.rs` (new helper, included with `#[path]` by other crates): FLACs with invented audio bytes that start with a frame sync, a non-zero MD5, and options for padding, several padding blocks, an odd SEEKTABLE, an unknown APPLICATION block, a comment that is not UTF-8, an ID3v2 prefix and a picture of any type. The existing helpers write headers only and cannot be used here (N13).
+- [X] T031 [US2] `musaic-tags/tests/flac_layout.rs` (new): `the_lead_is_everything_before_the_first_frame`, `an_id3_prefix_is_unsupported`, `no_audio_is_unsupported`, `audio_without_a_frame_sync_is_unsupported`, `an_invalid_block_type_is_unsupported`, `a_lead_over_the_cap_is_unsupported`, `a_picture_of_any_type_is_seen`, `a_picture_kept_in_a_comment_is_seen` (N3).
+- [X] T032 [US2] `musaic-tags/tests/cover_inputs.rs`: `strict_conversion_returns_an_error_where_the_usual_one_returns_the_input`, `a_jpeg_too_large_for_a_picture_block_is_refused` (FR-010; N10).
+- [X] T033 [US2] `musaic-services/tests/cover_image.rs` (new), stub transport: `the_front_of_the_exact_release_is_asked_for_never_the_groups`, `a_404_is_image_unavailable`, `a_body_that_is_no_image_is_image_invalid`, `a_failed_conversion_keeps_nothing`, `a_failed_request_is_not_an_answer`, `the_kept_file_is_named_by_its_digest_and_read_back`, `a_damaged_kept_image_is_refused`, `an_image_nothing_names_is_removed`, `one_a_list_or_unfinished_record_names_is_kept` (N10).
+- [X] T034 [US2] `musaic-services/tests/cover_eligibility.rs` (new), one test per reason, each also asserting that nothing in the folder changed: `a_confirmed_album_without_art_qualifies`, `not_confirmed`, `a_chosen_mark_without_a_release_id`, `one_track_with_embedded_art` (the third track only), `embedded_art_of_another_type`, `an_existing_sidecar` (`cover.jpg`, `Folder.JPG`, `front.png`, `COVER.jpeg`), `an_unreadable_track`, `a_read_only_target` (N9), `two_tracks_are_one_file`, `a_track_with_another_hard_link` (Unix), `a_track_that_is_a_symlink` (Unix), `an_unsupported_layout`, `a_missing_album`, `an_absent_folder` (N3, N8).
+- [X] T035 [US2] Same file: `exhausted_recovery_storage`, `exhausted_library_space`, `space_that_cannot_be_read_is_unknown_and_refuses`, `the_space_needed_is_the_sum_the_list_shows` (FR-008; N11).
+- [X] T036 [US2] `musaic-app/tests/ops_cover_rule.rs`: `held_by_a_save`, `held_by_a_conversion`, `held_by_a_running_batch`, `checks_unfinished`, `a_check_that_could_not_look_at_it` (N12, N20).
 
 ### Implementation
 
-- [ ] T037 [US2] `musaic-tags/src/lead.rs`: `read_lead(path) -> Result<Lead, LayoutError>`: raw blocks, offsets, pictures and comment art keys (N3).
-- [ ] T038 [US2] `musaic-tags/src/cover.rs`: a public strict conversion over the existing private `encode`; `normalize_to_jpeg` is unchanged (N10).
-- [ ] T039 [US2] `musaic-services/src/free_space.rs`: one function and a test seam in the services' environment; the dependency N11 names, in `musaic-services/Cargo.toml`, and its licence accepted by `scripts/desktop_notices.py`.
-- [ ] T040 [US2] `musaic-services/src/cover_images.rs`: fetch over the existing `FullCovers` path, verify, convert, keep, read back, clean up (N10).
-- [ ] T041 [US2] `musaic-services/src/cover_eligibility.rs`: the one derivation of an album's facts and its reason, used by the preparation and by the turn; whole-file SHA-256, length, lead length and STREAMINFO MD5 per track (N4).
-- [ ] T042 Checkpoint: run the Gate; record it.
+- [X] T037 [US2] `musaic-tags/src/lead.rs`: `read_lead(path) -> Result<Lead, LayoutError>`: raw blocks, offsets, pictures and comment art keys (N3).
+- [X] T038 [US2] `musaic-tags/src/cover.rs`: a public strict conversion over the existing private `encode`; `normalize_to_jpeg` is unchanged (N10).
+- [X] T039 [US2] `musaic-services/src/free_space.rs`: one function and a test seam in the services' environment; the dependency N11 names, in `musaic-services/Cargo.toml`, and its licence accepted by `scripts/desktop_notices.py`.
+- [X] T040 [US2] `musaic-services/src/cover_images.rs`: fetch over the existing `FullCovers` path, verify, convert, keep, read back, clean up (N10).
+- [X] T041 [US2] `musaic-services/src/cover_eligibility.rs`: the one derivation of an album's facts and its reason, used by the preparation and by the turn; whole-file SHA-256, length, lead length and STREAMINFO MD5 per track (N4).
+- [X] T042 Checkpoint: run the Gate; record it.
 
 ## Phase 5: Slice 4 - Recovery and the add-only write (US3, US4; FR-009, FR-015, FR-016, FR-018, FR-022, FR-023)
 
@@ -137,20 +164,20 @@ To be written by T002.
 
 ### Failing tests first
 
-- [ ] T043 [US2] `musaic-tags/tests/add_picture.rs` (new): `every_other_block_is_byte_identical` (each odd layout of T030), `the_audio_is_bit_identical`, `paddings_stay`, `the_file_is_replaced_even_when_the_picture_fits_the_padding`, `a_file_with_any_picture_is_refused`, `attributes_are_carried_over`, `the_result_opens_and_carries_exactly_the_image`, `the_staged_digest_is_the_written_files` (N1, N2).
-- [ ] T044 [US2] Same file: `the_sidecar_is_created_only_where_none_is`, `a_sidecar_in_any_letter_case_is_refused`, `one_created_at_the_last_moment_is_not_replaced`, `the_name_recorded_is_the_one_listed` (N5).
-- [ ] T045 [US3] `musaic-services/tests/cover_recovery.rs` (new): `every_lead_is_kept_synced_and_read_back_before_the_first_write`, `a_failed_store_writes_nothing_to_the_album`, `exhausted_storage_during_the_store_writes_nothing`, `a_lead_damaged_afterwards_is_found`, `a_record_that_cannot_be_read_is_kept_and_said`, `file_names_from_a_record_must_be_bare_names`, `an_album_renamed_since_finds_its_recovery` (N7).
-- [ ] T046 [US4] `musaic-services/tests/cover_write.rs` (new): `a_restored_album_has_the_prior_hashes_and_no_sidecar` (every layout of T030), `a_later_tag_edit_survives_and_is_named`, `a_replaced_sidecar_survives_and_is_named`, `damaged_recovery_restores_nothing`, `a_renamed_track_is_left_missing`, `a_restore_stopped_between_two_files_can_be_read_back` (N6).
-- [ ] T047 [US3] Same file: `a_replaced_file_is_refused`, `an_edit_before_the_write_is_refused`, `an_edit_while_the_copy_is_staged_is_refused`, `a_change_only_in_the_audio_is_refused`, `a_write_that_fails_leaves_the_file_whole` (a directory at the temporary name, N9), `the_temporary_file_is_gone_after_a_refusal` (N4).
-- [ ] T048 [US3] Same file: `each_file_is_written_not_written_or_different`, stopped at each point: after the recovery store, after staging, after the state is recorded, after the rename, after all tracks, after the sidecar.
+- [X] T043 [US2] `musaic-tags/tests/add_picture.rs` (new): `every_other_block_is_byte_identical` (each odd layout of T030), `the_audio_is_bit_identical`, `paddings_stay`, `the_file_is_replaced_even_when_the_picture_fits_the_padding`, `a_file_with_any_picture_is_refused`, `attributes_are_carried_over`, `the_result_opens_and_carries_exactly_the_image`, `the_staged_digest_is_the_written_files` (N1, N2).
+- [X] T044 [US2] `musaic-services/tests/cover_sidecar.rs` (the sidecar is in the services crate, which has the no-replace rename; `musaic-tags` does not depend on `musaic-fsops`): `the_sidecar_is_created_only_where_none_is`, `a_sidecar_in_any_letter_case_is_refused`, `one_created_at_the_last_moment_is_not_replaced`, `the_name_recorded_is_the_one_listed` (N5).
+- [X] T045 [US3] `musaic-services/tests/cover_recovery.rs` (new): `every_lead_is_kept_synced_and_read_back_before_the_first_write`, `a_failed_store_writes_nothing_to_the_album`, `exhausted_storage_during_the_store_writes_nothing`, `a_lead_damaged_afterwards_is_found`, `a_record_that_cannot_be_read_is_kept_and_said`, `file_names_from_a_record_must_be_bare_names`, `an_album_renamed_since_finds_its_recovery` (N7).
+- [X] T046 [US4] `musaic-services/tests/cover_write.rs` (new): `a_restored_album_has_the_prior_hashes_and_no_sidecar` (every layout of T030), `a_later_tag_edit_survives_and_is_named`, `a_replaced_sidecar_survives_and_is_named`, `damaged_recovery_restores_nothing`, `a_renamed_track_is_left_missing`, `a_restore_stopped_between_two_files_can_be_read_back` (N6).
+- [X] T047 [US3] Same file: `a_replaced_file_is_refused`, `an_edit_before_the_write_is_refused`, `an_edit_while_the_copy_is_staged_is_refused`, `a_change_only_in_the_audio_is_refused`, `a_write_that_fails_leaves_the_file_whole` (a directory at the temporary name, N9), `the_temporary_file_is_gone_after_a_refusal` (N4).
+- [X] T048 [US3] Same file: `each_file_is_written_not_written_or_different`, stopped at each point: after the recovery store, after staging, after the state is recorded, after the rename, after all tracks, after the sidecar.
 
 ### Implementation
 
-- [ ] T049 [US2] `musaic-tags/src/add_picture.rs`: the two steps `stage` and `commit` over raw blocks, `carry_over` from `preserve.rs`; the create-only sidecar (N1, N2, N5).
-- [ ] T050 [US3] `musaic-services/src/cover_record.rs`: the store of `<config dir>/cover-runs/`, modelled on `SaveStore` in `album_save_record.rs`: an index in memory, `write_atomic`, the leads, their sizes, `held(root)`, `album_renamed`, `give_up` (N7).
-- [ ] T051 [US3] `musaic-services/src/cover_write.rs`: write one album (store, then per file check, stage, record, re-check, commit, read back; the sidecar last), read back what was done, and restore (N2, N6). A hook at every recorded point.
-- [ ] T052 [US2] A row refresh both can use, taken out of `refresh_row` in `musaic-services/src/album_save.rs` with a narrower signature; then `AlbumTagsChanged` with no fields and `AlbumCoverChanged`, after a write and after a restore (N22).
-- [ ] T053 Checkpoint: run the Gate; record it.
+- [X] T049 [US2] `musaic-tags/src/add_picture.rs`: the two steps `stage` and `commit` over raw blocks, `carry_over` from `preserve.rs`; the create-only sidecar in `musaic-services/src/cover_sidecar.rs` (N1, N2, N5).
+- [X] T050 [US3] `musaic-services/src/cover_record.rs`: the store of `<config dir>/cover-runs/`, modelled on `SaveStore` in `album_save_record.rs`: an index in memory, `write_atomic`, the leads, their sizes, `held(root)`, `album_renamed`, `give_up` (N7).
+- [X] T051 [US3] `musaic-services/src/cover_write.rs`: write one album (store, then per file check, stage, record, re-check, commit, read back; the sidecar last), read back what was done, and restore (N2, N6). A hook at every recorded point.
+- [X] T052 [US2] A row refresh both can use, taken out of `refresh_row` in `musaic-services/src/album_save.rs` with a narrower signature; then `AlbumTagsChanged` with no fields and `AlbumCoverChanged`, after a write and after a restore (N22).
+- [X] T053 Checkpoint: run the Gate; record it.
 
 ## Phase 6: Slice 5 - Lists and runs (US2, US3, US6; FR-005 to FR-007, FR-011 to FR-021, FR-026 to FR-028, FR-031)
 
@@ -179,7 +206,7 @@ To be written by T002.
 ### Implementation
 
 - [ ] T069 [US3] The cover store as a third source of `held` in `musaic-app/src/app.rs`, and of the two callers in `musaic-app/src/ops/{automation,research}.rs`; the gate refuses slots for held ids, `musaic-services/src/gate.rs` (N20).
-- [ ] T070 [US2] `musaic-app/src/covers/prepare.rs`: the preparing pass, one album at a time, called from `look()` in `musaic-app/src/research_after_scan/dispatch.rs` after the release rule's; the early return and the first wake also ask for unfinished cover runs (N19).
+- [ ] T070 [US2] `musaic-app/src/covers/prepare.rs` (and the app sets the scan service's cover hook, `set_covers_owed`): the preparing pass, one album at a time, called from `look()` in `musaic-app/src/research_after_scan/dispatch.rs` after the release rule's; the early return and the first wake also ask for unfinished cover runs (N19).
 - [ ] T071 [US3] `musaic-app/src/covers/run.rs`: the approved run on a thread of its own: gate, slot, consent lock, the derivation again, the write, the record, the events; pause, stop, lapse, waits; `musaic-app/src/app.rs`: shutdown stops it as it stops a batch (N18, N22).
 - [ ] T072 [US3] `musaic-app/src/covers/reconcile.rs`: at start, under a guard and the slots, read back what an interrupted run or restore did; the `AlbumRenamed` subscriber of the store; the removal hooks in `musaic-app/src/ops/library.rs` (N7).
 - [ ] T073 [US2] `musaic-app/src/ops/cover_rule.rs`: `runs`, `run`, `image`, `prepare`, `approve`, `cancel`, `stop`, `keep`; the open lists in `status` (N24, N17, N21).

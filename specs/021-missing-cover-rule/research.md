@@ -164,3 +164,5 @@ track carries a picture; the list names that reason.
 - **Partly done albums**: the ways out are restore, or "keep as it is" (accept what is
   there, end the hold); the album can be listed again only once it has no art.
 - **Contract**: two more routes (the list's image; keep as it is); an unknown run is 404.
+- **D9 settled**: `fs4` 1.1 (`available_space`), MIT OR Apache-2.0, in `musaic-services`.
+  `rustix::fs::statvfs`, already in the lock file, covers Unix only.

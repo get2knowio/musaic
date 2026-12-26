@@ -11,13 +11,13 @@ a run that, one album at a time, stores and verifies recovery information, re-ch
 everything, embeds the image in each track and writes `cover.jpg` through an add-only write,
 and records each outcome outside the database. A written album can be restored: each track
 is rebuilt byte for byte from the recovery record where its content is still what the run
-left. Schema v31 lets the run history hold a second rule.
+left. Schema v31 adds tables for this rule's runs, beside spec 020's.
 
 ## Technical context
 
 Rust 1.99 workspace (`rust/`), React + TanStack Query UI (`frontend/`), SQLite schema
-v30 → v31. One possible new dependency, for reading free space (D9): only if the standard
-library and the crates already in the lock file cannot do it without `unsafe` in this
+v30 → v31. One new dependency, `fs4`, for reading free space (D9): neither the standard library
+nor a crate already in the lock file does it on every platform without `unsafe` in this
 workspace. Image downloads use `musaic-net`'s public-HTTPS path; tests use the stub and
 replay transports and generated music. Decisions D1–D15 are in [research.md](research.md);
 records and tables in [data-model.md](data-model.md); operations and wire shapes in
@@ -43,10 +43,10 @@ when.
 
 ## Slices (each leaves the workspace green)
 
-1. **Storage and plumbing** — v31 migration and fixture `v30-*.db`: a `rule` on
-   `automation_runs`, one run per scan and rule, outcomes and reasons for covers; `owed` and
-   the open-list queries filter by rule; spec 020's behaviour unchanged (its tests pass
-   untouched). `CoverRuleChanged` event.
+1. **Storage and plumbing** — v31 migration and fixture `v30-*.db`: the tables
+   `cover_runs` and `cover_run_albums`, one cover run per scan; spec 020's
+   tables and behaviour unchanged. A scan can owe a cover run. `CoverRuleChanged`
+   event.
 2. **Consent** — the consent module made generic over a rule and file name;
    `<config dir>/cover-rule.json`; operations status, preview, activate, pause, resume,
    deactivate; lapses; routes and inventory rows.
@@ -76,5 +76,5 @@ when.
   must be exact for every layout the reader accepts, or the album does not qualify (D5).
 - Free space is a moment's reading; the write can still fail for lack of space. That ends as
   a partly done album, reconciled like any crash.
-- A run and the release rule's run share one thread; a long cover run must yield between
-  albums so an owed release run is not starved.
+- Lists are prepared on the after-scan thread, one album a pass; an approved run has a
+  thread of its own, so neither a scan's lookups nor the writes stall the other.

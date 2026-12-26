@@ -2,20 +2,39 @@
 
 ## Schema v31 (`musaic-db`)
 
-- `automation_runs.rule TEXT NOT NULL DEFAULT 'confirm-unique-release'`; uniqueness of
-  `scan_id` becomes `(scan_id, rule)`.
-- Run states for the cover rule: `owed` (list to prepare), `evaluating` (preparing),
-  `awaiting_approval`, `running`, `done`, `skipped`, `cancelled`, `interrupted`.
-- `automation_decisions.outcome` gains: `eligible`, `written`, `left_out`, `partly_done`,
-  `restored`, `partly_restored`; existing `gone`, `could_not_evaluate`, `changed`,
-  `excluded` are reused.
-- Reasons (text, checked list): `not_confirmed`, `no_release_id`, `image_unavailable`,
-  `image_invalid`, `image_changed`, `embedded_art`, `cover_file_present`, `unreadable`,
-  `not_writable`, `same_file`, `layout_unsupported`, `held`, `missing`, `checks_unfinished`,
-  `insufficient_recovery_capacity`, `space_unknown`, `content_changed`, `release_changed`,
-  `consent_ended`, `offline`, `io`.
-- Fixture `rust/testdata/db/v30-*.db` written by a v30 build before the constant is raised.
-- Rename moves decisions; a merged-away album's undecided decision ends `gone` (as v30).
+Two new tables; spec 020's are not touched and the migration only creates.
+
+`cover_runs`: `id`; `kind` (`scan` | `asked`); `scan_id` (unique, `ON DELETE
+SET NULL`, so a waiting list outlives its trimmed scan record); `scope` (for
+`asked`: `library`, `scan:<id>` or `albums`); `consent_id`; `library_path`;
+`library_epoch`; `state`; `reason` (only with `skipped`: `lapsed`, `scan_gone`,
+`no_albums`, `paused`); `created_at`, `updated_at`, `ended_at`; `refreshed`.
+
+`cover_run_albums`: `run_id` (cascade), `position`, `album_id` (nullable, `ON
+UPDATE CASCADE ON DELETE SET NULL`), `artist`, `title`, `outcome` (null while
+pending), `reason`, `release_mbid`, `image_sha256`, `facts` (per-track facts as
+JSON with bare file names), `tries`, `decided_at`; unique by run and position
+and by run and album. No row holds a filesystem path.
+
+- Run states: `owed` (list to prepare), `evaluating` (preparing),
+  `awaiting_approval`, `running`, `done`, `skipped`, `cancelled`,
+  `interrupted`. Nothing leaves `done`, `skipped`, `cancelled`, `interrupted`.
+- Album outcomes: `eligible`, `left_out`, `written`, `partly_done`, `restored`,
+  `partly_restored`, `gone`.
+- Reasons (checked list): `not_confirmed`, `no_release_id`,
+  `image_unavailable`, `image_invalid`, `image_changed`, `embedded_art`,
+  `cover_file_present`, `unreadable`, `not_writable`, `same_file`,
+  `layout_unsupported`, `held`, `missing`, `checks_unfinished`,
+  `insufficient_recovery_capacity`, `insufficient_library_capacity`,
+  `space_unknown`, `content_changed`, `release_changed`, `consent_ended`,
+  `offline`, `io`, `stopped`, `interrupted`, `paused`.
+- The database holds owed runs and lists not yet approved; from the approval
+  on, the record under `cover-runs/` is the authority. Finished runs are dropped
+  90 days after they ended.
+- A rename moves the listed album; a removed or merged-away album's undecided
+  row ends `gone`.
+- Fixture `rust/testdata/db/v30-rules.db`, written by a v30 build before the
+  constant was raised.
 
 ## Files in the config dir
 
@@ -24,9 +43,9 @@
 | `cover-rule.json` | the consent: state, consent id, library path and epoch, rule id, version, digest, lapse reason |
 | `cover-images/<sha256>.jpg` | a verified, converted front image |
 | `cover-runs/<run id>.json` | the list's members as approved, each album's state, each file's state and digests |
-| `cover-runs/<run id>/<album id>/<n>.lead` | a track's bytes before its audio |
+| `cover-runs/<run id>/<album n>/<track n>.lead` | a track's bytes before its audio, named by position (a rename changes the album id) |
 
-## Cover list member (in the run's decision row and the record)
+## Cover list member (in the run's album row and the record)
 
 `album_id`, `release_id`, `image_sha256`, `image_bytes`, per track: file name, length,
 content fingerprint, whole-file SHA-256, lead length; `space_needed` (recovery, library).
@@ -39,3 +58,14 @@ digest and track fingerprints, in order. An approval names it.
 ## Recovery record states
 
 `intact` → `used` (restored) or `discarded`; `damaged` when its own digest fails.
+
+Per file: `pending`, `recovery_kept`, `staged`, `written`, `different`; for a
+restore `restoring`, `restored`, `left_edited`, `left_missing`. The digest the
+file will have is recorded as `staged` before it replaces the original.
+
+The record also keeps each album's own state: `pending`, `writing`, `written`,
+`not_written`, `partly_done`, `restoring`, `restored`, `partly_restored`, `kept`.
+`writing`, `partly_done` and `restoring` hold the album. A recovery is damaged when
+a track's kept lead is gone or its digest is not the recorded one; the record
+file carries no digest of its own, and one that cannot be read is left in place
+and reported.

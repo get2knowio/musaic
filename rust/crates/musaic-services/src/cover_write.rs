@@ -1,0 +1,483 @@
+//! Writing one album's cover, reading back what was done and putting it back
+//! byte for byte (spec 021). Each step is recorded before the next, so that
+//! after any stop a file is the one before, the one written, or neither.
+
+use std::io;
+use std::path::Path;
+
+use musaic_db::cover_runs::Reason;
+use musaic_events::context::with_bulk_run;
+use musaic_events::{Bus, Event};
+use musaic_scan::TrackOrder;
+use musaic_tags::add_picture::{self, AddError};
+use musaic_tags::lead::read_lead;
+use rusqlite::Connection;
+use sha2::{Digest, Sha256};
+
+use crate::album_save::refresh_album_row;
+use crate::cover_eligibility::{TrackFacts, is_cover_file, read_track};
+use crate::cover_record::{
+    AlbumRecord, AlbumState, CoverStore, FileState, RecoveryError, RunRecord, SidecarRecord, sha256,
+};
+use crate::cover_sidecar::{self, SidecarError};
+use crate::error::OpError;
+
+const LOG: &str = "musaic.cover_runs";
+
+/// What was approved for one album.
+#[derive(Debug, Clone, Copy)]
+pub struct AlbumToWrite<'a> {
+    pub album_id: &'a str,
+    pub path: &'a str,
+    pub title: &'a str,
+    pub artist: &'a str,
+    pub release_id: &'a str,
+    pub tracks: &'a [TrackFacts],
+    pub image: &'a [u8],
+}
+
+/// The recorded points a write or a restore passes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Point {
+    RecoveryKept,
+    BeforeStage(usize),
+    Staged(usize),
+    /// The new file's digest is recorded.
+    Recorded(usize),
+    Renamed(usize),
+    TracksDone,
+    SidecarDone,
+    Restored(usize),
+}
+
+/// A test's way to stop as a dead process would.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flow {
+    Continue,
+    Stop,
+}
+
+pub type Hook<'a> = Option<&'a dyn Fn(Point) -> Flow>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteOutcome {
+    Written,
+    NotWritten(Reason),
+    PartlyDone(Reason),
+    /// The hook stopped it; the record is as a dead process would leave it.
+    Stopped,
+}
+
+enum Halt {
+    Refused(Reason),
+    Stopped,
+}
+
+impl From<Reason> for Halt {
+    fn from(reason: Reason) -> Self {
+        Halt::Refused(reason)
+    }
+}
+
+fn at(hook: Hook<'_>, point: Point) -> Result<(), Halt> {
+    match hook.map(|h| h(point)) {
+        Some(Flow::Stop) => Err(Halt::Stopped),
+        _ => Ok(()),
+    }
+}
+
+fn io_reason(e: &io::Error) -> Reason {
+    match e.kind() {
+        io::ErrorKind::PermissionDenied
+        | io::ErrorKind::ReadOnlyFilesystem
+        | io::ErrorKind::AlreadyExists => Reason::NotWritable,
+        io::ErrorKind::StorageFull => Reason::InsufficientLibraryCapacity,
+        io::ErrorKind::NotFound => Reason::ContentChanged,
+        _ => Reason::Io,
+    }
+}
+
+fn add_reason(e: &AddError) -> Reason {
+    match e {
+        AddError::HasArt => Reason::EmbeddedArt,
+        AddError::Unsupported(_) => Reason::LayoutUnsupported,
+        AddError::Changed => Reason::ContentChanged,
+        AddError::Linked => Reason::SameFile,
+        AddError::TooLarge => Reason::ImageInvalid,
+        AddError::Io(e) => io_reason(e),
+    }
+}
+
+fn save(store: &CoverStore, record: &RunRecord) -> Result<(), Halt> {
+    store.save(record).map_err(|e| {
+        musaic_log::error(LOG, &format!("Could not write a cover run record: {e}"));
+        Halt::Refused(Reason::Io)
+    })
+}
+
+/// The digest of the file at `path`; `None` when there is none.
+fn digest(path: &Path) -> Option<String> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut sha = Sha256::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        match io::Read::read(&mut file, &mut buffer).ok()? {
+            0 => break,
+            n => sha.update(&buffer[..n]),
+        }
+    }
+    Some(sha.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// The names of the folder's tracks and whether it has a cover image.
+fn folder(dir: &Path) -> Result<(Vec<String>, bool), Reason> {
+    let mut tracks = Vec::new();
+    let mut cover = false;
+    for entry in std::fs::read_dir(dir).map_err(|_| Reason::Unreadable)? {
+        let entry = entry.map_err(|_| Reason::Unreadable)?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        cover |= is_cover_file(&name);
+        if !name.starts_with("._")
+            && name.to_ascii_lowercase().ends_with(".flac")
+            && !entry.path().is_dir()
+        {
+            tracks.push(name);
+        }
+    }
+    tracks.sort();
+    Ok((tracks, cover))
+}
+
+/// Check every track against what was approved and keep its lead, before
+/// anything is written.
+fn keep_recovery(store: &CoverStore, record: &mut RunRecord, a: usize) -> Result<(), Halt> {
+    let dir = Path::new(&record.albums[a].path).to_path_buf();
+    let (names, cover) = folder(&dir)?;
+    if cover {
+        return Err(Reason::CoverFilePresent.into());
+    }
+    let mut listed: Vec<&str> = record.albums[a]
+        .files
+        .iter()
+        .map(|f| f.name.as_str())
+        .collect();
+    listed.sort_unstable();
+    if names != listed {
+        return Err(Reason::ContentChanged.into());
+    }
+    let run_id = record.run_id.clone();
+    for (i, file) in record.albums[a].files.iter_mut().enumerate() {
+        let path = dir.join(&file.name);
+        if read_track(&path, file.name.clone())? != file.facts() {
+            return Err(Reason::ContentChanged.into());
+        }
+        let lead = read_lead(&path).map_err(|_| Reason::ContentChanged)?;
+        let kept = store.keep_lead(&run_id, a, i, &lead.bytes).map_err(|e| {
+            musaic_log::error(LOG, &format!("Could not keep recovery information: {e}"));
+            Reason::Io
+        })?;
+        file.lead_sha256 = Some(kept);
+        file.state = FileState::RecoveryKept;
+    }
+    save(store, record)
+}
+
+fn carry_out(
+    store: &CoverStore,
+    record: &mut RunRecord,
+    a: usize,
+    image: &[u8],
+    hook: Hook<'_>,
+) -> Result<(), Halt> {
+    if sha256(image) != record.albums[a].image_sha256 {
+        return Err(Reason::ImageChanged.into());
+    }
+    keep_recovery(store, record, a)?;
+    at(hook, Point::RecoveryKept)?;
+    let dir = Path::new(&record.albums[a].path).to_path_buf();
+    for i in 0..record.albums[a].files.len() {
+        at(hook, Point::BeforeStage(i))?;
+        let file = &record.albums[a].files[i];
+        let path = dir.join(&file.name);
+        let staged = add_picture::stage(&path, &file.sha256, image).map_err(|e| add_reason(&e))?;
+        at(hook, Point::Staged(i))?;
+        let after = staged.sha256().to_string();
+        let album = &mut record.albums[a];
+        album.warnings.extend_from_slice(staged.warnings());
+        album.files[i].after_sha256 = Some(after.clone());
+        album.files[i].state = FileState::Staged;
+        save(store, record)?;
+        at(hook, Point::Recorded(i))?;
+        add_picture::commit(staged).map_err(|e| add_reason(&e))?;
+        at(hook, Point::Renamed(i))?;
+        if digest(&path).as_deref() != Some(after.as_str()) {
+            record.albums[a].files[i].state = FileState::Different;
+            return Err(Reason::Io.into());
+        }
+        record.albums[a].files[i].state = FileState::Written;
+        save(store, record)?;
+    }
+    at(hook, Point::TracksDone)?;
+    record.albums[a].sidecar = Some(SidecarRecord {
+        name: "cover.jpg".into(),
+        sha256: record.albums[a].image_sha256.clone(),
+        state: FileState::Staged,
+    });
+    save(store, record)?;
+    let created = cover_sidecar::create(&dir, image);
+    let sidecar = &mut record.albums[a].sidecar;
+    match created {
+        Ok(name) => {
+            if let Some(s) = sidecar {
+                s.name = name;
+                s.state = FileState::Written;
+            }
+        }
+        Err(e) => {
+            // Whatever is there is not this run's.
+            *sidecar = None;
+            return Err(match e {
+                SidecarError::Present => Reason::CoverFilePresent,
+                SidecarError::Io(e) => io_reason(&e),
+            }
+            .into());
+        }
+    }
+    save(store, record)?;
+    at(hook, Point::SidecarDone)
+}
+
+/// Write the cover of the record's album at `a`: every lead kept first, then
+/// one file at a time, the sidecar last. It stops at the first refusal.
+pub fn write_album(
+    store: &CoverStore,
+    record: &mut RunRecord,
+    a: usize,
+    image: &[u8],
+    hook: Hook<'_>,
+) -> WriteOutcome {
+    record.albums[a].state = AlbumState::Writing;
+    // Nothing is written that the record does not say may be.
+    let result = save(store, record).and_then(|()| carry_out(store, record, a, image, hook));
+    let outcome = match result {
+        Ok(()) => WriteOutcome::Written,
+        Err(Halt::Stopped) => return WriteOutcome::Stopped,
+        Err(Halt::Refused(reason)) => {
+            let wrote = record.albums[a]
+                .files
+                .iter()
+                .any(|f| matches!(f.state, FileState::Written | FileState::Different));
+            if wrote {
+                WriteOutcome::PartlyDone(reason)
+            } else {
+                WriteOutcome::NotWritten(reason)
+            }
+        }
+    };
+    let album = &mut record.albums[a];
+    (album.state, album.reason) = match outcome {
+        WriteOutcome::NotWritten(r) => (AlbumState::NotWritten, Some(r.as_str().to_string())),
+        WriteOutcome::PartlyDone(r) => (AlbumState::PartlyDone, Some(r.as_str().to_string())),
+        _ => (AlbumState::Written, None),
+    };
+    // A failure here leaves the state at Writing on disk, which holds the
+    // album until it is read back.
+    let _ = save(store, record);
+    outcome
+}
+
+/// What a file is now, against what was recorded for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Found {
+    Written,
+    NotWritten,
+    Different,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Seen {
+    pub files: Vec<(String, Found)>,
+    pub sidecar: Option<Found>,
+}
+
+/// Read back what was done to an album. Nothing is written.
+pub fn inspect(album: &AlbumRecord) -> Seen {
+    let dir = Path::new(&album.path);
+    let files = album
+        .files
+        .iter()
+        .map(|f| {
+            let now = digest(&dir.join(&f.name));
+            let found = if now.is_some() && now == f.after_sha256 {
+                Found::Written
+            } else if now.as_deref() == Some(f.sha256.as_str()) {
+                Found::NotWritten
+            } else {
+                Found::Different
+            };
+            (f.name.clone(), found)
+        })
+        .collect();
+    let sidecar = album
+        .sidecar
+        .as_ref()
+        .map(|s| match digest(&dir.join(&s.name)) {
+            Some(now) if now == s.sha256 => Found::Written,
+            None => Found::NotWritten,
+            Some(_) => Found::Different,
+        });
+    Seen { files, sidecar }
+}
+
+/// What a restore did with one file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileRestore {
+    /// As it was before the write.
+    Restored,
+    LeftEdited,
+    LeftMissing,
+    RecoveryDamaged,
+    /// Left as it is because of another file.
+    Untouched,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Restored {
+    pub files: Vec<(String, FileRestore)>,
+    pub sidecar: Option<FileRestore>,
+    /// Recovery information is damaged, so nothing was restored.
+    pub damaged: bool,
+}
+
+/// Put the album at `a` back to what it was. A file changed since the write is
+/// left as it is; with any needed recovery information damaged, nothing is
+/// written at all.
+pub fn restore_album(
+    store: &CoverStore,
+    record: &mut RunRecord,
+    a: usize,
+    hook: Hook<'_>,
+) -> io::Result<Restored> {
+    let dir = Path::new(&record.albums[a].path).to_path_buf();
+    let mut out = Restored::default();
+    // Decide, and read every lead needed, before the first write.
+    let mut wanted = Vec::new();
+    for (i, file) in record.albums[a].files.iter().enumerate() {
+        let now = digest(&dir.join(&file.name));
+        let found = match &now {
+            None => FileRestore::LeftMissing,
+            Some(now) if *now == file.sha256 => FileRestore::Restored,
+            Some(now) if Some(now) == file.after_sha256.as_ref() => {
+                let expected = file.lead_sha256.as_deref().unwrap_or_default();
+                match store.lead(&record.run_id, a, i, expected) {
+                    Ok(lead) => {
+                        wanted.push((i, now.clone(), lead));
+                        FileRestore::Restored
+                    }
+                    Err(RecoveryError::Damaged) => {
+                        out.damaged = true;
+                        FileRestore::RecoveryDamaged
+                    }
+                    Err(RecoveryError::Io(e)) => return Err(e),
+                }
+            }
+            Some(_) => FileRestore::LeftEdited,
+        };
+        out.files.push((file.name.clone(), found));
+    }
+    if out.damaged {
+        for (i, _, _) in wanted {
+            out.files[i].1 = FileRestore::Untouched;
+        }
+        return Ok(out);
+    }
+    record.albums[a].state = AlbumState::Restoring;
+    store.save(record)?;
+    for (i, now, lead) in wanted {
+        let path = dir.join(&record.albums[a].files[i].name);
+        record.albums[a].files[i].state = FileState::Restoring;
+        store.save(record)?;
+        match add_picture::stage_lead(&path, &now, &lead) {
+            Ok(staged) if staged.sha256() == record.albums[a].files[i].sha256 => {
+                match add_picture::commit(staged) {
+                    Ok(()) => {}
+                    Err(AddError::Changed) => out.files[i].1 = FileRestore::LeftEdited,
+                    Err(AddError::Io(e)) => return Err(e),
+                    Err(e) => return Err(io::Error::other(e)),
+                }
+            }
+            // The audio is not what the lead was kept for.
+            Ok(_) | Err(AddError::Changed) => out.files[i].1 = FileRestore::LeftEdited,
+            Err(AddError::Io(e)) => return Err(e),
+            Err(e) => return Err(io::Error::other(e)),
+        }
+        if hook.is_some_and(|h| h(Point::Restored(i)) == Flow::Stop) {
+            return Ok(out);
+        }
+    }
+    if let Some(sidecar) = &record.albums[a].sidecar {
+        let path = dir.join(&sidecar.name);
+        out.sidecar = Some(match digest(&path) {
+            Some(now) if now == sidecar.sha256 => {
+                std::fs::remove_file(&path)?;
+                FileRestore::Restored
+            }
+            Some(_) => FileRestore::LeftEdited,
+            // Gone is what a restore makes it, unless it cannot be read.
+            None if path.exists() => FileRestore::LeftEdited,
+            None => FileRestore::Restored,
+        });
+    }
+    let album = &mut record.albums[a];
+    for (file, (_, result)) in album.files.iter_mut().zip(&out.files) {
+        file.state = match result {
+            FileRestore::Restored => FileState::Restored,
+            FileRestore::LeftMissing => FileState::LeftMissing,
+            _ => FileState::LeftEdited,
+        };
+    }
+    if let (Some(s), Some(result)) = (&mut album.sidecar, out.sidecar) {
+        s.state = match result {
+            FileRestore::Restored => FileState::Restored,
+            _ => FileState::LeftEdited,
+        };
+    }
+    let whole = out
+        .files
+        .iter()
+        .map(|(_, r)| *r)
+        .chain(out.sidecar)
+        .all(|r| r == FileRestore::Restored);
+    album.state = if whole {
+        AlbumState::Restored
+    } else {
+        AlbumState::PartlyRestored
+    };
+    store.save(record)?;
+    Ok(out)
+}
+
+/// After a write or a restore: store what the folder holds now, and say that
+/// the tags and the cover may have changed.
+pub fn refresh_album(
+    conn: &mut Connection,
+    bus: &Bus,
+    library_dir: Option<&str>,
+    track_order: TrackOrder,
+    now: &str,
+    album_id: &str,
+    dir: &Path,
+) -> Result<(), OpError> {
+    let refreshed = refresh_album_row(conn, library_dir, track_order, now, album_id, dir);
+    // The files changed whether or not the row could be written.
+    with_bulk_run(|| {
+        bus.publish(&Event::AlbumTagsChanged {
+            album_id: album_id.to_string(),
+            fields: Vec::new(),
+        });
+        bus.publish(&Event::AlbumCoverChanged {
+            album_id: album_id.to_string(),
+        });
+    });
+    refreshed
+}

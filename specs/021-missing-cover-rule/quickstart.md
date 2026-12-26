@@ -17,7 +17,8 @@ and image answers (`--network replay`); never a real library, never a live reque
    left with its edit and named; the others match step 1.
 7. Pause during a 20-album list: no later album starts. Kill the process after a track:
    restart shows the album partly done with each file's state; nothing is written again.
-8. Set the recovery space reading to zero (test seam): nothing is written.
+8. Set the recovery space reading to zero (test seam, automated tests only): nothing is
+   written.
 9. Manual mode: the rule is unavailable; Assisted cover approval for one album works as
    before.
 10. Keyboard only, visible focus, 200% text, status announcements, at 720 × 480 and

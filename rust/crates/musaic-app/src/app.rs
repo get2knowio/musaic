@@ -597,6 +597,7 @@ impl AppBuilder {
             checks_online,
             review_revision: std::sync::Mutex::new(0),
             automation: Default::default(),
+            covers: Default::default(),
             research_choice: Default::default(),
             dispatcher: Default::default(),
             research_previews: std::sync::Mutex::default(),
@@ -695,6 +696,7 @@ impl AppBuilder {
         crate::automation::wire(&state);
         // A consent the database or folder no longer matches lapses now.
         crate::automation::check(&state);
+        crate::covers::check(&state);
         crate::agent::start_expiry_ticker(&state);
         if self.check_sweep {
             state.start_check_sweep(
@@ -834,6 +836,8 @@ pub struct AppInner {
     pub(crate) saves: Arc<SaveStore>,
     /// The consent to the automation rule (spec 020).
     pub(crate) automation: crate::automation::Choice,
+    /// The consent to the cover rule (spec 021).
+    pub(crate) covers: crate::covers::Choice,
     /// The consent to research after scans (spec 019).
     pub(crate) research_choice: crate::research_after_scan::Choice,
     /// What sends what scans owe.

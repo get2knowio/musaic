@@ -520,3 +520,32 @@ fn picture_with_zero_declared_data_opens_with_no_image() {
     let f = open(&flac_with_picture_block(&picture_body(0, b""))).expect("opens");
     assert_eq!(f.pictures()[0].data, b"");
 }
+
+// ---------- strict conversion (spec 021) ----------
+
+#[test]
+fn strict_conversion_returns_an_error_where_the_usual_one_returns_the_input() {
+    let junk = b"not an image at all";
+    assert_eq!(musaic_tags::normalize_to_jpeg(junk, 95), junk);
+    assert!(musaic_tags::cover::to_jpeg_strict(junk, 95).is_err());
+
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(8, 8, image::Rgb([200, 10, 10]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let jpeg = musaic_tags::cover::to_jpeg_strict(png.get_ref(), 95).unwrap();
+    assert!(jpeg.starts_with(&[0xFF, 0xD8]));
+    assert_eq!(jpeg, musaic_tags::normalize_to_jpeg(png.get_ref(), 95));
+    // A truncated picture is refused, not padded with grey.
+    assert!(musaic_tags::cover::to_jpeg_strict(&jpeg[..jpeg.len() / 2], 95).is_err());
+}
+
+#[test]
+fn a_jpeg_too_large_for_a_picture_block_is_refused() {
+    use musaic_tags::cover::{fits_picture_block, front_picture_block};
+    let small = front_picture_block(vec![1; 10]);
+    let overhead = small.len() - 10;
+    let largest = musaic_tags::flac::MAX_BLOCK_SIZE - overhead;
+    assert!(fits_picture_block(largest));
+    assert!(!fits_picture_block(largest + 1));
+}

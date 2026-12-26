@@ -8,6 +8,7 @@ pub mod apply;
 pub mod automation;
 pub mod batches;
 pub mod checks;
+pub mod cover_rule;
 pub mod editions;
 pub mod fixes;
 pub(crate) mod image;
@@ -87,7 +88,9 @@ fn refusal_keys(details: &Details) -> Map<String, Value> {
         Details::BatchBusy => json!({"reason": "batch_busy"}),
         Details::ScanRunning => json!({"reason": "scan_running"}),
         Details::SharedFolder => json!({"reason": "shared_folder"}),
-        Details::Automation { reason } => json!({ "reason": reason }),
+        Details::Automation { reason } | Details::CoverRule { reason } => {
+            json!({ "reason": reason })
+        }
         Details::Refusal(_) | Details::ExistingJob { .. } | Details::OpenFindings { .. } => {
             json!({})
         }
