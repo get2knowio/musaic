@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 
 use invented::{Flac, odd_layouts};
 use musaic_tags::FlacFile;
-use musaic_tags::add_picture::{AddError, commit, stage};
 #[cfg(unix)]
 use musaic_tags::add_picture::stage_lead;
+use musaic_tags::add_picture::{AddError, commit, stage};
 use musaic_tags::cover::front_picture_block;
 use musaic_tags::lead::{Lead, read_lead};
 use sha2::{Digest, Sha256};
