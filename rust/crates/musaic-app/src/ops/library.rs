@@ -143,6 +143,8 @@ impl Library<'_> {
             self.app.0.editions.clear();
             self.app.0.batches.clear();
         }
+        // Still under the guard, so no scan runs before the pause is written.
+        crate::research_after_scan::check(self.app);
         Ok(choice)
     }
 

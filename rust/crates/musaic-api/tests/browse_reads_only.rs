@@ -118,6 +118,8 @@ async fn looking_at_every_album_changes_nothing() {
         "/api/scan/summary".to_owned(),
         "/api/scan/records".to_owned(),
         format!("/api/scan/records/{scan_id}/albums?kind=new"),
+        // Spec 019: the research preference's status.
+        "/api/research/after-scan".to_owned(),
     ] {
         let r = call(&app, "GET", &path, None).await;
         assert_eq!(r.status, 200, "{path}: {}", r.text());

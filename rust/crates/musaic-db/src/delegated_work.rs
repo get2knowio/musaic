@@ -266,7 +266,9 @@ pub struct DesktopItem {
     /// How the latest attempt ended, when one did.
     pub last_ended: Option<String>,
     /// The origin of the item's batch.
-    pub batch_origin: Option<String>,
+    pub batch_origin: Option<BatchOrigin>,
+    /// The scan of an after-scan batch.
+    pub scan_id: Option<String>,
 }
 
 /// What both desktop lists read of an item, in one statement.
@@ -274,7 +276,7 @@ const DESKTOP_SELECT: &str = "SELECT w.*, p.name AS holder_name, a.last_heartbea
             a.started_at AS claimed_at, json_extract(r.result_json, '$.outcome') AS outcome,
             (SELECT e.terminal_reason FROM work_attempts e WHERE e.work_id=w.id
               ORDER BY e.generation DESC LIMIT 1) AS last_ended,
-            b.origin AS batch_origin
+            b.origin AS batch_origin, b.scan_id AS batch_scan
      FROM delegated_work w
      LEFT JOIN agent_pairings p ON p.id=w.principal_id AND w.state IN ('claimed','running')
      LEFT JOIN work_attempts a ON a.work_id=w.id AND a.generation=w.claim_generation
@@ -283,6 +285,11 @@ const DESKTOP_SELECT: &str = "SELECT w.*, p.name AS holder_name, a.last_heartbea
      LEFT JOIN work_batches b ON b.id=w.batch_id";
 
 fn desktop_item(r: &Row<'_>) -> rusqlite::Result<DesktopItem> {
+    let scan_id: Option<String> = r.get("batch_scan")?;
+    let batch_origin = r
+        .get::<_, Option<String>>("batch_origin")?
+        .map(|o| read_origin(0, &o, scan_id.as_deref()))
+        .transpose()?;
     Ok(DesktopItem {
         row: work(r)?,
         holder: r.get("holder_name")?,
@@ -290,7 +297,8 @@ fn desktop_item(r: &Row<'_>) -> rusqlite::Result<DesktopItem> {
         claimed_at: r.get("claimed_at")?,
         outcome: r.get("outcome")?,
         last_ended: r.get("last_ended")?,
-        batch_origin: r.get("batch_origin")?,
+        batch_origin,
+        scan_id,
     })
 }
 
@@ -430,6 +438,8 @@ pub enum BatchOrigin {
     FixAll,
     /// Research all unresolved albums (spec 015).
     ResearchAll,
+    /// The research after a scan (spec 019).
+    AfterScan,
 }
 
 impl BatchOrigin {
@@ -437,15 +447,44 @@ impl BatchOrigin {
         match self {
             Self::FixAll => "fix_all",
             Self::ResearchAll => "research_all",
+            Self::AfterScan => "after_scan",
         }
     }
 
-    fn parse(s: &str) -> Self {
-        match s {
-            "research_all" => Self::ResearchAll,
-            _ => Self::FixAll,
+    /// The value of the `origin` column: a batch of a scan is told apart by
+    /// its `scan_id` (`research_v29.sql`).
+    fn stored(self) -> &'static str {
+        match self {
+            Self::FixAll => "fix_all",
+            Self::ResearchAll | Self::AfterScan => "research_all",
         }
     }
+
+    /// What the two columns say; `None` for an origin this build does not
+    /// know.
+    fn parse(origin: &str, scan_id: Option<&str>) -> Option<Self> {
+        match (origin, scan_id) {
+            (_, Some(_)) => Some(Self::AfterScan),
+            ("fix_all", None) => Some(Self::FixAll),
+            ("research_all", None) => Some(Self::ResearchAll),
+            _ => None,
+        }
+    }
+}
+
+/// [`BatchOrigin::parse`] for a row being read.
+fn read_origin(
+    column: usize,
+    origin: &str,
+    scan_id: Option<&str>,
+) -> rusqlite::Result<BatchOrigin> {
+    BatchOrigin::parse(origin, scan_id).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            column,
+            rusqlite::types::Type::Text,
+            format!("unknown batch origin {origin:?}").into(),
+        )
+    })
 }
 
 /// The bulk run a request belongs to: its `work_batches` row is created by
@@ -457,6 +496,8 @@ pub struct NewBatch<'a> {
     pub origin: BatchOrigin,
     /// The check of a [`BatchOrigin::FixAll`] batch.
     pub check_id: Option<&'a str>,
+    /// The scan of a [`BatchOrigin::AfterScan`] batch.
+    pub scan_id: Option<&'a str>,
     /// When the run started, ms.
     pub started_at: i64,
 }
@@ -495,14 +536,15 @@ pub fn enqueue_batched(
 /// epoch is refused.
 fn insert_batch(tx: &Transaction<'_>, epoch: &str, batch: &NewBatch<'_>) -> Result<()> {
     tx.execute(
-        "INSERT OR IGNORE INTO work_batches(id,library_epoch,check_id,started_at,origin)
-         VALUES (?1,?2,?3,?4,?5)",
+        "INSERT OR IGNORE INTO work_batches(id,library_epoch,check_id,started_at,origin,scan_id)
+         VALUES (?1,?2,?3,?4,?5,?6)",
         params![
             batch.id,
             epoch,
             batch.check_id.unwrap_or(""),
             batch.started_at,
-            batch.origin.as_str()
+            batch.origin.stored(),
+            batch.scan_id
         ],
     )?;
     let owner: String = tx.query_row(
@@ -537,6 +579,7 @@ pub fn enqueue_new(
     batch: &NewBatch<'_>,
     expected_epoch: &str,
     attempt_digest: Option<&str>,
+    question_digest: Option<&str>,
     now: i64,
 ) -> Result<Inserted> {
     let tx = immediate(conn)?;
@@ -556,6 +599,117 @@ pub fn enqueue_new(
         return Ok(Inserted::AlreadyRequested);
     }
     insert_batch(&tx, &epoch, batch)?;
+    insert_queued(&tx, &epoch, item, batch.id, attempt_digest, now)?;
+    if let Some(digest) = question_digest {
+        set_question_digest(&tx, item.id, digest)?;
+    }
+    tx.commit()?;
+    Ok(Inserted::Queued)
+}
+
+/// The digests a request of a scan's research is made and compared by.
+#[derive(Clone, Copy, Debug)]
+pub struct Digests<'a> {
+    /// The album's facts and rejected groups.
+    pub attempt: Option<&'a str>,
+    /// Those and the stored match.
+    pub question: &'a str,
+}
+
+/// What [`enqueue_once`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Once {
+    Queued,
+    /// The batch has asked this album this kind already: a restarted run.
+    ThisBatch,
+    /// The question was asked before, or a request for it is open.
+    AlreadyAsked,
+    /// The library is not the one of `epoch` any more.
+    OtherEpoch,
+    /// The scan has no owed row any more.
+    NotOwed,
+}
+
+/// One request of the research after a scan, in its own immediate
+/// transaction, which also raises the scan's `queued` count. `batch` names
+/// the scan. Nothing is written unless the answer is [`Once::Queued`].
+///
+/// The question (album and kind) is not asked when a request of it was made
+/// from the same inputs, in any state and any epoch: by `question_digest`, or
+/// by `attempt_digest` where a request has none. Nor while a request of the
+/// kind (for metadata, of either metadata kind) is open.
+pub fn enqueue_once(
+    conn: &Connection,
+    item: &NewWork<'_>,
+    batch: &NewBatch<'_>,
+    expected_epoch: &str,
+    digests: Digests<'_>,
+    now: i64,
+) -> Result<Once> {
+    let tx = immediate(conn)?;
+    let epoch = epoch(&tx)?;
+    if epoch != expected_epoch {
+        return Ok(Once::OtherEpoch);
+    }
+    let exists = |sql: &str, params: &[&dyn rusqlite::ToSql]| -> Result<bool> {
+        Ok(tx.query_row(&format!("SELECT EXISTS({sql})"), params, |r| r.get(0))?)
+    };
+    let Some(scan_id) = batch.scan_id else {
+        return Ok(Once::NotOwed);
+    };
+    if !exists(
+        "SELECT 1 FROM scan_dispatches WHERE scan_id=?1 AND state='owed'",
+        &[&scan_id],
+    )? {
+        return Ok(Once::NotOwed);
+    }
+    if exists(
+        "SELECT 1 FROM delegated_work WHERE album_id=?1 AND kind=?2 AND batch_id=?3",
+        &[&item.album_id, &item.kind, &batch.id],
+    )? {
+        return Ok(Once::ThisBatch);
+    }
+    let asked = exists(
+        "SELECT 1 FROM delegated_work WHERE album_id=?1 AND kind=?2
+           AND (question_digest=?3 OR (question_digest IS NULL AND attempt_digest=?4))",
+        &[
+            &item.album_id,
+            &item.kind,
+            &digests.question,
+            &digests.attempt,
+        ],
+    )?;
+    let open = exists(
+        &format!(
+            "SELECT 1 FROM delegated_work WHERE library_epoch=?1 AND album_id=?2
+               AND (kind=?3 OR (kind LIKE 'metadata.%' AND ?3 LIKE 'metadata.%'))
+               AND state IN {UNRESOLVED}"
+        ),
+        &[&epoch, &item.album_id, &item.kind],
+    )?;
+    if asked || open {
+        return Ok(Once::AlreadyAsked);
+    }
+    insert_batch(&tx, &epoch, batch)?;
+    insert_queued(&tx, &epoch, item, batch.id, digests.attempt, now)?;
+    set_question_digest(&tx, item.id, digests.question)?;
+    let at = crate::backup::iso_seconds(
+        std::time::UNIX_EPOCH + std::time::Duration::from_millis(now.max(0) as u64),
+    );
+    crate::scan_dispatches::add_queued(&tx, scan_id, &at)?;
+    tx.commit()?;
+    Ok(Once::Queued)
+}
+
+/// One queued request of a bulk run, with its audit, outbox and event rows.
+fn insert_queued(
+    tx: &Transaction<'_>,
+    epoch: &str,
+    item: &NewWork<'_>,
+    batch_id: &str,
+    attempt_digest: Option<&str>,
+    now: i64,
+) -> Result<()> {
     tx.execute(
         "INSERT INTO delegated_work
            (id,group_id,kind,album_id,library_epoch,base_revision,state,input_json,input_digest,
@@ -572,13 +726,53 @@ pub fn enqueue_new(
             item.input_digest,
             now,
             item.max_attempts,
-            batch.id,
+            batch_id,
             attempt_digest
         ],
     )?;
-    record_change(&tx, &epoch, Some(item.id), None, "queued", now)?;
+    record_change(tx, epoch, Some(item.id), None, "queued", now)?;
+    Ok(())
+}
+
+/// Cancel the queued requests of the current epoch that were made after a
+/// scan (of `scan_id`, or of every scan); returns how many. Claimed, running
+/// and answered requests are left as they are.
+pub fn cancel_waiting_after_scan(
+    conn: &Connection,
+    scan_id: Option<&str>,
+    now: i64,
+) -> Result<usize> {
+    let tx = immediate(conn)?;
+    let rows: Vec<WorkRow> = {
+        let mut stmt = tx.prepare(
+            "SELECT w.* FROM delegated_work w JOIN work_batches b ON b.id = w.batch_id
+             WHERE w.state = 'queued' AND b.scan_id IS NOT NULL
+               AND (?1 IS NULL OR b.scan_id = ?1)
+               AND w.library_epoch = (SELECT epoch FROM library_epoch WHERE singleton=1)
+             ORDER BY w.created_at, w.id",
+        )?;
+        stmt.query_map([scan_id], work)?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    let cancelled = cancel_rows_in(&tx, &rows, now)?;
     tx.commit()?;
-    Ok(Inserted::Queued)
+    Ok(cancelled)
+}
+
+/// Stores the digest of the facts and stored match a request was made from.
+pub fn set_question_digest(tx: &Connection, work_id: &str, digest: &str) -> Result<()> {
+    tx.execute(
+        "UPDATE delegated_work SET question_digest=?2 WHERE id=?1",
+        params![work_id, digest],
+    )?;
+    Ok(())
+}
+
+/// The albums and kinds a batch has asked about, in any state.
+pub fn asked_in_batch(conn: &Connection, batch_id: &str) -> Result<Vec<(String, String)>> {
+    let mut stmt = conn.prepare("SELECT album_id, kind FROM delegated_work WHERE batch_id=?1")?;
+    let rows = stmt.query_map([batch_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Stores the digest of the facts a request was made against.
@@ -1785,7 +1979,9 @@ pub struct BatchRow {
     pub id: String,
     pub library_epoch: String,
     pub origin: BatchOrigin,
-    /// `None` for a research-all batch.
+    /// The scan of an after-scan batch.
+    pub scan_id: Option<String>,
+    /// `None` for a research-all or after-scan batch.
     pub check_id: Option<String>,
     pub started_at: i64,
     pub finished_at: Option<i64>,
@@ -1807,7 +2003,7 @@ impl BatchRow {
 
 fn batch_rows(conn: &Connection, id: Option<&str>) -> Result<Vec<BatchRow>> {
     let mut stmt = conn.prepare(
-        "SELECT b.id, b.library_epoch, b.check_id, b.started_at, b.finished_at, b.origin
+        "SELECT b.id, b.library_epoch, b.check_id, b.started_at, b.finished_at, b.origin, b.scan_id
          FROM work_batches b
          WHERE (?1 IS NULL OR b.id=?1)
            AND EXISTS (SELECT 1 FROM delegated_work w WHERE w.batch_id=b.id)
@@ -1815,10 +2011,12 @@ fn batch_rows(conn: &Connection, id: Option<&str>) -> Result<Vec<BatchRow>> {
     )?;
     let mut batches: Vec<BatchRow> = stmt
         .query_map([id], |r| {
+            let scan_id: Option<String> = r.get(6)?;
             Ok(BatchRow {
                 id: r.get(0)?,
                 library_epoch: r.get(1)?,
-                origin: BatchOrigin::parse(&r.get::<_, String>(5)?),
+                origin: read_origin(5, &r.get::<_, String>(5)?, scan_id.as_deref())?,
+                scan_id,
                 check_id: Some(r.get::<_, String>(2)?).filter(|c| !c.is_empty()),
                 started_at: r.get(3)?,
                 finished_at: r.get(4)?,

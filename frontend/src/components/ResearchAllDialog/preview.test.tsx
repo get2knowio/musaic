@@ -102,7 +102,8 @@ describe("the preview", () => {
   it("opening sends one preview and nothing else", async () => {
     const view = renderDialog({ scope: { kind: "selected", album_ids: ["a", "b"] } });
     await screen.findByText("1 album, 1 request");
-    expect(view.sent).toEqual([
+    // Beside it, only reads: whether research after scans can be offered.
+    expect(view.sent.filter((s) => s.url !== "/api/research/after-scan")).toEqual([
       { url: "/api/research/preview", body: { scope: { kind: "selected", album_ids: ["a", "b"] }, offset: 0, limit: 100 } },
     ]);
   });

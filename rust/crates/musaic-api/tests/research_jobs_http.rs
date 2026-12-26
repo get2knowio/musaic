@@ -354,3 +354,49 @@ async fn the_batch_routes_list_read_and_cancel() {
         (json!(1), json!(1))
     );
 }
+
+/// A batch made after a scan says so, and names the scan; it has no check.
+#[tokio::test]
+async fn an_after_scan_batch_names_its_scan() {
+    let w = world().await;
+    let alpha = w.id("Alpha - One [FLAC]");
+    let batch = "7f0c2a3e-1b2c-4d5e-8f90-0123456789ab";
+    {
+        let conn = w.conn();
+        let epoch = musaic_db::delegated_work::epoch(&conn).unwrap();
+        let new = musaic_db::delegated_work::NewBatch {
+            id: batch,
+            origin: musaic_db::delegated_work::BatchOrigin::AfterScan,
+            check_id: None,
+            scan_id: Some("the-scan"),
+            started_at: 1_800_000_000_000,
+        };
+        let work = musaic_db::delegated_work::NewWork {
+            id: "0b1c2d3e-0000-4000-8000-000000000002",
+            group_id: "g2",
+            kind: "metadata.identify",
+            album_id: &alpha,
+            base_revision: "rev",
+            input_json: "{}",
+            input_digest: "d2",
+            max_attempts: 3,
+        };
+        musaic_db::delegated_work::enqueue_new(
+            &conn,
+            &work,
+            &new,
+            &epoch,
+            None,
+            None,
+            1_800_000_000_000,
+        )
+        .unwrap();
+    }
+    let list = w.get("/api/research/batches").await.json();
+    assert_eq!(list[0]["origin"], "after_scan");
+    assert_eq!(list[0]["scanId"], "the-scan");
+    assert_eq!(list[0]["checkId"], serde_json::Value::Null);
+    let work = w.get("/api/research/work").await.json();
+    assert_eq!(work[0]["batchOrigin"], "after_scan");
+    assert_eq!(work[0]["scanId"], "the-scan");
+}

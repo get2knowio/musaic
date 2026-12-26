@@ -4,6 +4,9 @@
 //! [`Research::preview`] classifies the albums of a scope from one consistent
 //! read and keeps the list of questions for a while under an id. It writes
 //! nothing, asks nothing of the network and takes no work guard.
+//!
+//! The `after_scan_*` operations (spec 019) read, give and withdraw the
+//! collector's consent to have new albums researched after a scan.
 //! [`Research::confirm`] classifies again, queues at most what the preview
 //! listed, one transaction per request, and resolves nothing.
 
@@ -13,7 +16,12 @@ use musaic_core::album_fields::{display_artist, sort_key};
 use musaic_db::delegated_work::{self as db, BatchOrigin, Inserted};
 use musaic_db::research_scope::{self, ScopeAlbum};
 use musaic_events::{EventKind, Subscriber, Topic};
-use musaic_services::research_classify::{Classified, Question, QuestionKind, Reason, classify};
+use musaic_services::library_ops::configured_library;
+use musaic_services::research_classify::{
+    Classified, Equivalence, Question, QuestionKind, Reason, classify_by,
+};
+pub use musaic_services::research_consent::PausedReason;
+use musaic_services::research_consent::{State as ConsentState, Stored};
 
 use super::Listening;
 use super::error::{Details, NoLibraryKind, OpError};
@@ -22,6 +30,7 @@ use super::review::{Filter, matching_albums};
 use crate::App;
 use crate::agent::Assistant;
 use crate::desktop_research::{Ask, AskError, BatchRef};
+use crate::research_after_scan as after_scan;
 
 /// The longest hint, in characters.
 pub const HINT_LIMIT: usize = 1000;
@@ -326,6 +335,43 @@ pub struct Research<'a> {
     pub(super) app: &'a App,
 }
 
+/// Whether new albums are researched after a scan (spec 019).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterScanState {
+    Off,
+    On,
+    /// Agreed to once; something it was agreed for has changed since.
+    Paused,
+}
+
+impl AfterScanState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AfterScanState::Off => "off",
+            AfterScanState::On => "on",
+            AfterScanState::Paused => "paused",
+        }
+    }
+}
+
+/// The preference and what the collector needs to decide about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AfterScanStatus {
+    pub state: AfterScanState,
+    pub paused_reason: Option<PausedReason>,
+    pub consented_at: Option<String>,
+    /// The assistants that may take research now: id and name.
+    pub assistants: Vec<(String, String)>,
+    /// What agreeing has to send back, so the set agreed to is the one shown.
+    pub assistants_fingerprint: String,
+    /// There is an assistant and a library folder.
+    pub can_enable: bool,
+    /// The library's first scan is still to come, and finds every album new.
+    pub never_scanned: bool,
+    /// There is a consent file and it cannot be read.
+    pub unreadable: bool,
+}
+
 /// The albums left out for one reason, while they are counted.
 #[derive(Default)]
 struct Excluded<'a> {
@@ -334,9 +380,37 @@ struct Excluded<'a> {
 }
 
 /// What one read says about the albums in question, in the order shown.
-struct Read {
-    epoch: String,
-    albums: Vec<(ScopeAlbum, Classified)>,
+pub(crate) struct Read {
+    pub(crate) epoch: String,
+    pub(crate) albums: Vec<(ScopeAlbum, Classified)>,
+}
+
+/// The albums of `ids` (or all) classified from one consistent read: what the
+/// preview, the confirmation and the research after a scan each ask from.
+pub(crate) fn read(
+    app: &App,
+    conn: &rusqlite::Connection,
+    library: &str,
+    ids: Option<&[String]>,
+    by: Equivalence,
+) -> Result<Read, OpError> {
+    let ids = ids.map(|ids| crate::agent::to_json_text(&ids));
+    let held = crate::app::held(
+        &musaic_services::multi_disc_convert::log_dir(app.config_dir()),
+        &app.0.saves,
+        Some(library),
+    );
+    let tx = musaic_db::review::begin(conn)?;
+    let epoch = db::epoch(&tx)?;
+    let scope = research_scope::read(&tx, library, ids.as_deref())?;
+    let classified: Vec<Classified> = musaic_services::research_classify::facts_of(&scope, &held)
+        .iter()
+        .map(|facts| classify_by(facts, by))
+        .collect();
+    Ok(Read {
+        epoch,
+        albums: scope.albums.into_iter().zip(classified).collect(),
+    })
 }
 
 fn may_take_work(assistants: &[Assistant]) -> BTreeSet<String> {
@@ -368,6 +442,99 @@ fn artist_of(a: &ScopeAlbum) -> String {
 }
 
 impl Research<'_> {
+    /// Whether new albums are researched after a scan. Writes nothing: a
+    /// pause it reports may not be written yet.
+    pub fn after_scan_status(&self) -> Result<AfterScanStatus, OpError> {
+        let library = self.app.library_dir().filter(|l| !l.is_empty());
+        let held = after_scan::effective(self.app, library.as_deref())?;
+        let never_scanned = match &library {
+            Some(library) => {
+                let conn = musaic_db::open_connection(self.app.db_path())?;
+                let resolved = musaic_scan::py_resolve(std::path::Path::new(library))
+                    .to_string_lossy()
+                    .into_owned();
+                musaic_db::scan_commits::is_first_scan(&conn, &resolved)?
+            }
+            None => true,
+        };
+        let (state, paused_reason, consented_at) = match &held.stored {
+            Stored::Consent(c) => match held.lapsed.or(c.paused_reason) {
+                None if c.state == ConsentState::On => {
+                    (AfterScanState::On, None, Some(c.consented_at.clone()))
+                }
+                reason => (AfterScanState::Paused, reason, Some(c.consented_at.clone())),
+            },
+            Stored::Off | Stored::Unreadable => (AfterScanState::Off, None, None),
+        };
+        Ok(AfterScanStatus {
+            state,
+            paused_reason,
+            consented_at,
+            assistants_fingerprint: after_scan::fingerprint(&held.eligible),
+            can_enable: !held.eligible.is_empty() && configured_library(library).is_ok(),
+            never_scanned,
+            unreadable: held.stored == Stored::Unreadable,
+            assistants: held
+                .eligible
+                .into_iter()
+                .map(|a| (a.pairing_id, a.name))
+                .collect(),
+        })
+    }
+
+    /// Agree to it, for the assistants whose fingerprint the collector was
+    /// shown. Queues nothing: it applies to scans saved from now on. Already
+    /// on for the same library and assistants, it keeps the consent it has.
+    pub fn after_scan_enable(
+        &self,
+        assistants_fingerprint: &str,
+    ) -> Result<AfterScanStatus, OpError> {
+        let _guard = self.app.gate().begin_work()?;
+        let library = configured_library(self.app.library_dir())?;
+        let held = after_scan::effective(self.app, Some(&library))?;
+        if held.eligible.is_empty() {
+            return Err(OpError::Conflict {
+                message: "No assistant may take research work".into(),
+                details: Some(Details::NoAssistant),
+            });
+        }
+        if after_scan::fingerprint(&held.eligible) != assistants_fingerprint {
+            return Err(OpError::Conflict {
+                message: "The assistants that may take research have changed".into(),
+                details: Some(Details::AssistantsChanged),
+            });
+        }
+        if after_scan::agree(self.app, &library, &held.eligible)? {
+            after_scan::publish_change(self.app);
+        }
+        self.after_scan_status()
+    }
+
+    /// Turn it off: no later scan sends anything. Requests already queued
+    /// stay.
+    pub fn after_scan_disable(&self) -> Result<AfterScanStatus, OpError> {
+        let _guard = self.app.gate().begin_work()?;
+        if after_scan::withdraw(self.app)? {
+            after_scan::publish_change(self.app);
+        }
+        self.after_scan_status()
+    }
+
+    /// Cancel the requests made after a scan (of `scan_id`, or of any) that
+    /// still wait to be picked up; returns how many. Ones an assistant holds
+    /// or has answered, and every other request, are left.
+    pub fn after_scan_cancel_waiting(&self, scan_id: Option<&str>) -> Result<usize, OpError> {
+        let _guard = self.app.gate().begin_work()?;
+        let conn = musaic_db::open_connection(self.app.db_path())?;
+        let cancelled = db::cancel_waiting_after_scan(
+            &conn,
+            scan_id,
+            crate::agent::delegation::now_ms(self.app),
+        )?;
+        crate::agent::delegation::publish_pending(self.app, &conn);
+        Ok(cancelled)
+    }
+
     /// With `compare_with`, the answer also says what changed since that
     /// preview, and a chosen album that has gone since is not refused.
     ///
@@ -435,7 +602,7 @@ impl Research<'_> {
             }
             (ids, ..) => ids,
         };
-        let mut read = self.read(&conn, &library, ids.as_deref())?;
+        let mut read = read(app, &conn, &library, ids.as_deref(), Equivalence::Facts)?;
         if comparing.is_none() && matches!(request.scope, Scope::Selected(_) | Scope::Album(_)) {
             let known: BTreeSet<&str> = read.albums.iter().map(|(a, _)| a.id.as_str()).collect();
             if let Some(unknown) = ids.iter().flatten().find(|id| !known.contains(id.as_str())) {
@@ -584,33 +751,6 @@ impl Research<'_> {
         })
     }
 
-    fn read(
-        &self,
-        conn: &rusqlite::Connection,
-        library: &str,
-        ids: Option<&[String]>,
-    ) -> Result<Read, OpError> {
-        let app = self.app;
-        let ids = ids.map(|ids| crate::agent::to_json_text(&ids));
-        let held = crate::app::held(
-            &musaic_services::multi_disc_convert::log_dir(app.config_dir()),
-            &app.0.saves,
-            Some(library),
-        );
-        let tx = musaic_db::review::begin(conn)?;
-        let epoch = db::epoch(&tx)?;
-        let scope = research_scope::read(&tx, library, ids.as_deref())?;
-        let classified: Vec<Classified> =
-            musaic_services::research_classify::facts_of(&scope, &held)
-                .iter()
-                .map(classify)
-                .collect();
-        Ok(Read {
-            epoch,
-            albums: scope.albums.into_iter().zip(classified).collect(),
-        })
-    }
-
     /// Queues what is still to ask of the preview's questions, streaming to
     /// `sink`; `None` when the sink went away (what was queued stays, and
     /// confirming again completes it).
@@ -678,7 +818,7 @@ impl Research<'_> {
             .collect();
         let ids: BTreeSet<String> = listed.iter().map(|(a, _)| a.clone()).collect();
         let ids: Vec<String> = ids.into_iter().collect();
-        let read = self.read(&conn, &library, Some(&ids))?;
+        let read = read(app, &conn, &library, Some(&ids), Equivalence::Facts)?;
         let present_facts: HashMap<&str, &Classified> = read
             .albums
             .iter()
@@ -689,6 +829,7 @@ impl Research<'_> {
             id: crate::agent::delegation::uuid(),
             origin: BatchOrigin::ResearchAll,
             check_id: None,
+            scan_id: None,
             started_at: now,
         };
         let _held = HeldBatch::new(app, &batch.id);

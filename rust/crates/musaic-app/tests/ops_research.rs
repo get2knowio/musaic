@@ -632,6 +632,57 @@ fn a_confirmation_queues_what_is_still_to_ask_and_nothing_more() {
     assert!(!batches[0].unfinished);
 }
 
+/// Requests made after a scan are requests like any other to Research all: an
+/// answered one settles by the album's facts alone, whatever match it was
+/// about, and a waiting one is named as already requested.
+#[test]
+fn requests_made_after_a_scan_change_nothing_about_research_all() {
+    let (w, _) = World::with_albums(3);
+    let conn = w.conn();
+    let epoch = musaic_db::delegated_work::epoch(&conn).unwrap();
+    for (album, state) in [("a000", "discarded"), ("a001", "queued")] {
+        let digest = musaic_services::attempt::attempt_digest(&conn, album)
+            .unwrap()
+            .unwrap();
+        let batch = musaic_db::delegated_work::NewBatch {
+            id: "after",
+            origin: musaic_db::delegated_work::BatchOrigin::AfterScan,
+            check_id: None,
+            scan_id: Some("s"),
+            started_at: 1,
+        };
+        let work = musaic_db::delegated_work::NewWork {
+            id: album,
+            group_id: album,
+            kind: "metadata.identify",
+            album_id: album,
+            base_revision: "r",
+            input_json: "{}",
+            input_digest: "d",
+            max_attempts: 3,
+        };
+        musaic_db::delegated_work::enqueue_new(
+            &conn,
+            &work,
+            &batch,
+            &epoch,
+            Some(&digest),
+            Some("another stored match"),
+            1,
+        )
+        .unwrap();
+        w.sql(&format!(
+            "UPDATE delegated_work SET state = '{state}' WHERE id = '{album}'"
+        ));
+    }
+    let p = w.preview(Scope::All);
+    assert_eq!(row_ids(&p), ["a001", "a002"]);
+    assert_eq!(reason(&p, Reason::Settled), 1);
+    let result = w.confirm(&p);
+    assert_eq!((result.queued, result.settled), (1, 0), "{result:?}");
+    assert_eq!(w.requests().len(), 3);
+}
+
 fn unfinished_conversion(w: &World, album: &str) {
     let logs = musaic_services::multi_disc_convert::log_dir(&w.scratch.config);
     std::fs::create_dir_all(&logs).unwrap();

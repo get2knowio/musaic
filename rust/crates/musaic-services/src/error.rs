@@ -86,6 +86,9 @@ pub enum Details {
     /// The assistants that may take work are not those the preview showed,
     /// or there is none.
     AssistantsChanged,
+    /// No assistant may take research work, so there is nothing to agree to
+    /// (spec 019).
+    NoAssistant,
     /// The stored match's corrections are not held: the album has to be
     /// looked up first. A preview never does that itself.
     LookupNeeded,

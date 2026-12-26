@@ -53,6 +53,33 @@ impl Kind {
     }
 }
 
+/// Who started the scan.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Origin {
+    /// The collector, in the desktop app.
+    #[default]
+    Desktop,
+    /// An assistant, through its tools.
+    Assistant,
+}
+
+impl Origin {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Origin::Desktop => "desktop",
+            Origin::Assistant => "assistant",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Origin> {
+        match s {
+            "desktop" => Some(Origin::Desktop),
+            "assistant" => Some(Origin::Assistant),
+            _ => None,
+        }
+    }
+}
+
 /// How many albums of each kind a scan found.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Counts {
@@ -78,10 +105,12 @@ pub struct ScanRecord {
     /// The highest `check_runs.id` when the scan committed: a run with a
     /// higher one ran after it, whatever the clock says.
     pub last_check_run_id: i64,
+    pub origin: Origin,
 }
 
 const COLUMNS: &str = "id, library_path, library_epoch, committed_at, first_scan, album_count, \
-                       new_count, changed_count, returned_count, missing_count, last_check_run_id";
+                       new_count, changed_count, returned_count, missing_count, last_check_run_id, \
+                       origin";
 
 fn record(r: &Row<'_>) -> rusqlite::Result<ScanRecord> {
     let count = |i: usize| r.get::<_, i64>(i).map(|n| n.max(0) as usize);
@@ -99,6 +128,14 @@ fn record(r: &Row<'_>) -> rusqlite::Result<ScanRecord> {
             missing: count(9)?,
         },
         last_check_run_id: r.get(10)?,
+        // The column's constraint allows the two values only.
+        origin: Origin::parse(&r.get::<_, String>(11)?).ok_or_else(|| {
+            rusqlite::Error::FromSqlConversionFailure(
+                11,
+                rusqlite::types::Type::Text,
+                "unknown scan origin".into(),
+            )
+        })?,
     })
 }
 
@@ -110,11 +147,12 @@ pub(crate) struct NewRecord<'a> {
     pub album_count: usize,
     /// One entry per album.
     pub albums: &'a [(&'a str, Kind)],
+    pub origin: Origin,
 }
 
 /// The library has no record and no album row yet. Read before the save
 /// writes anything.
-pub(crate) fn is_first_scan(conn: &Connection, library_path: &str) -> Result<bool> {
+pub fn is_first_scan(conn: &Connection, library_path: &str) -> Result<bool> {
     Ok(conn.query_row(
         "SELECT NOT EXISTS(SELECT 1 FROM scan_commits WHERE library_path = ?1) \
          AND NOT EXISTS(SELECT 1 FROM albums WHERE library_path = ?1)",
@@ -138,7 +176,7 @@ pub(crate) fn insert(tx: &Connection, new: &NewRecord<'_>) -> Result<(ScanId, Co
         &format!(
             "INSERT INTO scan_commits ({COLUMNS}) VALUES \
              (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, \
-              (SELECT COALESCE(MAX(id), 0) FROM check_runs))"
+              (SELECT COALESCE(MAX(id), 0) FROM check_runs), ?11)"
         ),
         params![
             id,
@@ -151,6 +189,7 @@ pub(crate) fn insert(tx: &Connection, new: &NewRecord<'_>) -> Result<(ScanId, Co
             counts.changed as i64,
             counts.returned as i64,
             counts.missing as i64,
+            new.origin.as_str(),
         ],
     )?;
     let mut stmt =

@@ -6,6 +6,7 @@ import { toast } from "sonner";
 
 import AlbumHero from "./AlbumHero";
 import { useCurrentSave } from "@/hooks/useAlbumSaves";
+import { requestedBy } from "@/lib/researchBatches";
 import { researchItems, stageEditionCover } from "@/lib/api";
 import { reviewUrl } from "@/lib/reviewLinks";
 import { openAlbumChanges } from "@/lib/albumChanges";
@@ -1159,7 +1160,6 @@ function BatchedRequestBanner({
     ? (Array.isArray(answers.data) ? answers.data : []).find((i) => i.id === leading.workId)?.result?.recommendation
         .question
     : null;
-  const origin = leading.batchOrigin === "research_all" ? "Research all" : "Fix all";
   return (
     <div
       {...focus}
@@ -1174,7 +1174,7 @@ function BatchedRequestBanner({
           <div className="text-xs text-fg-3 mt-0.5">{said.detail.join(" · ")}</div>
         )}
         {question && <p className="mt-0.5 break-words">{question}</p>}
-        <div className="text-xs text-fg-3 mt-0.5">Research requested by {origin}</div>
+        <div className="text-xs text-fg-3 mt-0.5">{requestedBy(leading.batchOrigin)}</div>
       </div>
       {cancellable?.groupId && (
         <button

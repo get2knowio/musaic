@@ -12,6 +12,7 @@
 use std::time::Duration;
 
 pub use musaic_db::albums::ScanAbort;
+use musaic_db::scan_commits::Origin;
 pub use musaic_services::scan::{CancelPhase, ScanCancelled, ScanDone};
 use musaic_services::scan::{ScanEventKind, ScanSubscription as ServiceSubscription};
 pub use musaic_services::{CancelScan as CancelOutcome, ScanState, ScanStatus};
@@ -228,11 +229,15 @@ impl Scan<'_> {
         Ok(self.app.start_scan(&lib, force, guard))
     }
 
-    /// Observe the exact scan started or joined by an agent operation.
+    /// Observe the exact scan started or joined by an agent operation; one it
+    /// starts is the assistant's, so it owes no research.
     pub(crate) fn start_observed(&self) -> Result<musaic_services::scan::ScanRun, OpError> {
         let guard = self.app.gate().begin_work()?;
         let lib = self.library()?;
-        Ok(self.app.start_observed_scan(&lib, false, guard).1)
+        Ok(self
+            .app
+            .start_observed_scan(&lib, false, guard, Origin::Assistant)
+            .1)
     }
 
     /// Follow the current scan, or replay the last one, and never start one.

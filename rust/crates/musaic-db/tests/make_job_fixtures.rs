@@ -643,3 +643,111 @@ fn make_v27_scans_fixture() {
     .unwrap();
     save(&conn, "v27-scans.db");
 }
+
+/// `v28-research.db` (spec 019): invented albums (Present and Missing), two
+/// scan records with their lists, a Fix all and a Research all batch, and a
+/// research request in every state, some without an `attempt_digest`, stopped
+/// at v28. Written once, by a build whose schema was v28, and frozen.
+#[test]
+#[ignore = "generator: run by hand to rebuild the committed fixtures"]
+fn make_v28_dispatch_fixture() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = fresh_v16(&dir.path().join("v28.db"));
+    musaic_db::migrate::upgrade_to(&mut conn, 28).unwrap();
+    conn.execute(
+        "INSERT OR IGNORE INTO libraries(path, scanned_at) VALUES (?1, '2026-01-01T00:00:00Z')",
+        [LIBRARY],
+    )
+    .unwrap();
+    let epoch: String = conn
+        .query_row("SELECT epoch FROM library_epoch", [], |r| r.get(0))
+        .unwrap();
+    for n in 1..=9 {
+        let dir_name = format!("Synthetic Artist - Dispatch {n} [FLAC]");
+        conn.execute(
+            "INSERT INTO albums(id, library_path, path, dir_name, title, artist, track_count,
+                 missing_since)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'Synthetic Artist', 2, ?6)",
+            params![
+                format!("f00000000000000{n}"),
+                LIBRARY,
+                format!("{LIBRARY}/{dir_name}"),
+                dir_name,
+                format!("Dispatch {n}"),
+                (n == 9).then_some("2026-02-01T00:00:00Z"),
+            ],
+        )
+        .unwrap();
+    }
+    for (seq, id, first, new, missing) in [(1, "scan-first", 1, 0, 0), (2, "scan-new", 0, 2, 1)] {
+        conn.execute(
+            "INSERT INTO scan_commits(seq, id, library_path, library_epoch, committed_at,
+                 first_scan, album_count, new_count, changed_count, returned_count,
+                 missing_count, last_check_run_id)
+             VALUES (?1, ?2, ?3, ?4, '2026-01-02T00:00:00Z', ?5, 9, ?6, 0, 0, ?7, 0)",
+            params![seq, id, LIBRARY, epoch, first, new, missing],
+        )
+        .unwrap();
+    }
+    for (album, kind) in [(1, "new"), (2, "new"), (9, "missing")] {
+        conn.execute(
+            "INSERT INTO scan_commit_albums(scan_id, album_id, kind) VALUES ('scan-new', ?1, ?2)",
+            params![format!("f00000000000000{album}"), kind],
+        )
+        .unwrap();
+    }
+    for (id, check, origin) in [
+        ("batch-fix", "no-cover-art", "fix_all"),
+        ("batch-research", "", "research_all"),
+    ] {
+        conn.execute(
+            "INSERT INTO work_batches(id, library_epoch, check_id, started_at, finished_at, origin)
+             VALUES (?1, ?2, ?3, 1000, 2000, ?4)",
+            params![id, epoch, check, origin],
+        )
+        .unwrap();
+    }
+    let states = [
+        ("queued", Some("batch-research")),
+        ("claimed", Some("batch-research")),
+        ("running", Some("batch-research")),
+        ("awaiting_review", Some("batch-research")),
+        ("applied", Some("batch-fix")),
+        ("discarded", Some("batch-fix")),
+        ("failed", Some("batch-fix")),
+        ("cancelled", None),
+    ];
+    for (i, (state, batch)) in states.into_iter().enumerate() {
+        let n = i + 1;
+        let leased = matches!(state, "claimed" | "running");
+        conn.execute(
+            "INSERT INTO delegated_work(id, group_id, kind, album_id, library_epoch,
+                 base_revision, state, input_json, input_digest, created_at, updated_at,
+                 available_at, principal_id, lease_token_hash, lease_expires_at, attempts,
+                 max_attempts, batch_id, attempt_digest)
+             VALUES (?1, ?1, 'metadata.identify', ?2, ?3, 'rev', ?4, '{}', ?5, 1000, 1000, 1000,
+                 ?6, ?7, ?8, 0, 3, ?9, ?10)",
+            params![
+                format!("work-{n}"),
+                format!("f00000000000000{n}"),
+                epoch,
+                state,
+                format!("digest-{n}"),
+                leased.then_some("p_both"),
+                leased.then_some("hash"),
+                leased.then_some(4_000_000_000_000_i64),
+                batch,
+                (n % 2 == 1).then(|| format!("attempt-{n}")),
+            ],
+        )
+        .unwrap();
+    }
+    conn.execute(
+        "INSERT INTO agent_pairings(id, name, scopes, secret_fingerprint, created_at)
+         VALUES ('p_both', 'p_both', '[\"library.read\",\"proposal.submit\"]', 'synthetic',
+             '2026-01-01T00:00:00Z')",
+        [],
+    )
+    .unwrap();
+    save(&conn, "v28-research.db");
+}

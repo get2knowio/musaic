@@ -13,12 +13,28 @@ export const KIND_LABEL: Record<string, string> = {
   "cover.research": "Find cover",
 };
 
-/** "120 research requests from Fix all · Unidentified album", or "12 research
- *  requests from Research all", which has no check. */
+/** Who asked for a request made in a batch, by the batch's origin. */
+export function requestedBy(origin: BatchSummary["origin"] | null): string {
+  const by =
+    origin === "fix_all"
+      ? "by Fix all"
+      : origin === "research_all"
+        ? "by Research all"
+        : origin === "after_scan"
+          ? "after a scan"
+          : "in a batch";
+  return `Research requested ${by}`;
+}
+
+/** "120 research requests from Fix all · Unidentified album", "12 research
+ *  requests from Research all" or "12 research requests sent after a scan",
+ *  the last two of which have no check. */
 export function batchTitle(batch: BatchSummary, checkLabel: string): string {
   const n = batch.size;
   const requests = `${n} research ${n === 1 ? "request" : "requests"}`;
-  return batch.origin === "research_all" ? `${requests} from Research all` : `${requests} from Fix all · ${checkLabel}`;
+  if (batch.origin === "research_all") return `${requests} from Research all`;
+  if (batch.origin === "after_scan") return `${requests} sent after a scan`;
+  return batch.origin === "fix_all" ? `${requests} from Fix all · ${checkLabel}` : requests;
 }
 
 /** The non-zero counts by state, those waiting for a prompt apart from the

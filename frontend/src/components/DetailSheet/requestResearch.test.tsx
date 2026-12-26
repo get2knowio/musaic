@@ -334,6 +334,12 @@ describe("an answer from a batch, on its album (spec 017)", () => {
     expect(panel()).toHaveTextContent("Research requested by Fix all");
   });
 
+  it("says when a scan asked", () => {
+    renderPanel({ work: [answered({ batchOrigin: "after_scan" })] });
+    expect(panel()).toHaveTextContent("Research requested after a scan");
+    expect(panel()).not.toHaveTextContent("Fix all");
+  });
+
   it("shows the answer itself when the album is opened to decide", () => {
     renderPanel({ work: [answered({ groupId: "g9", workId: "w9", outcome: "needs_input" })], decisionFirst: true });
     expect(panel()).toHaveTextContent("Which pressing is this?");

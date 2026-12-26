@@ -41,7 +41,7 @@ fn dump(c: &Connection) -> Vec<String> {
         c,
         "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' \
          AND name NOT IN ('schema_version', 'local_attempts', 'scan_commits', \
-         'scan_commit_albums') ORDER BY name",
+         'scan_commit_albums', 'scan_dispatches') ORDER BY name",
     ) {
         let t = t.trim_matches('\'');
         let columns = rows(c, &format!("SELECT name FROM pragma_table_info('{t}')"))
@@ -53,6 +53,8 @@ fn dump(c: &Connection) -> Vec<String> {
                     "origin",
                     "attempt_digest",
                     "unevaluated_json",
+                    "scan_id",
+                    "question_digest",
                 ]
                 .contains(&n.as_str())
             })

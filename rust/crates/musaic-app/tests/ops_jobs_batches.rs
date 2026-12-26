@@ -489,6 +489,7 @@ fn a_part_finished_batch_says_who_is_waiting_and_cancel_keeps_the_answers() {
             id: "batch",
             origin: queue::BatchOrigin::ResearchAll,
             check_id: None,
+            scan_id: None,
             started_at: now,
         },
         now,

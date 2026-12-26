@@ -9,8 +9,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use musaic_app::app::DispatchPoint;
 use musaic_app::ops::OpError;
-use musaic_app::ops::scan::{CheckReason, CheckState, ScanChecks, ScanSummary};
+use musaic_app::ops::scan::{
+    CheckReason, CheckState, LeftOut, ResearchState, ScanChecks, ScanSummary, SkipReason, Waiting,
+};
 use musaic_app::{App, AppBuilder};
 use musaic_events::{Event, Subscriber, Topic};
 use musaic_services::gate::Busy;
@@ -728,4 +731,93 @@ fn a_removed_album_that_returns_as_new_is_checked_again() {
         incomplete(&app),
         [("tags-out-of-sync".to_string(), CheckReason::NeedsNetwork)]
     );
+}
+
+/// What became of the research after each scan, as the summary and the
+/// records report it (spec 019). The dispatcher is ended at its first step,
+/// so that the rows stay as written here.
+#[test]
+fn the_summary_and_the_records_carry_the_research_after_each_scan() {
+    let (app, _s, lib) = first_scanned(|b| b.dispatch_hook(Arc::new(|_: &DispatchPoint| false)));
+    let first = summary(&app).record.id;
+    add_new(&app, &lib);
+    let second = summary(&app).record.id;
+    // A scan that found nothing new owes nothing.
+    scan(&app);
+    let records = || app.ops().scan().records().unwrap();
+    assert!(records()[0].research.is_none(), "no new album");
+
+    // Consent was never given.
+    let off = summary(&app).research.expect("recorded");
+    assert_eq!(off.state, ResearchState::Skipped);
+    assert_eq!(off.reason, Some(SkipReason::Off));
+    let listed = records();
+    let of = |id: &str| listed.iter().find(|l| l.record.id == id).unwrap();
+    assert_eq!(of(&second).research, Some(off.clone()));
+    assert_eq!(
+        app.ops().scan().record(&second).unwrap().research,
+        Some(off)
+    );
+    assert!(of(&first).research.is_some(), "its albums were new");
+
+    let set = |sql: &str| {
+        conn(&app)
+            .execute(
+                &format!("UPDATE scan_dispatches SET {sql} WHERE scan_id = ?1"),
+                [&second],
+            )
+            .unwrap();
+    };
+    for reason in [
+        SkipReason::Paused,
+        SkipReason::AssistantScan,
+        SkipReason::ScanGone,
+        SkipReason::ConsentLapsed,
+    ] {
+        set(&format!("reason = '{}'", reason.as_str()));
+        assert_eq!(summary(&app).research.unwrap().reason, Some(reason));
+    }
+    for waiting in [
+        Waiting::ChecksIncomplete,
+        Waiting::LookingUp,
+        Waiting::LookupsIncomplete,
+    ] {
+        set(&format!(
+            "state = 'owed', reason = NULL, waiting_reason = '{}'",
+            waiting.as_str()
+        ));
+        let research = summary(&app).research.unwrap();
+        assert_eq!(
+            (research.state, research.waiting),
+            (ResearchState::Owed, Some(waiting))
+        );
+    }
+    set(
+        "state = 'done', waiting_reason = NULL, batch_id = 'b', queued = 3, \
+         left_out_already_asked = 1, left_out_settled = 2, left_out_missing = 3, \
+         left_out_held = 4, left_out_not_askable = 5, left_out_awaiting = 6",
+    );
+    let done = summary(&app).research.unwrap();
+    assert_eq!(
+        (done.state, done.queued, done.batch_id.as_deref()),
+        (ResearchState::Done, 3, Some("b"))
+    );
+    assert_eq!(
+        done.left_out,
+        LeftOut {
+            already_asked: 1,
+            awaiting_approval: 6,
+            settled: 2,
+            missing: 3,
+            held: 4,
+            not_askable: 5
+        }
+    );
+
+    // A record with no row, as one written before the feature.
+    conn(&app)
+        .execute("DELETE FROM scan_dispatches", [])
+        .unwrap();
+    assert!(summary(&app).research.is_none());
+    assert!(records().iter().all(|l| l.research.is_none()));
 }

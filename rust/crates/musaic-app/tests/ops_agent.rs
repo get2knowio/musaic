@@ -1957,6 +1957,44 @@ fn compute_world() -> (AgentWorld, Principal, String) {
     (w, p, id)
 }
 
+/// Spec 019: a scan an assistant starts says so, and owes no research.
+#[test]
+fn an_assistants_scan_is_recorded_as_its_own() {
+    let (w, p, _) = compute_world();
+    let library = std::path::PathBuf::from(w.app.library_dir().unwrap());
+    let album = w.app.ops().library().list_albums(false).unwrap().albums;
+    let from = std::path::PathBuf::from(album[0].path());
+    let to = library.join("Invented Artist - Added [FLAC]");
+    std::fs::create_dir(&to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            std::fs::copy(&path, to.join(path.file_name().unwrap())).unwrap();
+        }
+    }
+    let caps = out_json(w.call(&p, "musaic_capabilities", json!({})));
+    let started = out_json(w.call(
+        &p,
+        "musaic_scan_start",
+        json!({
+            "configuredRootId": caps["configuredRoots"][0]["rootId"],
+            "idempotencyKey": "key-scan-origin",
+        }),
+    ));
+    let done = finished(&w, &p, started["operationId"].as_str().unwrap());
+    assert_eq!(done["state"], "succeeded", "{done}");
+    let conn = musaic_db::open_connection(w.app.db_path()).unwrap();
+    let record = musaic_db::scan_commits::list(&conn).unwrap().remove(0);
+    assert_eq!(record.origin, musaic_db::scan_commits::Origin::Assistant);
+    let row = musaic_db::scan_dispatches::get(&conn, &record.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        row.reason,
+        Some(musaic_db::scan_dispatches::SkipReason::AssistantScan)
+    );
+}
+
 #[test]
 fn checks_start_findings_equal_a_direct_run_and_the_same_key_gives_the_same_handle() {
     let (w, p, _) = compute_world();

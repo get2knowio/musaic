@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use musaic_db::local_attempts::{Attempt, FailReason, Outcome};
 use musaic_services::research_classify::{
-    Classified, Facts, Finding, QuestionKind, Reason, Request, classify,
+    Classified, Equivalence, Facts, Finding, QuestionKind, Reason, Request, classify, classify_by,
 };
 
 use QuestionKind::{Artwork, Identification, Metadata};
@@ -64,6 +64,7 @@ fn matched() -> Facts {
     Facts {
         album_id: "a".into(),
         digest: "now".into(),
+        question: "asked-now".into(),
         track_count: 3,
         release_group: true,
         release: true,
@@ -91,6 +92,7 @@ fn request(kind: &str, state: &str, digest: Option<&str>) -> Request {
         kind: kind.into(),
         state: state.into(),
         attempt_digest: digest.map(str::to_string),
+        question_digest: None,
     }
 }
 
@@ -667,4 +669,64 @@ fn no_combination_asks_what_it_leaves_out() {
         "asked"
     );
     assert_eq!(reasons.len(), 11, "every reason came up: {reasons:?}");
+}
+
+/// Research all keeps its rule; research after a scan also asks again when
+/// the stored match differs from the one the answer was about.
+#[test]
+fn an_answer_counts_by_the_rule_asked_for() {
+    let answered = |question: Option<&str>, digest: &str| Request {
+        question_digest: question.map(str::to_string),
+        ..request("metadata.identify", "discarded", Some(digest))
+    };
+    let settled = vec![left(Identification, Reason::Settled)];
+    let open = vec![asked(Identification)];
+    for (name, request, research_all, after_scan) in [
+        (
+            "made from what is there now",
+            answered(Some("asked-now"), "now"),
+            true,
+            true,
+        ),
+        (
+            "made about another stored match",
+            answered(Some("asked-before"), "now"),
+            true,
+            false,
+        ),
+        (
+            "made before it was recorded",
+            answered(None, "now"),
+            true,
+            true,
+        ),
+        (
+            "made about other facts",
+            answered(Some("asked-before"), "then"),
+            false,
+            false,
+        ),
+    ] {
+        let facts = requested(unmatched(Outcome::NoMatch), request);
+        for (by, counts) in [
+            (Equivalence::Facts, research_all),
+            (Equivalence::Question, after_scan),
+        ] {
+            let (questions, excluded) = read(&classify_by(&facts, by));
+            if counts {
+                assert_eq!(
+                    (questions, excluded),
+                    (vec![], settled.clone()),
+                    "{name} {by:?}"
+                );
+            } else {
+                assert_eq!(
+                    (questions, excluded),
+                    (open.clone(), vec![]),
+                    "{name} {by:?}"
+                );
+            }
+        }
+        assert_eq!(classify(&facts), classify_by(&facts, Equivalence::Facts));
+    }
 }

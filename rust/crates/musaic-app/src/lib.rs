@@ -15,6 +15,8 @@
 //!   track tags, check fixes), as `App::with_*_env` methods.
 //! - [`jobs`]: the jobs stream's subscription and the library-change notice
 //!   for research requests (the operations are `ops::jobs`).
+//! - `research_after_scan`: the consent to research after scans, held against
+//!   what is true now (the operations are `ops::research`).
 //! - [`scan`]: starting a scan with the app's dependencies, and the scan
 //!   stream's start-unless-running-then-subscribe step.
 //! - [`logging`]: the app's log ([`logging::AppLog`], [`logging::Masks`],
@@ -32,6 +34,7 @@ pub mod jobs;
 pub mod logging;
 pub mod ops;
 mod research;
+mod research_after_scan;
 pub mod scan;
 pub mod work;
 

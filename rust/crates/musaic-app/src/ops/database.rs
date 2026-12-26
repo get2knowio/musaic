@@ -62,6 +62,7 @@ impl Database<'_> {
         self.app.0.resolver.invalidate(None);
         self.app.0.editions.clear();
         self.app.0.batches.clear();
+        crate::research_after_scan::check(self.app);
     }
 
     fn restore_with(
@@ -76,6 +77,9 @@ impl Database<'_> {
         // Neither the fingerprint pool nor the check sweep holds the gate; a
         // restore stops the one and suspends the other before the file is
         // swapped.
+        // Nor the research after scans, which reads and writes between its
+        // guarded steps.
+        let _dispatch = app.0.dispatcher.suspend();
         db_admin::restore_with(
             BackgroundWork {
                 pool: &app.0.pool,

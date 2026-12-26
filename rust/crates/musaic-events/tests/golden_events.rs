@@ -172,7 +172,9 @@ fn payloads_match_python_bytes() {
 ///   a report like the two above. It names an album but is not album-scoped,
 ///   so that no rerun or memo subscriber takes it;
 /// * `AlbumBatchChanged` (spec 016, an approved batch moved on): the batch id
-///   only, a report like the ones above.
+///   only, a report like the ones above;
+/// * `ScanResearchChanged` (spec 019): what became of a scan's research
+///   changed; the scan id only, a report like the ones above.
 ///
 /// Every other kind must match the recording.
 const ADDED_KINDS: &[EventKind] = &[
@@ -182,6 +184,7 @@ const ADDED_KINDS: &[EventKind] = &[
     EventKind::AgentStateChanged,
     EventKind::AlbumSaveChanged,
     EventKind::AlbumBatchChanged,
+    EventKind::ScanResearchChanged,
 ];
 
 /// Deliberate addition (issue #187): the background check sweep's

@@ -113,6 +113,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use musaic_core::Album;
+use musaic_db::scan_commits::Origin;
+use musaic_db::scan_dispatches::{Research, SkipReason};
 use musaic_events::{Bus, Event as BusEvent};
 use musaic_scan::{TrackOrder, list_flacs, py_resolve};
 use rusqlite::Connection;
@@ -374,6 +376,7 @@ struct Shared {
     inner: Mutex<Inner>,
     changed: Condvar,
     held: Mutex<Option<HeldHook>>,
+    research: Mutex<Option<ResearchHook>>,
 }
 
 /// Albums and folders a scan leaves exactly as they are: those of a
@@ -399,6 +402,10 @@ impl HeldAlbums {
 
 /// What [`ScanService::set_held`] asks before each scan.
 pub type HeldHook = Arc<dyn Fn() -> HeldAlbums + Send + Sync>;
+
+fn lock_hook<T>(hook: &Mutex<T>) -> MutexGuard<'_, T> {
+    hook.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -471,6 +478,10 @@ pub type DoneHook = Arc<dyn Fn() + Send + Sync>;
 /// A log line sink ([`ScanDeps::log`]).
 pub type LogHook = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// What [`ScanService::set_research_owed`] asks, with the scan's library
+/// folder.
+pub type ResearchHook = Arc<dyn Fn(&str) -> Research + Send + Sync>;
+
 /// What a scan needs besides the library path.
 #[derive(Clone)]
 pub struct ScanDeps {
@@ -491,6 +502,9 @@ pub struct ScanDeps {
     /// Where the scan's own problem lines go (a panicking hook); `None`:
     /// stderr.
     pub log: Option<LogHook>,
+    /// Who is starting it. A caller that joins a running scan changes
+    /// nothing.
+    pub origin: Origin,
 }
 
 /// The result of [`ScanService::start_scan`].
@@ -535,6 +549,7 @@ impl ScanService {
                 }),
                 changed: Condvar::new(),
                 held: Mutex::new(None),
+                research: Mutex::new(None),
             }),
         }
     }
@@ -543,6 +558,13 @@ impl ScanService {
     /// ([`HeldAlbums`]); asked once per scan, before it reads anything.
     pub fn set_held(&self, hook: HeldHook) {
         *self.shared.held.lock().unwrap_or_else(|e| e.into_inner()) = Some(hook);
+    }
+
+    /// Where a desktop scan learns whether research is owed for what it is
+    /// about to save (spec 019); asked once, just before the save. Without
+    /// it, nothing is.
+    pub fn set_research_owed(&self, hook: ResearchHook) {
+        *lock_hook(&self.shared.research) = Some(hook);
     }
 
     /// `get_state()`.
@@ -1512,6 +1534,15 @@ fn scan_body(
         .filter(|r| folder_parse_is_stale(&r.album))
         .map(|r| r.album.id.clone())
         .collect();
+    // Asked here, so consent given or withdrawn while the folders were read
+    // counts as it is now.
+    let research = match deps.origin {
+        Origin::Assistant => Research::Skipped(SkipReason::AssistantScan),
+        Origin::Desktop => {
+            let hook = lock_hook(&shared.research).clone();
+            hook.map_or(Research::Skipped(SkipReason::Off), |h| h(library_dir))
+        }
+    };
     let transitions = musaic_db::albums::save_snapshot_keeping(
         &mut conn,
         &resolved,
@@ -1519,8 +1550,12 @@ fn scan_body(
         &now,
         &albums_in,
         &adoptions,
-        &kept,
-        &reparsed,
+        &musaic_db::albums::Keeping {
+            keep: Some(&kept),
+            reparsed: Some(&reparsed),
+            origin: deps.origin,
+            research: Some(&research),
+        },
     )
     .map_err(|e| e.to_string())?;
     // The snapshot is committed: nothing after this point fails the scan,

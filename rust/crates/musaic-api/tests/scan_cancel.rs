@@ -111,6 +111,7 @@ impl World {
         let done = Arc::clone(&self.worker_done);
         let tick = Arc::clone(&self.tick);
         ScanDeps {
+            origin: Default::default(),
             open_db: Arc::new(move || Ok(connect(&db))),
             bus: Arc::clone(&self.bus),
             clock: Arc::new(move || {

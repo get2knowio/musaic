@@ -48,11 +48,13 @@ import {
   useActivityPanel,
 } from "@/lib/activityPanel";
 import { clearFinishedBulkRuns, stopBulkRun, type BulkRun } from "@/lib/bulkRuns";
+import { useCancelWaitingAfterScan } from "@/hooks/useResearchAfterScan";
 import { useScanRecords } from "@/hooks/useScanRecords";
+import { scanResearchText } from "@/lib/afterScanWords";
 import { countsText, scanTime } from "@/lib/scanSummary";
 import { reviewUrl } from "@/lib/reviewLinks";
 import { cancelRunningScan, isScanActive } from "@/lib/scanActivity";
-import type { Job } from "@/lib/types";
+import type { Job, ListedScanRecord } from "@/lib/types";
 import { albumChanged } from "@/lib/workWords";
 
 /** Finished jobs listed before "Show all N". */
@@ -378,23 +380,82 @@ function RecentScans({ onNavigate }: { onNavigate: () => void }) {
       <h3 className="text-sm font-medium">Recent scans</h3>
       <ul aria-label="Recent scans" className="mt-1.5 space-y-1.5">
         {found.slice(0, 5).map((r) => (
-          <li key={r.id} data-scan={r.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-3">
-            <span className="text-fg-2">{scanTime(r.committedAt)}</span>
-            <span>{r.firstScan ? `first scan, ${r.albumCount} albums added` : r.text}</span>
-            {r.current && !r.firstScan && r.counts.new > 0 && (
-              <Link
-                to={reviewUrl({ scan: r.id })}
-                onClick={onNavigate}
-                aria-label={`Review new albums of the scan of ${scanTime(r.committedAt)}`}
-                className={LINK}
-              >
-                Review new
-              </Link>
-            )}
-          </li>
+          <RecentScan key={r.id} scan={r} counts={r.text} onNavigate={onNavigate} />
         ))}
       </ul>
     </section>
+  );
+}
+
+/** One scan: what it found, and what became of the research after it (spec
+ *  019). */
+function RecentScan({
+  scan: r,
+  counts,
+  onNavigate,
+}: {
+  scan: ListedScanRecord;
+  counts: string;
+  onNavigate: () => void;
+}) {
+  const research = scanResearchText(r.research);
+  const batches = useResearchBatches().data;
+  const batch = (Array.isArray(batches) ? batches : []).find((b) => b.batchId === r.research?.batchId);
+  const waiting = batch?.counts.queued ?? 0;
+  const cancel = useCancelWaitingAfterScan();
+  // Cancel goes away when nothing waits any more: focus stays on the entry.
+  const focus = useKeptFocus<HTMLLIElement>();
+  const show = (button: HTMLElement) => {
+    const panel = button.closest('[role="dialog"]');
+    const entry = panel?.querySelector<HTMLElement>(`[data-batch-id="${CSS.escape(batch!.batchId)}"]`);
+    entry?.focus();
+    entry?.scrollIntoView?.({ block: "nearest" });
+  };
+  return (
+    <li
+      {...focus}
+      tabIndex={-1}
+      data-scan={r.id}
+      className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+    >
+      <span className="text-fg-2">{scanTime(r.committedAt)}</span>
+      <span>{r.firstScan ? `first scan, ${r.albumCount} ${r.albumCount === 1 ? "album" : "albums"} added` : counts}</span>
+      {r.current && !r.firstScan && r.counts.new > 0 && (
+        <Link
+          to={reviewUrl({ scan: r.id })}
+          onClick={onNavigate}
+          aria-label={`Review new albums of the scan of ${scanTime(r.committedAt)}`}
+          className={LINK}
+        >
+          Review new
+        </Link>
+      )}
+      {research && <span className="basis-full break-words">{research}</span>}
+      {batch && (
+        <button type="button" className={QUIET_BUTTON} onClick={(e) => show(e.currentTarget)}>
+          Show the requests<span className="sr-only"> of the scan of {scanTime(r.committedAt)}</span>
+        </button>
+      )}
+      {waiting > 0 && (
+        <button
+          type="button"
+          className={QUIET_BUTTON}
+          disabled={cancel.isPending}
+          aria-label={`Cancel waiting requests of the scan of ${scanTime(r.committedAt)}`}
+          onClick={() =>
+            cancel.mutate(r.id, {
+              onSuccess: ({ cancelled }) =>
+                toast.success(`Cancelled ${cancelled} waiting ${cancelled === 1 ? "request" : "requests"}.`, {
+                  duration: 4000,
+                }),
+              onError: (err) => toast.error(errorText(err, "Could not cancel the requests"), { duration: 4000 }),
+            })
+          }
+        >
+          Cancel waiting requests
+        </button>
+      )}
+    </li>
   );
 }
 

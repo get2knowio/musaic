@@ -7,6 +7,9 @@ import { useState } from "react";
 import { useLocation } from "react-router-dom";
 
 import { useDelegatedWork } from "@/hooks/useDelegatedWork";
+import { useResearchAfterScan } from "@/hooks/useResearchAfterScan";
+import { useScanRecords } from "@/hooks/useScanRecords";
+import { PAUSED_WORDS } from "@/lib/afterScanWords";
 import type { DelegatedWorkItem } from "@/lib/api";
 import { wasOwnCancel } from "@/lib/ownCancels";
 import { counted } from "@/lib/researchWords";
@@ -43,6 +46,34 @@ function sentence(changed: DelegatedWorkItem[]): string {
     .join(", ")}.`;
 }
 
+/**
+ * What research after scans says for itself (spec 019): requests sent after a
+ * scan, which nobody pressed a button for, and a pause. The first read of
+ * each is only remembered, so a reload says nothing.
+ */
+function useAfterScanNews(say: (text: string) => void) {
+  const records = useScanRecords().data;
+  const status = useResearchAfterScan().data;
+  const [sent, setSent] = useState<{ records: unknown; ids: ReadonlySet<string> } | null>(null);
+  const [state, setState] = useState<string | null>(null);
+
+  if (records && Array.isArray(records.records) && records !== sent?.records) {
+    const done = records.records.filter((r) => r.current && r.research?.state === "done");
+    setSent({ records, ids: new Set([...(sent?.ids ?? []), ...done.map((r) => r.id)]) });
+    const queued = done
+      .filter((r) => sent && !sent.ids.has(r.id))
+      .reduce((n, r) => n + (r.research?.queued ?? 0), 0);
+    if (queued > 0) say(`${counted(queued, "research request")} sent after the scan, waiting for an assistant.`);
+  }
+  if (typeof status?.state === "string" && status.state !== state) {
+    setState(status.state);
+    if (state !== null && status.state === "paused") {
+      const why = status.pausedReason ? `: ${PAUSED_WORDS[status.pausedReason]}` : "";
+      say(`Research after scans is paused${why}.`);
+    }
+  }
+}
+
 export default function WorkAnnouncer() {
   const { data } = useDelegatedWork();
   const { pathname } = useLocation();
@@ -50,6 +81,7 @@ export default function WorkAnnouncer() {
   // Numbered: the same words for another change are a new line, or the live
   // region, unchanged, would say nothing.
   const [said, setSaid] = useState({ n: 0, text: "" });
+  useAfterScanNews((text) => setSaid((s) => ({ n: s.n + 1, text })));
 
   if (Array.isArray(data) && data !== seen?.data) {
     setSeen({ data, states: new Map(data.map((i) => [i.workId, stateOf(i)])) });

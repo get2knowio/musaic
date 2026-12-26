@@ -179,6 +179,8 @@ pub(crate) struct BatchRef {
     pub origin: db::BatchOrigin,
     /// The check of a Fix all.
     pub check_id: Option<String>,
+    /// The scan of an after-scan batch.
+    pub scan_id: Option<String>,
     /// When the run started, ms.
     pub started_at: i64,
 }
@@ -259,6 +261,7 @@ pub(crate) fn enqueue(
         .then(|| synth::synthesize_cover(&resolution));
     let (base_revision, input_json, input_digest) = input(app, conn, job.album_id, job.hint)?;
     let attempt_digest = musaic_services::attempt::attempt_digest(conn, job.album_id)?;
+    let question_digest = musaic_services::attempt::question_digest(conn, job.album_id)?;
     let metadata_kind = if resolution.anchor.is_some() {
         "metadata.correct"
     } else {
@@ -319,6 +322,9 @@ pub(crate) fn enqueue(
             .filter(|r| children.iter().any(|(id, _)| *id == r.id))
         {
             db::set_attempt_digest(&tx, &row.id, &digest)?;
+            if let Some(question) = &question_digest {
+                db::set_question_digest(&tx, &row.id, question)?;
+            }
         }
     }
     tx.commit().map_err(musaic_db::Error::from)?;
@@ -331,6 +337,7 @@ pub(crate) fn enqueue(
 impl BatchRef {
     fn as_new(&self) -> db::NewBatch<'_> {
         db::NewBatch {
+            scan_id: self.scan_id.as_deref(),
             id: &self.id,
             origin: self.origin,
             check_id: self.check_id.as_deref(),
@@ -357,14 +364,35 @@ pub(crate) enum AskError {
     Failed(OpError),
 }
 
-/// [`enqueue`] without the resolver: the request is inserted unless the album
-/// has an unresolved one of the kind, in one transaction, with no write but
-/// the queue's own. The caller publishes.
-pub(crate) fn enqueue_only(
-    app: &App,
-    conn: &Connection,
-    ask: &Ask<'_>,
-) -> Result<db::Inserted, AskError> {
+/// What a request made without the resolver carries, derived from the album
+/// as it is now.
+struct Derived {
+    revision: String,
+    input: String,
+    input_digest: String,
+    attempt_digest: Option<String>,
+    question_digest: Option<String>,
+    id: String,
+    /// A group of its own: one request, one card.
+    group: String,
+}
+
+impl Derived {
+    fn work<'a>(&'a self, ask: &'a Ask<'_>) -> NewWork<'a> {
+        NewWork {
+            id: &self.id,
+            group_id: &self.group,
+            kind: ask.kind,
+            album_id: ask.album_id,
+            base_revision: &self.revision,
+            input_json: &self.input,
+            input_digest: &self.input_digest,
+            max_attempts: db::DEFAULT_MAX_ATTEMPTS,
+        }
+    }
+}
+
+fn derive(app: &App, conn: &Connection, ask: &Ask<'_>) -> Result<Derived, AskError> {
     let failed = |e: musaic_db::Error| AskError::Failed(e.into());
     let hint = (!ask.hint.is_empty()).then(|| ask.hint.to_owned());
     let (revision, context) =
@@ -376,30 +404,64 @@ pub(crate) fn enqueue_only(
     let input =
         serde_json::to_string(&context).map_err(|e| AskError::Failed(OpError::internal(e)))?;
     let input_digest = crate::research::digest(&crate::agent::to_json_text(&(&revision, &input)));
-    let attempt_digest =
-        musaic_services::attempt::attempt_digest(conn, ask.album_id).map_err(failed)?;
-    let id = crate::agent::delegation::uuid();
-    // A group of its own: one request, one card.
-    let group = (app.0.ai.ids)();
-    let work = NewWork {
-        id: &id,
-        group_id: &group,
-        kind: ask.kind,
-        album_id: ask.album_id,
-        base_revision: &revision,
-        input_json: &input,
-        input_digest: &input_digest,
-        max_attempts: db::DEFAULT_MAX_ATTEMPTS,
-    };
+    Ok(Derived {
+        revision,
+        input,
+        input_digest,
+        attempt_digest: musaic_services::attempt::attempt_digest(conn, ask.album_id)
+            .map_err(failed)?,
+        question_digest: musaic_services::attempt::question_digest(conn, ask.album_id)
+            .map_err(failed)?,
+        id: crate::agent::delegation::uuid(),
+        group: (app.0.ai.ids)(),
+    })
+}
+
+/// [`enqueue`] without the resolver: the request is inserted unless the album
+/// has an unresolved one of the kind, in one transaction, with no write but
+/// the queue's own. The caller publishes.
+pub(crate) fn enqueue_only(
+    app: &App,
+    conn: &Connection,
+    ask: &Ask<'_>,
+) -> Result<db::Inserted, AskError> {
+    let derived = derive(app, conn, ask)?;
     db::enqueue_new(
         conn,
-        &work,
+        &derived.work(ask),
         &ask.batch.as_new(),
         ask.epoch,
-        attempt_digest.as_deref(),
+        derived.attempt_digest.as_deref(),
+        derived.question_digest.as_deref(),
         millis(app.now()),
     )
-    .map_err(failed)
+    .map_err(|e| AskError::Failed(e.into()))
+}
+
+/// [`enqueue_only`] for the research after a scan, which asks a question once
+/// for its inputs, whatever became of the request ([`db::enqueue_once`]).
+pub(crate) fn enqueue_after_scan(
+    app: &App,
+    conn: &Connection,
+    ask: &Ask<'_>,
+) -> Result<db::Once, AskError> {
+    let derived = derive(app, conn, ask)?;
+    let question = derived
+        .question_digest
+        .as_deref()
+        .ok_or(AskError::Missing)?;
+    db::enqueue_once(
+        conn,
+        &derived.work(ask),
+        &ask.batch.as_new(),
+        ask.epoch,
+        db::Digests {
+            attempt: derived.attempt_digest.as_deref(),
+            question,
+        },
+        millis(app.now()),
+    )
+    .map_err(|e| AskError::Failed(e.into()))
 }
 
 fn group(conn: &Connection, rows: &[WorkRow]) -> Result<JobRow, musaic_db::Error> {
@@ -837,8 +899,11 @@ pub struct DelegatedItem {
     /// `released`, `revoked`, `failed`, `apply_failed`, `stale_context` or
     /// `cancelled`.
     pub end_reason: Option<String>,
-    /// What queued its batch: `research_all` or `fix_all`.
+    /// What queued its batch: `research_all`, `fix_all` or `after_scan`.
     pub batch_origin: Option<String>,
+    /// The scan of an `after_scan` batch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scan_id: Option<String>,
 }
 
 /// The six listed states, read from the database only: it writes nothing and
@@ -888,7 +953,8 @@ pub(crate) fn delegated_items(
             claimed_at: item.claimed_at.map(stamp),
             outcome: item.outcome,
             end_reason: end_reason(&row, item.last_ended.as_deref()),
-            batch_origin: item.batch_origin,
+            batch_origin: item.batch_origin.map(|o| o.as_str().to_string()),
+            scan_id: item.scan_id,
             holder: item.holder,
             last_heartbeat_at: item.last_heartbeat_at.map(stamp),
             lease_expires_at: row.lease_expires_at.map(stamp),

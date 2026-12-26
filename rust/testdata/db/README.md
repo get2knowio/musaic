@@ -56,3 +56,13 @@ check run and a queued research request. Made from `v16-empty.db` by the ignored
 generator `make_v27_scans_fixture` in
 `crates/musaic-db/tests/make_job_fixtures.rs` while the build's schema was v27.
 Frozen: the v28 upgrade tests copy it.
+
+`v28-research.db` is a synthetic database at schema v28: nine albums under the
+made-up library path (one Missing), two scan records (one a first scan, one
+listing two new albums and a Missing one), a finished Fix all and Research all
+batch, a research request in each of the eight states (some without an
+`attempt_digest`) and one pairing. Made from `v16-empty.db` by the ignored
+generator `make_v28_dispatch_fixture` in
+`crates/musaic-db/tests/make_job_fixtures.rs` while the build's schema was v28.
+Frozen: the v29 upgrade tests copy it, and nothing may regenerate it now that the schema is
+past v28.

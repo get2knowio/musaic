@@ -2,9 +2,10 @@
  * The one status the Library shows above its list (spec 009,
  * contracts/scan-status.md). Pure: the first row that matches wins.
  */
+import { scanResearchSentence } from "@/lib/afterScanWords";
 import type { ScanActivity } from "@/lib/scanActivity";
 import { countsText, scanTime } from "@/lib/scanSummary";
-import type { ScanCheckState, ScanRecordInfo } from "@/lib/types";
+import type { ScanCheckState, ScanRecordInfo, ScanResearch } from "@/lib/types";
 
 export type ScanStatusKind =
   | "none"
@@ -47,6 +48,10 @@ export interface ScanFound {
   unfinished: string[];
   /** New albums Review lists; null while not known. */
   needReview: number | null;
+  /** What became of the research after it (spec 019). */
+  research?: ScanResearch | null;
+  /** How many of its requests still wait for an assistant. */
+  researchWaiting?: number;
 }
 
 export interface ScanStatusInput {
@@ -150,6 +155,7 @@ function fromRecord(input: ScanStatusInput, found: ScanFound): ShownScanStatus {
       : null,
     running ? "Checks are still running for the new albums, so the count is not final." : null,
     incomplete ? `Could not finish: ${found.unfinished.join(", ")}.` : null,
+    scanResearchSentence(found.research, found.researchWaiting),
     waits,
   ]
     .filter(Boolean)

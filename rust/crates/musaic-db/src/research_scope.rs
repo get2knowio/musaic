@@ -49,6 +49,8 @@ pub struct ScopeRequest {
     pub state: String,
     /// The album's attempt digest when it was made.
     pub attempt_digest: Option<String>,
+    /// The digest of its facts and stored match when it was made.
+    pub question_digest: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -131,7 +133,7 @@ fn findings(conn: &Connection, ids_json: &str) -> Result<Vec<ScopeFinding>> {
 
 fn requests(conn: &Connection, epoch: &str, ids_json: &str) -> Result<Vec<ScopeRequest>> {
     let mut stmt = conn.prepare(
-        "SELECT album_id, kind, state, attempt_digest FROM delegated_work \
+        "SELECT album_id, kind, state, attempt_digest, question_digest FROM delegated_work \
          WHERE library_epoch = ?1 AND state NOT IN ('failed', 'cancelled') \
            AND album_id IN (SELECT value FROM json_each(?2)) \
          ORDER BY album_id, created_at, id",
@@ -142,6 +144,7 @@ fn requests(conn: &Connection, epoch: &str, ids_json: &str) -> Result<Vec<ScopeR
             kind: r.get(1)?,
             state: r.get(2)?,
             attempt_digest: r.get(3)?,
+            question_digest: r.get(4)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)

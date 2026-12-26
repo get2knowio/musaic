@@ -123,6 +123,8 @@ pub struct ScanHost {
     /// Called after the thumbnail submission for each album (tests).
     pub on_scan_album: Option<crate::scan::AlbumHook>,
     pub log: Arc<dyn HostLog>,
+    /// Who is starting the scan.
+    pub origin: musaic_db::scan_commits::Origin,
 }
 
 /// The scan's dependencies and its thumbnail pool
@@ -141,11 +143,13 @@ pub fn scan_deps_with_thumbs(host: ScanHost) -> (ScanDeps, crate::thumb_pool::Th
         thumbs_dir,
         on_scan_album: test_hook,
         log: scan_log,
+        origin,
     } = host;
     let thumbs = crate::thumb_pool::ThumbPool::new();
     let t_submit = thumbs.clone();
     let t_wait = thumbs.clone();
     let deps = ScanDeps {
+        origin,
         open_db: Arc::new(move || musaic_db::open_connection(&path).map_err(|e| e.to_string())),
         bus: Arc::new(bus),
         clock: Arc::new(move || musaic_db::backup::iso_seconds(clock())),

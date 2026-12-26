@@ -106,6 +106,7 @@ impl World {
     fn scan(&self) {
         let db = self.db.clone();
         let deps = ScanDeps {
+            origin: Default::default(),
             open_db: Arc::new(move || {
                 let c = Connection::open(&db).map_err(|e| e.to_string())?;
                 c.pragma_update(None, "foreign_keys", "ON")

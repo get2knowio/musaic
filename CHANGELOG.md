@@ -15,6 +15,13 @@ Security.
 
 ### Added
 
+- **Research after scans (opt in).** Turn it on in Settings, or from the Research all
+  preview, and after each scan you start Musaic looks the new albums up in MusicBrainz and
+  AcoustID and queues what it cannot settle for your assistant, as one group per scan.
+  Activity and the scan's summary say what was sent, what was left out and why, and the
+  waiting requests can be cancelled. It is off by default, pauses by itself when your
+  assistants, library folder or database change, and changes no file without your approval.
+
 - **Connect an assistant from the Research all preview.** Where no assistant may take the
   work, setup opens inside the dialog: your ticks and hint stay, the two rights research
   needs are granted or given to a new assistant, and a new preview says what changed. Nothing

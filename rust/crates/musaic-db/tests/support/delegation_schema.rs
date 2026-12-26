@@ -134,3 +134,16 @@ pub const V28_OBJECTS: &[(&str, &str, &str)] = &[
     ),
     ("index", "scan_commit_albums_album", "scan_commit_albums"),
 ];
+
+/// The v29 objects in `sqlite_master` order, after [`V28_OBJECTS`] (the added
+/// columns add no row).
+#[allow(dead_code)]
+pub const V29_OBJECTS: &[(&str, &str, &str)] = &[
+    ("table", "scan_dispatches", "scan_dispatches"),
+    (
+        "index",
+        "sqlite_autoindex_scan_dispatches_1",
+        "scan_dispatches",
+    ),
+    ("index", "delegated_work_album_kind", "delegated_work"),
+];

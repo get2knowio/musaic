@@ -1,14 +1,18 @@
 /**
  * "Research all" for whatever it is opened on (spec 015): the preview, one
  * confirmation, and what came of it. Opening reads the preview and nothing
- * else; only the Send button queues requests.
+ * else; only the Send button queues requests. Beside the preview, research
+ * after scans (spec 019) can be offered: a choice of its own, which neither
+ * sends this run nor is made by sending it.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
 
 import ConnectAssistant from "@/components/ConnectAssistant";
+import ResearchAfterScanDialog from "@/components/ResearchAfterScanDialog";
 import { useReturnFocus } from "@/components/DetailSheet/useReturnFocus";
+import { useResearchAfterScan } from "@/hooks/useResearchAfterScan";
 import { useResearchPreview } from "@/hooks/useResearchPreview";
 import { useResearchReadiness } from "@/hooks/useResearchReadiness";
 import {
@@ -317,6 +321,7 @@ function Body({
                   }}
                   connectRef={connectButton}
                 />
+                <AfterScanOffer />
               </>
             )}
           </>
@@ -352,6 +357,26 @@ function Body({
           </button>
         )}
       </div>
+    </>
+  );
+}
+
+/** "From now on too", at the end of the preview and apart from Send. */
+function AfterScanOffer() {
+  const status = useResearchAfterScan().data;
+  const [asking, setAsking] = useState(false);
+  const offered = !!status && status.state !== "on" && status.canEnable;
+  return (
+    <>
+      {offered && (
+        <div className="border-t border-line pt-3">
+          <p className="text-fg-2">From now on, the albums a scan finds new can be sent the same way.</p>
+          <button type="button" className={`mt-1 ${BUTTON}`} onClick={() => setAsking(true)}>
+            Also send new albums after each scan…
+          </button>
+        </div>
+      )}
+      <ResearchAfterScanDialog open={asking} onClose={() => setAsking(false)} />
     </>
   );
 }

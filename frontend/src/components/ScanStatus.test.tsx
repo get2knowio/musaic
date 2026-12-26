@@ -305,7 +305,11 @@ const summaryOf = (over: Partial<ScanSummaryResponse> = {}): ScanSummaryResponse
 });
 
 /** The scan server, with the record's routes. */
-function serveRecords(answer: () => ScanSummaryResponse, retry: () => Response = () => Response.json({ ran: [] })) {
+function serveRecords(
+  answer: () => ScanSummaryResponse,
+  retry: () => Response = () => Response.json({ ran: [] }),
+  batches: unknown[] = [],
+) {
   const base = fetch;
   vi.stubGlobal(
     "fetch",
@@ -318,6 +322,7 @@ function serveRecords(answer: () => ScanSummaryResponse, retry: () => Response =
         return Response.json({ scanId: "s1", kind: "new", albumIds: ["a0", "a1"] });
       }
       if (u === "/api/review") return Response.json(withAlbums(1));
+      if (u === "/api/research/batches") return Response.json(batches);
       return base(url, init);
     }),
   );
@@ -332,6 +337,16 @@ describe("ScanStatus with the scan's record", () => {
     await waitFor(() => expect(region()).toHaveTextContent("2 new albums · 1 needs review · 1 changed"));
     expect(screen.getByRole("link", { name: "Review 1 new album" })).toHaveAttribute("href", "/review?scan=s1");
     expect(screen.getByRole("link", { name: "Review everything" })).toHaveAttribute("href", "/review");
+  });
+
+  it("says what was sent to research and that it waits", async () => {
+    serveRecords(() => summaryOf({ research: { state: "done", queued: 2, batchId: "after1" } }), undefined, [
+      { batchId: "after1", counts: { queued: 2 } },
+    ]);
+    mountWithFinding();
+    await waitFor(() => expect(region()).toHaveTextContent("2 research requests are waiting for an assistant."));
+    expect(region()).not.toHaveTextContent(/being worked on/i);
+    expect(screen.getByRole("button", { name: "Dismiss" })).toBeVisible();
   });
 
   it("Retry sends one request and reports a refusal", async () => {

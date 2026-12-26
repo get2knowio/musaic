@@ -81,6 +81,7 @@ fn upgrades_every_legacy_state_grouped_once_and_retains_raw_history() {
         "DROP TABLE delegation_events; DROP TABLE delegation_event_state;
          DROP TABLE agent_host_observations; DROP TABLE research_history;
          DROP TABLE local_attempts;
+         DROP TABLE scan_dispatches;
          DROP TABLE scan_commit_albums; DROP TABLE scan_commits;
          ALTER TABLE check_runs DROP COLUMN unevaluated_json;
          ALTER TABLE albums DROP COLUMN mb_anchor_chosen;
@@ -701,6 +702,7 @@ fn batch(id: &str) -> queue::NewBatch<'_> {
         id,
         origin: queue::BatchOrigin::FixAll,
         check_id: Some("unidentified-album"),
+        scan_id: None,
         started_at: NOW - 5,
     }
 }
@@ -1127,6 +1129,7 @@ fn research(id: &str) -> queue::NewBatch<'_> {
         id,
         origin: queue::BatchOrigin::ResearchAll,
         check_id: None,
+        scan_id: None,
         started_at: NOW - 5,
     }
 }
@@ -1147,7 +1150,7 @@ fn the_insert_only_enqueue_reuses_an_unresolved_request_of_the_album_and_kind() 
         ..item("w1")
     };
     assert_eq!(
-        queue::enqueue_new(c, &first, &research(BATCH), &e, Some("digest"), NOW).unwrap(),
+        queue::enqueue_new(c, &first, &research(BATCH), &e, Some("digest"), None, NOW).unwrap(),
         queue::Inserted::Queued
     );
     // Another hint, batch and group: the same album and kind is one request.
@@ -1164,6 +1167,7 @@ fn the_insert_only_enqueue_reuses_an_unresolved_request_of_the_album_and_kind() 
             &research(OTHER_BATCH),
             &e,
             Some("digest"),
+            None,
             NOW + 1
         )
         .unwrap(),
@@ -1186,7 +1190,7 @@ fn the_insert_only_enqueue_reuses_an_unresolved_request_of_the_album_and_kind() 
         ..item("w3")
     };
     assert_eq!(
-        queue::enqueue_new(c, &cover, &research(BATCH), &e, None, NOW + 2).unwrap(),
+        queue::enqueue_new(c, &cover, &research(BATCH), &e, None, None, NOW + 2).unwrap(),
         queue::Inserted::Queued
     );
     assert_eq!(count(c, "delegated_work"), 2);
@@ -1206,7 +1210,7 @@ fn the_insert_only_enqueue_refuses_another_epoch_and_writes_nothing() {
     let (_dir, db) = db();
     let c = db.connection();
     assert_eq!(
-        queue::enqueue_new(c, &item("w"), &research(BATCH), "another", None, NOW).unwrap(),
+        queue::enqueue_new(c, &item("w"), &research(BATCH), "another", None, None, NOW).unwrap(),
         queue::Inserted::OtherEpoch
     );
     for table in [
@@ -1244,7 +1248,8 @@ fn two_connections_leave_one_unresolved_request_per_album_and_kind() {
                         };
                         let batch_id = format!("batch-{id}");
                         barrier.wait();
-                        queue::enqueue_new(&c, &work, &research(&batch_id), e, None, NOW).unwrap()
+                        queue::enqueue_new(&c, &work, &research(&batch_id), e, None, None, NOW)
+                            .unwrap()
                     })
                 })
                 .collect();
@@ -1277,7 +1282,7 @@ fn a_batch_read_has_its_origin_and_cancel_leaves_finished_and_reused_items() {
         ..new_work(&reused, "metadata.identify")
     };
     assert_eq!(
-        queue::enqueue_new(c, &again, &research(BATCH), &e, None, NOW).unwrap(),
+        queue::enqueue_new(c, &again, &research(BATCH), &e, None, None, NOW).unwrap(),
         queue::Inserted::AlreadyRequested
     );
     let made: Vec<Owned> = (0..3).map(|n| owned(&format!("new-{n}"))).collect();
@@ -1287,6 +1292,7 @@ fn a_batch_read_has_its_origin_and_cancel_leaves_finished_and_reused_items() {
             &new_work(o, "metadata.identify"),
             &research(BATCH),
             &e,
+            None,
             None,
             NOW,
         )

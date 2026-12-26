@@ -35,6 +35,7 @@ fn artist_after(meanwhile: &'static str) -> Option<(String, String)> {
     let (bus, _) = recording_bus();
     let (open, writer) = (db.clone(), db.clone());
     let deps = ScanDeps {
+        origin: Default::default(),
         open_db: Arc::new(move || Ok(connect(&open))),
         bus,
         clock: Arc::new(|| "2030-02-01T00:00:00Z".to_string()),

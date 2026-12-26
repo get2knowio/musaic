@@ -8,7 +8,7 @@ use musaic_checks::checks::tags_out_of_sync::settled_unsettled;
 use musaic_db::local_attempts::{Attempt, Inputs, Outcome};
 use musaic_db::research_scope::Scope;
 
-use crate::attempt::digest_of;
+use crate::attempt::{digest_of, question_of};
 use crate::scan::HeldAlbums;
 
 /// A question a collector's assistant may be asked.
@@ -87,6 +87,8 @@ pub struct Request {
     pub state: String,
     /// The album's attempt digest when it was made.
     pub attempt_digest: Option<String>,
+    /// [`crate::attempt::question_of`] when it was made.
+    pub question_digest: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -94,6 +96,8 @@ pub struct Facts {
     pub album_id: String,
     /// The digest of the album as it is now ([`crate::attempt`]).
     pub digest: String,
+    /// [`crate::attempt::question_of`] the album as it is now.
+    pub question: String,
     pub missing: bool,
     /// An unfinished conversion or save holds the album.
     pub held: bool,
@@ -147,6 +151,7 @@ pub fn facts_of(scope: &Scope, held: &HeldAlbums) -> Vec<Facts> {
             kind: r.kind.clone(),
             state: r.state.clone(),
             attempt_digest: r.attempt_digest.clone(),
+            question_digest: r.question_digest.clone(),
         });
     }
     let mut attempts: HashMap<&str, Vec<Attempt>> = HashMap::new();
@@ -164,9 +169,16 @@ pub fn facts_of(scope: &Scope, held: &HeldAlbums) -> Vec<Facts> {
         .map(|a| {
             let id = a.id.as_str();
             let inputs = inputs.get(id);
+            let digest = inputs.map(|i| digest_of(i)).unwrap_or_default();
             Facts {
                 album_id: a.id.clone(),
-                digest: inputs.map(|i| digest_of(i)).unwrap_or_default(),
+                question: question_of(
+                    &digest,
+                    a.release_group_mbid.as_deref(),
+                    a.release_mbid.as_deref(),
+                    a.anchor_chosen,
+                ),
+                digest,
                 missing: a.missing,
                 held: held.ids.contains(&a.id)
                     || a.path.as_ref().is_some_and(|p| held.paths.contains(p)),
@@ -256,7 +268,19 @@ struct Asked {
     pending: bool,
 }
 
-fn asked(facts: &Facts, kind: QuestionKind) -> Asked {
+/// When an answered request still counts for the album.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Equivalence {
+    /// Made against the album's present facts, whatever match is stored
+    /// (Research all).
+    #[default]
+    Facts,
+    /// Made from the present facts and stored match (research after a scan).
+    /// A request with no such digest is compared by its facts.
+    Question,
+}
+
+fn asked(facts: &Facts, kind: QuestionKind, by: Equivalence) -> Asked {
     let mut of_kind = facts
         .requests
         .iter()
@@ -271,7 +295,11 @@ fn asked(facts: &Facts, kind: QuestionKind) -> Asked {
             "queued" | "claimed" | "running" => out.pending = true,
             "awaiting_review" => out.awaiting = true,
             "applied" | "discarded" => {
-                out.settled |= r.attempt_digest.as_deref() == Some(facts.digest.as_str());
+                let same_facts = r.attempt_digest.as_deref() == Some(facts.digest.as_str());
+                out.settled |= match (by, r.question_digest.as_deref()) {
+                    (Equivalence::Question, Some(question)) => question == facts.question,
+                    _ => same_facts,
+                };
             }
             _ => {}
         }
@@ -279,7 +307,12 @@ fn asked(facts: &Facts, kind: QuestionKind) -> Asked {
     out
 }
 
+/// [`classify_by`] the rule of Research all.
 pub fn classify(facts: &Facts) -> Classified {
+    classify_by(facts, Equivalence::Facts)
+}
+
+pub fn classify_by(facts: &Facts, by: Equivalence) -> Classified {
     use QuestionKind::{Artwork, Identification, Metadata};
 
     let attempt = facts
@@ -361,7 +394,7 @@ pub fn classify(facts: &Facts) -> Classified {
     };
 
     if identifying {
-        let a = asked(facts, Identification);
+        let a = asked(facts, Identification, by);
         // A match was found and is not stored: it is the collector's to accept.
         let found =
             !facts.release_group && completed.is_some_and(|a| a.outcome == Outcome::Matched);
@@ -378,7 +411,7 @@ pub fn classify(facts: &Facts) -> Classified {
         put(Identification, reason, a.pending);
     }
     if metadata != Open::No {
-        let a = asked(facts, Metadata);
+        let a = asked(facts, Metadata, by);
         let (settled, unsettled) = metadata_parts(facts, completed);
         let reason = if metadata == Open::Ignored {
             Some(Reason::Ignored)
@@ -397,7 +430,7 @@ pub fn classify(facts: &Facts) -> Classified {
         put(Metadata, reason, a.pending);
     }
     if artwork != Open::No {
-        let a = asked(facts, Artwork);
+        let a = asked(facts, Artwork, by);
         let cover = completed.and_then(|a| a.cover_found);
         let reason = if artwork == Open::Ignored {
             Some(Reason::Ignored)

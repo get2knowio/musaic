@@ -111,6 +111,9 @@ fn batch_map(b: &BatchSummary) -> serde_json::Map<String, serde_json::Value> {
     m.insert("batchId".into(), json!(b.batch_id));
     m.insert("origin".into(), json!(b.origin.as_str()));
     m.insert("checkId".into(), json!(b.check_id));
+    if let Some(scan) = &b.scan_id {
+        m.insert("scanId".into(), json!(scan));
+    }
     m.insert("startedAt".into(), json!(stamp(b.started_at)));
     m.insert("finishedAt".into(), json!(b.finished_at.map(stamp)));
     m.insert("unfinished".into(), json!(b.unfinished));

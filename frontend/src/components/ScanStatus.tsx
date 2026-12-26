@@ -13,6 +13,7 @@ import { useQueryClient } from "@tanstack/react-query";
 
 import { useChecks } from "@/hooks/useChecks";
 import { useCheckSweepStatus } from "@/hooks/useCheckSweepStatus";
+import { useResearchBatches } from "@/hooks/useResearchBatches";
 import { readReviewFromNow, useReviewSnapshot } from "@/hooks/useReviewSnapshot";
 import { checkScanStatus } from "@/hooks/useScanFollower";
 import { useScanAlbums, useScanSummary } from "@/hooks/useScanRecords";
@@ -130,6 +131,10 @@ export function useScanStatus(input: {
   // Until the record of the scan that just ended is read, what is held is
   // about an earlier one.
   const behind = record.phase === "done" && record.scanId !== null && latest?.id !== record.scanId;
+  const batches = useResearchBatches().data;
+  const research = summary.data?.research;
+  const researchWaiting = (Array.isArray(batches) ? batches : []).find((b) => b.batchId === research?.batchId)
+    ?.counts.queued;
   const scanNew = useScanAlbums(scan && scan.counts.new > 0 && !scan.firstScan ? scan.id : null);
   const only = scan ? scanLimit(scan.id, scanNew) : null;
   const needReview = !scan
@@ -153,6 +158,8 @@ export function useScanStatus(input: {
             (i) => checks?.find((c) => c.meta.id === i.check)?.meta.label ?? i.check,
           ),
           needReview,
+          research,
+          researchWaiting,
         }
       : null;
   const shown = shownStatus({

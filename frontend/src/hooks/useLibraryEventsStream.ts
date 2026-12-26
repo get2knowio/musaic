@@ -107,6 +107,11 @@
  *                                       AlbumRenamed and AlbumDeleted; the
  *                                       summary on AlbumMarkedMissing and
  *                                       ChecksRerunFinished
+ *   research after scans (spec 019)   → ["research-after-scan"]: ScanResearch-
+ *                                       Changed (which also refreshes the three
+ *                                       scan keys), SettingsChanged,
+ *                                       LibraryScanCompleted, BulkBatch-
+ *                                       Completed, AgentStateChanged pairings
  *   AlbumSaveChanged(save, album)     → ["album-saves"] only (a report:
  *                                       the save's writes publish their own)
  *   AlbumBatchChanged(batch)          → ["album-batches"] only (a report,
@@ -157,6 +162,7 @@ import { ALBUM_SAVES_KEY } from "./useAlbumSaves";
 import { ALBUM_BATCHES_KEY } from "./useAlbumBatches";
 import { forgetReviewRevision, refreshReview } from "./useReviewSnapshot";
 import { refreshSteadily } from "@/lib/refreshSteadily";
+import { RESEARCH_AFTER_SCAN_KEY } from "./useResearchAfterScan";
 import { SCAN_ALBUMS_KEY, SCAN_RECORDS_KEY, SCAN_SUMMARY_KEY } from "./useScanRecords";
 
 type EventPayload = {
@@ -186,6 +192,9 @@ export function useLibraryEventsStream() {
       again(SCAN_RECORDS_KEY);
       again(SCAN_ALBUMS_KEY);
     };
+    // Research after scans (spec 019): whether the library was ever scanned,
+    // the folder, the database and who may take research are all part of it.
+    const onAfterScanChanged = () => again(RESEARCH_AFTER_SCAN_KEY);
     const onScanAlbumsChanged = () => {
       again(SCAN_SUMMARY_KEY);
       again(SCAN_ALBUMS_KEY);
@@ -265,6 +274,7 @@ export function useLibraryEventsStream() {
 
     const onLibraryWide = () => {
       onScanRecordsChanged();
+      onAfterScanChanged();
       onAlbumFilesChanged();
       onReviewChanged();
       again(["albums-snapshot"]);
@@ -377,6 +387,7 @@ export function useLibraryEventsStream() {
       onReviewChanged();
       // The library folder may be another one.
       onScanRecordsChanged();
+      onAfterScanChanged();
     });
     es.addEventListener("AgentStateChanged", (ev) => {
       // A pairing, an approval, an activity record or a change record
@@ -413,7 +424,14 @@ export function useLibraryEventsStream() {
       if (what === "pairings") {
         again(AGENT_DIAGNOSTICS_QUERY_KEY);
         readinessChanged();
+        // Who may take research is part of what was agreed to.
+        onAfterScanChanged();
       }
+    });
+    // What became of a scan's research changed (spec 019).
+    es.addEventListener("ScanResearchChanged", () => {
+      onScanRecordsChanged();
+      onAfterScanChanged();
     });
     // A save was recorded, advanced, ended or was dismissed. A report: the
     // writes publish their own events.
@@ -461,4 +479,5 @@ function resyncAllBusCaches(qc: QueryClient): void {
   qc.invalidateQueries({ queryKey: SCAN_SUMMARY_KEY });
   qc.invalidateQueries({ queryKey: SCAN_RECORDS_KEY });
   qc.invalidateQueries({ queryKey: SCAN_ALBUMS_KEY });
+  qc.invalidateQueries({ queryKey: RESEARCH_AFTER_SCAN_KEY });
 }

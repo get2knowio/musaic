@@ -38,6 +38,7 @@ fn scan(db: &Path, lib: &str) -> BTreeSet<String> {
     let seen = fresh.clone();
     let opener = db.to_path_buf();
     let deps = ScanDeps {
+        origin: Default::default(),
         open_db: Arc::new(move || Ok(connect(&opener))),
         bus,
         clock: Arc::new(|| "2030-01-01T00:00:00Z".to_string()),

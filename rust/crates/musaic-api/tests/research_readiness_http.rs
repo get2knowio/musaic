@@ -92,6 +92,7 @@ async fn the_work_list_and_the_batches_gain_fields_and_keep_the_others() {
             id: "batch",
             origin: BatchOrigin::ResearchAll,
             check_id: None,
+            scan_id: None,
             started_at: 1_000,
         },
         1_000,

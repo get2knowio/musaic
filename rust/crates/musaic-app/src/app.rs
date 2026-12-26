@@ -37,6 +37,7 @@ use std::time::{Duration, SystemTime};
 use musaic_checks::{CheckEnv, ChecksSideEffects, Registry, ResolutionSource};
 use musaic_core::config::ConfigDir;
 use musaic_db::Db;
+use musaic_db::scan_commits::Origin;
 use musaic_events::{Bus, Event, EventKind, Relay, Subscriber, Topic};
 use musaic_resolve::Resolver;
 use musaic_scan::TrackOrder;
@@ -61,6 +62,7 @@ use musaic_services::production::{
 use musaic_services::thumb_pool::ThumbPool;
 
 use crate::logging::{AppLog, LogSink, MaskingStore, Masks};
+pub use crate::research_after_scan::{DispatchHook, DispatchPoint, DispatchTiming};
 
 /// The log target of the shutdown lines.
 const SHUTDOWN_TARGET: &str = "musaic.main";
@@ -126,6 +128,9 @@ pub struct AppBuilder {
     sweep_refresh_tick: Duration,
     host_env: Option<crate::agent::claude_desktop::HostEnv>,
     host_cleanup: bool,
+    dispatch_hook: Option<DispatchHook>,
+    dispatch_timing: DispatchTiming,
+    dispatch_wakes: bool,
 }
 
 /// How long [`App::shutdown`] waits for the fingerprint pool's thread to
@@ -200,7 +205,29 @@ impl AppBuilder {
             sweep_refresh_tick: musaic_services::check_sweep::REFRESH_TICK,
             host_env: None,
             host_cleanup: false,
+            dispatch_hook: None,
+            dispatch_timing: DispatchTiming::default(),
+            dispatch_wakes: true,
         }
+    }
+
+    /// Test seam: called at each step of the research after a scan, which it
+    /// can end there.
+    pub fn dispatch_hook(mut self, hook: DispatchHook) -> Self {
+        self.dispatch_hook = Some(hook);
+        self
+    }
+
+    /// How long the research after a scan sleeps (tests shorten it).
+    pub fn dispatch_timing(mut self, timing: DispatchTiming) -> Self {
+        self.dispatch_timing = timing;
+        self
+    }
+
+    /// Test seam: `false` leaves the dispatcher to its timer alone.
+    pub fn dispatch_wakes(mut self, on: bool) -> Self {
+        self.dispatch_wakes = on;
+        self
     }
 
     /// Whether the sweep may run checks that use the network. Default:
@@ -569,6 +596,8 @@ impl AppBuilder {
         let state = App(Arc::new(AppInner {
             checks_online,
             review_revision: std::sync::Mutex::new(0),
+            research_choice: Default::default(),
+            dispatcher: Default::default(),
             research_previews: std::sync::Mutex::default(),
             config,
             db_path,
@@ -660,6 +689,8 @@ impl AppBuilder {
         }
         crate::agent::startup_housekeeping(&state);
         crate::agent::claude_desktop::sweep_at_start(&state);
+        // After the housekeeping, before anything can scan.
+        crate::research_after_scan::wire(&state);
         crate::agent::start_expiry_ticker(&state);
         if self.check_sweep {
             state.start_check_sweep(
@@ -670,6 +701,11 @@ impl AppBuilder {
                 self.sweep_refresh_tick,
             );
         }
+        // Last: what was owed when the app closed is looked at now.
+        if self.dispatch_wakes {
+            crate::research_after_scan::subscribe(&state);
+        }
+        state.start_dispatcher(&network, self.dispatch_timing, self.dispatch_hook);
         Ok(state)
     }
 }
@@ -792,6 +828,10 @@ pub struct AppInner {
     pub(crate) batch_records: Arc<BatchRecords>,
     /// The records of approved saves (spec 014).
     pub(crate) saves: Arc<SaveStore>,
+    /// The consent to research after scans (spec 019).
+    pub(crate) research_choice: crate::research_after_scan::Choice,
+    /// What sends what scans owe.
+    pub(crate) dispatcher: crate::research_after_scan::Dispatcher,
     /// The research previews that can still be confirmed (`ops::research`).
     pub(crate) research_previews: std::sync::Mutex<crate::ops::research::Previews>,
     pub fingerprinting: Fingerprinting,
@@ -992,6 +1032,30 @@ impl App {
         });
     }
 
+    /// Start the research after scans; its lookups go through the background
+    /// network path, as the sweep's do.
+    fn start_dispatcher(
+        &self,
+        network: &Network,
+        timing: DispatchTiming,
+        hook: Option<DispatchHook>,
+    ) {
+        let inner = &self.0;
+        let weak = Arc::downgrade(&self.0);
+        let busy: Arc<dyn Fn() -> bool + Send + Sync> =
+            Arc::new(move || weak.upgrade().is_some_and(|i| App(i).sweep_should_wait()));
+        let background = network.background(&inner.transport, busy, inner.dispatcher.stop_flag());
+        let parts = startup::parts_factory(
+            inner.resolver.clone(),
+            background,
+            inner.secrets.clone(),
+            inner.fingerprinting.fingerprinter(),
+            inner.bus.clone(),
+            inner.clock.clone(),
+        )();
+        inner.dispatcher.start(self, parts, timing, hook);
+    }
+
     /// Start shutting down: every open SSE stream ends cleanly
     /// (its body finishes, so the client sees the end of the response and
     /// the server's graceful drain is not held up by `EventSource`s), and
@@ -1088,6 +1152,14 @@ impl App {
             .store(true, std::sync::atomic::Ordering::SeqCst);
         // Parked event polls end now instead of at their wait.
         self.0.agent.notify_events();
+        // The research after scans stops between two steps; what is owed
+        // stays owed.
+        if !self.0.dispatcher.stop_within(SHUTDOWN_SWEEP_WAIT) {
+            self.0.log.warn(
+                SHUTDOWN_TARGET,
+                "research after a scan is still busy; closing without waiting for it",
+            );
+        }
         // The sweep first: it stops its request in flight at once, and it
         // must not start a batch after the scan below ends.
         let sweep_stopped = self.0.sweeper.stop_within(SHUTDOWN_SWEEP_WAIT);
@@ -1227,7 +1299,13 @@ impl App {
     /// before `LibraryScanCompleted` and the terminal status, on every path
     /// (services/scan.py:402-404).
     pub fn scan_deps_with_thumbs(&self) -> (ScanDeps, ThumbPool) {
+        self.scan_deps_from(Origin::Desktop)
+    }
+
+    /// [`App::scan_deps_with_thumbs`] for a scan `origin` starts.
+    pub(crate) fn scan_deps_from(&self, origin: Origin) -> (ScanDeps, ThumbPool) {
         musaic_services::scan_run::scan_deps_with_thumbs(musaic_services::scan_run::ScanHost {
+            origin,
             db_path: self.0.db_path.clone(),
             clock: self.0.clock.clone(),
             bus: self.0.bus.clone(),

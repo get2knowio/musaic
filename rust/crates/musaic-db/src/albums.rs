@@ -17,7 +17,8 @@ use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
 use crate::Result;
-use crate::scan_commits::{self, Kind};
+use crate::scan_commits::{self, Kind, Origin};
+use crate::scan_dispatches::{self, Research};
 
 /// Columns a scan may overwrite on an existing row. Everything else on the
 /// row (MusicBrainz anchor, AI review stamp, `missing_since`) belongs to
@@ -348,24 +349,37 @@ pub fn save_snapshot_adopting(
         now,
         albums,
         adoptions,
-        &std::collections::HashSet::new(),
-        &std::collections::HashSet::new(),
+        &Keeping::default(),
     )
 }
 
-/// [`save_snapshot_adopting`] that leaves the rows of `keep` as they are now:
-/// albums the scan did not read, because another operation was writing them.
-/// That operation may have refreshed its row, or moved it to another id,
+/// What a scan tells [`save_snapshot_keeping`] besides what it read.
+#[derive(Debug, Default)]
+pub struct Keeping<'a> {
+    /// Rows to leave as they are: albums the scan did not read, because
+    /// another operation was writing them.
+    pub keep: Option<&'a HashSet<String>>,
+    /// Rows whose stored folder-name fields differ from a fresh parse of the
+    /// folder name, which is no change to the album.
+    pub reparsed: Option<&'a HashSet<String>>,
+    /// Who started the scan.
+    pub origin: Origin,
+    /// What a scan that found new albums records about research
+    /// ([`crate::scan_dispatches`]); `None` records nothing.
+    pub research: Option<&'a Research>,
+}
+
+/// [`save_snapshot_adopting`] that leaves the rows of [`Keeping::keep`] as
+/// they are now. The operation writing them may have refreshed its row, or moved it to another id,
 /// since the scan began, so `albums` holds only what the row was. They still
 /// count as found.
 ///
 /// Every save writes its record ([`crate::scan_commits`]) in the same
 /// transaction: a row is `new` when no library had it, `returned` or
 /// `missing` with the transitions this save makes, and `changed` when what a
-/// scan records about it differs. A kept row is none of these. `reparsed`
-/// names the rows whose stored folder-name fields differ from a fresh parse
-/// of the folder name, which is no change to the album.
-#[allow(clippy::too_many_arguments)]
+/// scan records about it differs. A kept row is none of these. A record that
+/// lists a new album also gets its `scan_dispatches` row, when
+/// [`Keeping::research`] says what to write.
 pub fn save_snapshot_keeping(
     conn: &mut Connection,
     library_dir: &str,
@@ -373,9 +387,11 @@ pub fn save_snapshot_keeping(
     now: &str,
     albums: &[Album],
     adoptions: &[Adoption],
-    keep: &std::collections::HashSet<String>,
-    reparsed: &std::collections::HashSet<String>,
+    keeping: &Keeping<'_>,
 ) -> Result<SnapshotResult> {
+    let none = HashSet::new();
+    let keep = keeping.keep.unwrap_or(&none);
+    let reparsed = keeping.reparsed.unwrap_or(&none);
     let tx = crate::immediate(conn)?;
     let first_scan = scan_commits::is_first_scan(&tx, library_dir)?;
     tx.execute(
@@ -525,8 +541,14 @@ pub fn save_snapshot_keeping(
             first_scan,
             album_count: rows.len(),
             albums: &kinds,
+            origin: keeping.origin,
         },
     )?;
+    if let Some(research) = keeping.research
+        && !new.is_empty()
+    {
+        scan_dispatches::insert(&tx, &scan_id, research, now)?;
+    }
     result.scan_id = scan_id;
     result.counts = counts;
     tx.commit()?;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { batchTitle } from "@/lib/researchBatches";
+import { batchTitle, requestedBy } from "@/lib/researchBatches";
 import type { BatchSummary } from "@/lib/api";
 
 const batch = (over: Partial<BatchSummary>): BatchSummary => ({
@@ -25,5 +25,21 @@ describe("a batch's title", () => {
 
   it("keeps the Fix all title", () => {
     expect(batchTitle(batch({}), "No cover art")).toBe("12 research requests from Fix all · No cover art");
+  });
+});
+
+describe("the three origins", () => {
+  it("titles a scan's batch as such, and never calls another one Fix all", () => {
+    const b = batch({ origin: "after_scan", checkId: null });
+    expect(batchTitle(b, "")).toBe("12 research requests sent after a scan");
+    expect(batchTitle({ ...b, size: 1 }, "")).toBe("1 research request sent after a scan");
+    expect(batchTitle(batch({ origin: "something_new" as never, checkId: null }), "")).toBe("12 research requests");
+  });
+
+  it("says who asked for a request", () => {
+    expect(requestedBy("fix_all")).toBe("Research requested by Fix all");
+    expect(requestedBy("research_all")).toBe("Research requested by Research all");
+    expect(requestedBy("after_scan")).toBe("Research requested after a scan");
+    expect(requestedBy(null)).toBe("Research requested in a batch");
   });
 });
