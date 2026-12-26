@@ -172,6 +172,25 @@ fn every_disc_of_a_merged_set_is_restored() {
     assert_eq!(c.files(), held);
 }
 
+#[test]
+fn tracks_of_a_merged_set_renamed_since_are_restored() {
+    let (c, run, before) = both_written(Numbered::Through);
+    let (album, dir) = convert(&c);
+    // One of each disc, and the second takes the name the first had.
+    std::fs::rename(dir.join(track_name(1)), dir.join("first.flac")).unwrap();
+    std::fs::rename(dir.join(track_name(3)), dir.join(track_name(1))).unwrap();
+    let out = restore(&c, &run, &album);
+    assert!(
+        out.files.iter().all(|f| f.1 == FileRestore::Restored),
+        "{out:?}"
+    );
+    let now = bytes_in(&dir);
+    assert_eq!(now["first.flac"], before[&track_name(1)]);
+    assert_eq!(now[&track_name(1)], before[&track_name(3)]);
+    assert_eq!(now[&track_name(4)], before[&track_name(4)]);
+    assert_eq!(outcomes(&c, &run), [Some("restored"); 2]);
+}
+
 // The conversion renumbers and retags the second disc, so its files are not
 // what the run left; the first disc's old names now name other content or the
 // same files with their disc tags gone.

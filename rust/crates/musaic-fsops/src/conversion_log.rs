@@ -622,6 +622,38 @@ pub fn gathers_away(dir: &Path, id: &str) -> bool {
         .any(|m| m.album_id == id && !m.destination)
 }
 
+impl Record {
+    /// Whether the record says, with no more to look at, that the rows of
+    /// member `id` were folded into the destination's.
+    pub fn folded(&self, id: &str) -> bool {
+        let named = |step: &Value| {
+            step.get("step").and_then(Value::as_str) == Some("fold")
+                && step.get("ok").and_then(Value::as_bool) == Some(true)
+                && step
+                    .get("results")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|r| r.get("from")?.as_array())
+                    .flatten()
+                    .any(|from| from.as_str() == Some(id))
+        };
+        // Only a conversion that did all of its steps has this id.
+        (self.finished_at.is_some() && self.album_id_after.is_some())
+            || self.attempts.iter().flat_map(|a| &a.steps).any(named)
+    }
+}
+
+/// The last conversion that gathers or gathered album `id` into another one
+/// and had not ended before `since`: an older one was of an album that had the
+/// id earlier.
+pub fn last_gathering(dir: &Path, id: &str, since: &str) -> Option<Record> {
+    all(dir).into_iter().rfind(|r| {
+        r.finished_at.as_deref().is_none_or(|end| end >= since)
+            && r.members.iter().any(|m| m.album_id == id && !m.destination)
+    })
+}
+
 /// The unfinished records of album `id`.
 pub fn unfinished_of(dir: &Path, id: &str) -> Vec<Record> {
     unfinished(dir)
@@ -712,6 +744,18 @@ mod tests {
         set.finished_at = Some("2026-01-02T03:05:05Z".into());
         set.save().unwrap();
         assert!(!gathers_away(&logs, "two"));
+        // Abandoned before the fold, it folded nothing.
+        let found = |since: &str| last_gathering(&logs, "two", since);
+        assert!(!found("2026-01-02T03:05:05Z").unwrap().folded("two"));
+        assert!(found("2026-01-02T03:05:06Z").is_none());
+        assert!(last_gathering(&logs, "abc", "").is_none());
+        set.attempts[0].steps.push(
+            json!({"step": "fold", "ok": true, "results": [{"into": "abc", "from": ["two"]}]}),
+        );
+        assert!(set.folded("two") && !set.folded("three"));
+        set.attempts.clear();
+        set.album_id_after = Some("def".into());
+        assert!(set.folded("two"));
         // No temporary file is left beside it.
         let names: Vec<String> = std::fs::read_dir(&dir)
             .unwrap()

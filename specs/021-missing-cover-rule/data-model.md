@@ -65,7 +65,9 @@ digest and track fingerprints, in order. An approval names it.
 `intact` → `used` (restored) or `discarded`; `damaged` when its own digest fails.
 
 Per file: `pending`, `recovery_kept`, `staged`, `written`, `different`; for a
-restore `restoring`, `restored`, `left_edited`, `left_missing`. The digest the
+restore `restoring`, `restored`, `left_edited`, `left_missing`, `left_copies` (the
+name is gone and several files have the content), `left_renamed` (a `cover.jpg` that
+has another name now). The digest the
 file will have is recorded as `staged` before it replaces the original.
 
 The record also keeps each album's own state: `pending`, `writing`, `written`,
@@ -82,9 +84,19 @@ and reported.
 When a disc's album is folded into another by a multi-disc conversion, its entry
 follows to the surviving album and folder and is marked `merged` (left out of the file
 when false), so one record can list an album more than once; the leads stay where they are,
-by position. An entry that had not had its turn ends `gone`. File names are not changed:
-a track the conversion renamed is `left_missing`, one it retagged `left_edited`. A
+by position. An entry that had not had its turn ends `gone`. File names are not changed
+by a rename or a merge. When a restore misses a recorded name it reads the plain files
+of the album's folder (no links, no subfolders) and takes the one track with exactly the
+content the run left; the record gets the new name before the file is replaced. A track
+that was also retagged or edited is not found: `left_missing`, or `left_edited` when it
+kept its name. With every recorded name still there the folder is not read, so two tracks
+that swapped names are both `left_edited`. A
 `cover.jpg` in the folder of a `merged` entry is never taken for the run's.
+
+Each entry keeps its `position` in the run's database list (absent in older records).
+At start a record that names another album than the database follows it: by that row,
+which moves in the transaction of a rename, or by the conversion record that names the
+album as gathered. What neither settles is left as it is.
 
 A run's record also holds what the history needs once the database's rows are
 pruned or restored over (kind, scan, scope, consent id, the times, state and

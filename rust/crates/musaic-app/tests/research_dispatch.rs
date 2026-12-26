@@ -506,9 +506,12 @@ fn the_app_can_be_dropped_while_the_dispatcher_sleeps() {
 fn unfinished_checks_hold_it_back_until_a_retry_makes_them_final() {
     let w = World::on();
     w.add(&[ONE]);
-    // One check of the scan failed before it was looked at.
+    // One check of the scan failed before it was looked at. No later run may
+    // take its place: the fingerprints' own rerun can come after the checks
+    // already count as finished.
     let scan = w.scan_then(|w| {
         w.checked();
+        w.quiet();
         w.sql(
             "UPDATE check_runs SET status = 'failed' WHERE id =
                  (SELECT MAX(id) FROM check_runs WHERE check_id = 'no-cover-art')",

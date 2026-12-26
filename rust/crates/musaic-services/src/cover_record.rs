@@ -59,11 +59,16 @@ pub enum FileState {
     Restored,
     LeftEdited,
     LeftMissing,
+    /// Its name is gone and more than one file has its content.
+    LeftCopies,
+    /// A cover file that has another name now.
+    LeftRenamed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileRecord {
-    /// A bare file name.
+    /// A bare file name: the one it was written under, or, once a restore has
+    /// found the file under another, that one.
     pub name: String,
     pub len: u64,
     /// Of the whole file before the write.
@@ -121,6 +126,11 @@ pub struct AlbumRecord {
     /// name since. A cover file there is not known to be the run's.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub merged: bool,
+    /// Its position in the run's list in the database. That row moves with the
+    /// album in the transaction that renames it, so it says which album this
+    /// is when the event of the rename was lost.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<u32>,
 }
 
 /// An album of the list that was not approved for writing, and why: kept so
@@ -224,6 +234,7 @@ impl RunRecord {
             sidecar: None,
             warnings: Vec::new(),
             merged: false,
+            position: None,
         });
     }
 
@@ -248,6 +259,19 @@ impl RunRecord {
 }
 
 impl AlbumRecord {
+    /// The album is `new_id` in `new_path` now; `merged` when its files became
+    /// part of that album. One gathered before its turn is gone.
+    pub fn follow(&mut self, new_id: &str, new_path: &str, merged: bool) {
+        self.album_id = new_id.to_string();
+        self.path = new_path.to_string();
+        if merged {
+            self.merged = true;
+            if self.state == AlbumState::Pending {
+                self.state = AlbumState::Gone;
+            }
+        }
+    }
+
     /// Whether what it was is still needed to restore from: something of it
     /// was, or may have been, written and is not put back.
     pub fn keeps_recovery(&self) -> bool {
@@ -279,7 +303,7 @@ impl RunRecord {
     }
 }
 
-fn bare(name: &str) -> bool {
+pub(crate) fn bare(name: &str) -> bool {
     !matches!(name, "" | "." | "..") && !name.contains(['/', '\\'])
 }
 
@@ -500,16 +524,7 @@ impl CoverStore {
     }
 
     fn follow(&self, old_id: &str, new_id: &str, new_path: &str, merged: bool) {
-        let moved = self.each_of(old_id, |album| {
-            album.album_id = new_id.to_string();
-            album.path = new_path.to_string();
-            if merged {
-                album.merged = true;
-                if album.state == AlbumState::Pending {
-                    album.state = AlbumState::Gone;
-                }
-            }
-        });
+        let moved = self.each_of(old_id, |album| album.follow(new_id, new_path, merged));
         if let Err(e) = moved {
             musaic_log::warning(
                 LOG,

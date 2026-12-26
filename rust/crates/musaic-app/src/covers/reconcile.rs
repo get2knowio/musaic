@@ -4,9 +4,12 @@
 //! or removed here: the one thing removed is a temporary file the interrupted
 //! write left beside a track it was rewriting.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use musaic_db::cover_runs::{self, Reason, RunState};
+use musaic_db::renames::rename_plan_row;
+use musaic_fsops::conversion_log::{self, Record};
 use musaic_services::cover_record::{AlbumRecord, AlbumState, FileState, Progress, RunRecord};
 use musaic_services::cover_write::{Found, inspect};
 use musaic_tags::add_picture::temporary;
@@ -145,8 +148,143 @@ pub(crate) fn albums(app: &App, record: &mut RunRecord, only: Option<&[usize]>) 
     }
 }
 
+/// Where an album of a record is now.
+#[derive(Clone)]
+struct Whereabouts {
+    id: String,
+    path: String,
+    merged: bool,
+}
+
+/// Whether every file the conversion lists for the member is in the
+/// destination and none is in the member's folder: what the fold of the rows
+/// asks for before it is done.
+fn all_gathered(log: &Record, member: &str, destination: &Path) -> bool {
+    let mut files = log.files.iter().filter(|f| f.album_id == member).peekable();
+    files.peek().is_some()
+        && files.all(|f| destination.join(&f.new_name).is_file())
+        && log
+            .members
+            .iter()
+            .filter(|m| m.album_id == member)
+            .all(|m| musaic_scan::list_flacs(Path::new(&m.folder)).is_empty())
+}
+
+/// Which album the entry at `a` is, when the record names another than what is
+/// stored says: the process ended between a rename or a merge and its event.
+/// `None` when they agree or when it cannot be told.
+fn moved_unheard(
+    conn: &rusqlite::Connection,
+    logs: &Path,
+    record: &RunRecord,
+    a: &AlbumRecord,
+) -> musaic_db::Result<Option<Whereabouts>> {
+    let path_of = |id: &str| -> musaic_db::Result<Option<String>> {
+        Ok(rename_plan_row(conn, id)?.and_then(|r| r.path))
+    };
+    let gathered = conversion_log::last_gathering(logs, &a.album_id, &record.info.approved_at);
+    // The run's own row of the album moved in the transaction of the rename.
+    let listed = match a.position {
+        None => None,
+        Some(at) => cover_runs::albums(conn, &record.run_id)?
+            .into_iter()
+            .find(|row| row.position == at)
+            .and_then(|row| row.album_id),
+    };
+    if let Some(id) = listed {
+        if id == a.album_id {
+            return Ok(None);
+        }
+        let Some(path) = path_of(&id)? else {
+            return Ok(None);
+        };
+        // Rows a restore of the database brought back can be older than the
+        // record: then the folders have to say the same.
+        let same_database = musaic_db::delegated_work::epoch(conn)? == record.library.epoch;
+        let certain = same_database
+            || (path_of(&a.album_id)?.is_none()
+                && Path::new(&path).is_dir()
+                && (!Path::new(&a.path).exists()
+                    || same_file::is_same_file(&path, &a.path).unwrap_or(false)));
+        return Ok(certain.then_some(Whereabouts {
+            id,
+            path,
+            merged: gathered
+                .is_some_and(|log| log.finished_at.is_none() || log.folded(&a.album_id)),
+        }));
+    }
+    // A merge leaves the row without an album when the run lists the survivor
+    // too, as a removal does: the conversion's record tells them apart.
+    let Some(log) = gathered else {
+        return Ok(None);
+    };
+    if path_of(&a.album_id)?.is_some() {
+        return Ok(None);
+    }
+    let mut ids = vec![log.album_id_before.clone(), log.album_id_expected.clone()];
+    ids.extend(log.album_id_after.clone());
+    ids.sort();
+    ids.dedup();
+    let mut found = Vec::new();
+    for id in ids {
+        if let Some(path) = path_of(&id)? {
+            found.push((id, path));
+        }
+    }
+    // Neither name, or both: not known.
+    let [(id, path)] = &found[..] else {
+        return Ok(None);
+    };
+    let certain = log.folded(&a.album_id)
+        || (log.finished_at.is_none() && all_gathered(&log, &a.album_id, Path::new(path)));
+    Ok(certain.then(|| Whereabouts {
+        id: id.clone(),
+        path: path.clone(),
+        merged: true,
+    }))
+}
+
+/// Have the record name its albums as the library does. The events of renames
+/// and merges do this as they happen; what a stop kept from being announced is
+/// settled here, from stored state alone, so that doing it again changes
+/// nothing. An album that cannot be told stays as it is, and a restore of it
+/// says that the library has no such album.
+fn follow_unheard(app: &App, conn: &rusqlite::Connection, record: &mut RunRecord) {
+    let logs = musaic_services::multi_disc_convert::log_dir(app.config_dir());
+    // By the id the record has: the discs merged into an album follow it,
+    // whether or not a row of their own says so.
+    let mut now = BTreeMap::new();
+    for a in &record.albums {
+        match moved_unheard(conn, &logs, record, a) {
+            Ok(Some(found)) => {
+                now.insert(a.album_id.clone(), found);
+            }
+            Ok(None) => {}
+            Err(e) => app.log().warn(
+                LOG_TARGET,
+                &format!("an album of a cover run could not be looked up: {e}"),
+            ),
+        }
+    }
+    if now.is_empty() {
+        return;
+    }
+    for a in &mut record.albums {
+        if let Some(found) = now.get(&a.album_id).cloned() {
+            a.follow(&found.id, &found.path, found.merged);
+        }
+    }
+    if let Err(e) = app.0.cover_store.save(record) {
+        app.log().error(
+            LOG_TARGET,
+            &format!("a cover run record could not follow its albums: {e}"),
+        );
+    }
+}
+
 /// At start: every run that was under way is interrupted and never continued,
-/// and every album left in between is read back.
+/// and every album left in between is read back. First each record is made to
+/// name its albums as the library does.
 pub(crate) fn at_start(app: &App) {
     let now = app.now_iso();
     let guard = app.gate().begin_work();
@@ -162,6 +300,10 @@ pub(crate) fn at_start(app: &App) {
     let store = app.0.cover_store.clone();
     let _edit = store.edit();
     for mut record in store.runs() {
+        // First: what is read back below is read in the album's folder.
+        if let Some(conn) = &conn {
+            follow_unheard(app, conn, &mut record);
+        }
         if record.info.state == Progress::Running {
             record.info.state = Progress::Interrupted;
             record.info.reason = Some(Reason::Interrupted.as_str().to_string());

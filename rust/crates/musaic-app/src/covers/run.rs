@@ -370,6 +370,10 @@ fn turn(app: &App, record: &RunRecord) -> Result<Pass, OpError> {
         .iter()
         .position(|a| a.state == AlbumState::Pending);
     let allowed = {
+        // Begun since: with the lock held, nothing waits for a restore.
+        let Some(_db) = app.database_now() else {
+            return Ok(Pass::Waits(recheck));
+        };
         let _lock = app.0.covers.lock();
         may(app, record)?
     };

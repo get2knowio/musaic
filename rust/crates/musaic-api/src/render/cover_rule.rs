@@ -130,6 +130,8 @@ fn restore_result(r: FileRestore) -> &'static str {
         FileRestore::Restored => "restored",
         FileRestore::LeftEdited => "left_edited",
         FileRestore::LeftMissing => "left_missing",
+        FileRestore::LeftCopies => "left_copies",
+        FileRestore::LeftRenamed => "left_renamed",
         FileRestore::RecoveryDamaged => "recovery_damaged",
         FileRestore::Untouched => "untouched",
     }

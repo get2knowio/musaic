@@ -33,6 +33,16 @@ fn missing() -> OpError {
     )
 }
 
+/// No row has the id the record names: the album was removed, or it was
+/// renamed in a way nothing stored tells of ([`super::reconcile`]).
+fn not_in_library() -> OpError {
+    refused(
+        "album_missing",
+        "The library has no album under the name this run recorded: it was removed, or renamed \
+         without the run hearing of it. Nothing was changed.",
+    )
+}
+
 fn discarded() -> OpError {
     gone(
         "recovery_discarded",
@@ -99,9 +109,10 @@ pub(crate) fn restore(app: &App, run_id: &str, album_id: &str) -> Result<Restore
         return Err(discarded());
     }
     let conn = musaic_db::open_connection(app.db_path())?;
-    if musaic_db::renames::rename_plan_row(&conn, album_id)?.is_none()
-        || musaic_db::albums::missing_since(&conn, album_id)?.is_some_and(|m| !m.is_empty())
-    {
+    if musaic_db::renames::rename_plan_row(&conn, album_id)?.is_none() {
+        return Err(not_in_library());
+    }
+    if musaic_db::albums::missing_since(&conn, album_id)?.is_some_and(|m| !m.is_empty()) {
         return Err(missing());
     }
     // What a conversion, a save or a batch holds, and another cover run's
@@ -219,12 +230,12 @@ pub(crate) fn restore(app: &App, run_id: &str, album_id: &str) -> Result<Restore
     };
     let carry_out = |record: &mut RunRecord| -> std::io::Result<Vec<Restored>> {
         // Decided for all of them before the first write.
-        let plans = wanted
-            .iter()
-            .map(|a| RestorePlan::of(&store, record, *a))
-            .collect::<std::io::Result<Vec<_>>>()?;
+        let plans = RestorePlan::of(&store, record, &wanted)?;
         if plans.iter().any(RestorePlan::damaged) {
             return Ok(plans.into_iter().map(RestorePlan::given_up).collect());
+        }
+        for (a, plan) in wanted.iter().zip(&plans) {
+            plan.follow_names(&mut record.albums[*a]);
         }
         let mut parts = Vec::new();
         for (a, plan) in wanted.iter().zip(plans) {

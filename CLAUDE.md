@@ -253,12 +253,22 @@ the SSE relay). Callers never call those directly.
   list showed has changed. Each written or restored album publishes `AlbumTagsChanged` and
   `AlbumCoverChanged` under `in_bulk_run`; a run publishes one `BulkBatchCompleted` for what
   it wrote, and so does a restore. A restore rebuilds only the files the run's write left
-  unchanged, and needs no consent. Pausing the rule or turning it off changes the consent
+  unchanged, and needs no consent. A track renamed since is found by its exact recorded
+  content among the plain files of the album's own folder; two with that content are both
+  left, and so is a renamed cover file. Pausing the rule or turning it off changes the consent
   file at once, also during a database restore, and never waits for one with the consent lock
   held; the waiting lists are ended once the file is there again, or at the next start
   (`covers::check` decides it from the lists and the file). Lock order, for whoever takes
   more than one: the work gate, the album slot and the database file's lock, the record edit
-  lock, the consent lock (`musaic-app/src/covers.rs`).
+  lock, the consent lock (`musaic-app/src/covers.rs`). The automation rule is paused, resumed
+  and turned off in the same way (`App::database_now`).
+- Every connection to the library database is opened through `musaic_db::open_connection` or
+  `Db::open`, never `Connection::open`: neither creates a file (only `Db::open_or_create`
+  does), and both wait while a restore replaces the file (`musaic-db/src/file.rs`). That wait
+  comes last in every lock order and can be made with any lock held: the replacing thread
+  takes no lock while it lasts, and it ends before the restore does. `App::db_gate` is another
+  matter: a restore holds it until its follow-up is done, which takes the consent locks, so it
+  is never waited for with one of those held.
 - `ScanResearchChanged(scan_id)` is the same kind of report for the research after a scan
   (spec 019): no rerun subscriber, and the dispatcher does not subscribe to it. The
   dispatcher (`musaic-app/src/research_after_scan/dispatch.rs`) is woken by other events,
@@ -529,7 +539,10 @@ nothing and nobody is marked Missing from a partial walk.
   under `<config dir>/cover-runs/` and the verified images under `<config dir>/cover-images/`,
   outside the database so that a restore of it loses neither. Recovery information is kept
   until the collector discards it. What an interrupted write did is read back from the files
-  (`musaic-app/src/covers/reconcile.rs`); nothing recorded is written again. A partly done
+  (`musaic-app/src/covers/reconcile.rs`); nothing recorded is written again. The same step
+  first has each record follow an album whose rename or merge was committed and never
+  announced, from the run's own database rows and the conversion records; an album that
+  cannot be told is left, and its restore answers `album_missing`. A partly done
   album is held until it is restored or kept. One exception, for the scan alone: such an
   album whose row is Missing is not held from it, so that a returned folder is Present
   again and can be restored.

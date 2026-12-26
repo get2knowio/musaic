@@ -2,6 +2,7 @@
 //! byte for byte (spec 021). Each step is recorded before the next, so that
 //! after any stop a file is the one before, the one written, or neither.
 
+use std::ffi::OsString;
 use std::io;
 use std::path::Path;
 
@@ -17,7 +18,8 @@ use sha2::{Digest, Sha256};
 use crate::album_save::refresh_album_row;
 use crate::cover_eligibility::{TrackFacts, is_cover_file, read_track};
 use crate::cover_record::{
-    AlbumRecord, AlbumState, CoverStore, FileState, RecoveryError, RunRecord, SidecarRecord, sha256,
+    AlbumRecord, AlbumState, CoverStore, FileRecord, FileState, RecoveryError, RunRecord,
+    SidecarRecord, bare, sha256,
 };
 use crate::cover_sidecar::{self, SidecarError};
 use crate::error::OpError;
@@ -129,6 +131,11 @@ fn digest(path: &Path) -> Option<String> {
     Some(sha.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// Whether a file of this name is a track of its folder.
+fn is_track(name: &str) -> bool {
+    !name.starts_with("._") && name.to_ascii_lowercase().ends_with(".flac")
+}
+
 /// The names of the folder's tracks and whether it has a cover image.
 fn folder(dir: &Path) -> Result<(Vec<String>, bool), Reason> {
     let mut tracks = Vec::new();
@@ -137,10 +144,7 @@ fn folder(dir: &Path) -> Result<(Vec<String>, bool), Reason> {
         let entry = entry.map_err(|_| Reason::Unreadable)?;
         let name = entry.file_name().to_string_lossy().into_owned();
         cover |= is_cover_file(&name);
-        if !name.starts_with("._")
-            && name.to_ascii_lowercase().ends_with(".flac")
-            && !entry.path().is_dir()
-        {
+        if is_track(&name) && !entry.path().is_dir() {
             tracks.push(name);
         }
     }
@@ -357,6 +361,10 @@ pub enum FileRestore {
     Restored,
     LeftEdited,
     LeftMissing,
+    /// Its name is gone and more than one file of the folder has its content.
+    LeftCopies,
+    /// The cover file, which has another name now.
+    LeftRenamed,
     RecoveryDamaged,
     /// Left as it is because of another file.
     Untouched,
@@ -370,45 +378,184 @@ pub struct Restored {
     pub damaged: bool,
 }
 
+/// The plain files directly in `dir` and their digests: no link is followed.
+fn plain_files(dir: &Path) -> Vec<(OsString, String)> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| Some((e.file_name(), digest(&e.path())?)))
+        .collect()
+}
+
+/// Whether nothing is there under the name, which is not the same as a file
+/// that cannot be read.
+fn is_gone(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+}
+
+impl FileRecord {
+    /// Whether a file with this digest is this track, as written or as before.
+    fn is(&self, digest: &str) -> bool {
+        self.sha256 == digest || self.after_sha256.as_deref() == Some(digest)
+    }
+}
+
+enum Elsewhere {
+    No,
+    /// The name it has now and its digest.
+    At(String, String),
+    Copies,
+}
+
+/// Look among the files of the folder for the one `file` was, by its whole
+/// content. `others` are the tracks the record lists in the folder beside it:
+/// what is under one's name and is that one is not a candidate, nor is a name
+/// in `taken`.
+fn elsewhere(
+    dir: &Path,
+    listing: &[(OsString, String)],
+    file: &FileRecord,
+    others: &[&FileRecord],
+    taken: &[String],
+) -> Elsewhere {
+    let having = |want: &str| -> Vec<&(OsString, String)> {
+        listing
+            .iter()
+            .filter(|(name, digest)| {
+                digest == want
+                    && !taken.iter().any(|t| name.to_str() == Some(t))
+                    && !others.iter().any(|o| {
+                        o.is(digest)
+                            && same_file::is_same_file(dir.join(name), dir.join(&o.name))
+                                .unwrap_or(false)
+                    })
+            })
+            .collect()
+    };
+    let mut found = file.after_sha256.as_deref().map(having).unwrap_or_default();
+    if found.is_empty() {
+        found = having(&file.sha256);
+    }
+    match found[..] {
+        [] => Elsewhere::No,
+        [(name, digest)] => match name.to_str() {
+            Some(name) if is_track(name) && bare(name) => {
+                Elsewhere::At(name.to_owned(), digest.clone())
+            }
+            // Not a track any more, or a name that cannot be recorded.
+            _ => Elsewhere::No,
+        },
+        _ => Elsewhere::Copies,
+    }
+}
+
 /// What a restore of one album would do, decided before its first write.
 #[derive(Debug)]
 pub struct RestorePlan {
     out: Restored,
     /// By position: the digest the file has now and the lead to put back.
     wanted: Vec<(usize, String, Vec<u8>)>,
+    /// By position: the name a file was found under that has another now.
+    names: Vec<(usize, String)>,
 }
 
 impl RestorePlan {
-    /// Read the files of the record's album at `a`, and every lead needed.
-    /// Nothing is written.
-    pub fn of(store: &CoverStore, record: &RunRecord, a: usize) -> io::Result<RestorePlan> {
-        let dir = Path::new(&record.albums[a].path);
-        let mut out = Restored::default();
-        let mut wanted = Vec::new();
-        for (i, file) in record.albums[a].files.iter().enumerate() {
-            let now = digest(&dir.join(&file.name));
-            let found = match &now {
-                None => FileRestore::LeftMissing,
-                Some(now) if *now == file.sha256 => FileRestore::Restored,
-                Some(now) if Some(now) == file.after_sha256.as_ref() => {
-                    let expected = file.lead_sha256.as_deref().unwrap_or_default();
-                    match store.lead(&record.run_id, a, i, expected) {
-                        Ok(lead) => {
-                            wanted.push((i, now.clone(), lead));
-                            FileRestore::Restored
+    /// Read the files of the record's albums at `places`, all in one folder,
+    /// and every lead needed. Nothing is written. Only when a recorded name is
+    /// gone is the rest of the folder read: a track renamed since is the one
+    /// file with exactly its content.
+    pub fn of(
+        store: &CoverStore,
+        record: &RunRecord,
+        places: &[usize],
+    ) -> io::Result<Vec<RestorePlan>> {
+        let Some(first) = places.first() else {
+            return Ok(Vec::new());
+        };
+        let folder = &record.albums[*first].path;
+        let dir = Path::new(folder);
+        let here = |a: usize| record.albums[a].files.iter();
+        let listing = places
+            .iter()
+            .flat_map(|a| here(*a))
+            .any(|f| is_gone(&dir.join(&f.name)))
+            .then(|| plain_files(dir));
+        let mut taken = Vec::new();
+        let mut plans = Vec::new();
+        for &a in places {
+            let mut plan = RestorePlan {
+                out: Restored::default(),
+                wanted: Vec::new(),
+                names: Vec::new(),
+            };
+            for (i, file) in here(a).enumerate() {
+                let mut name = file.name.clone();
+                let path = dir.join(&name);
+                let mut now = digest(&path);
+                if let Some(listing) = &listing {
+                    let others: Vec<&FileRecord> = record
+                        .albums
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, album)| album.path == *folder)
+                        .flat_map(|(b, album)| album.files.iter().enumerate().map(move |f| (b, f)))
+                        .filter(|(b, (j, _))| (*b, *j) != (a, i))
+                        .map(|(_, (_, f))| f)
+                        .collect();
+                    // Its name is gone, or is another track's since.
+                    let moved = match &now {
+                        Some(now) => !file.is(now) && others.iter().any(|o| o.is(now)),
+                        None => is_gone(&path),
+                    };
+                    if moved {
+                        match elsewhere(dir, listing, file, &others, &taken) {
+                            Elsewhere::No => {}
+                            Elsewhere::Copies => {
+                                plan.out.files.push((name, FileRestore::LeftCopies));
+                                continue;
+                            }
+                            Elsewhere::At(at, digest) => {
+                                taken.push(at.clone());
+                                plan.names.push((i, at.clone()));
+                                (name, now) = (at, Some(digest));
+                            }
                         }
-                        Err(RecoveryError::Damaged) => {
-                            out.damaged = true;
-                            FileRestore::RecoveryDamaged
-                        }
-                        Err(RecoveryError::Io(e)) => return Err(e),
                     }
                 }
-                Some(_) => FileRestore::LeftEdited,
-            };
-            out.files.push((file.name.clone(), found));
+                let found = match &now {
+                    None => FileRestore::LeftMissing,
+                    Some(now) if *now == file.sha256 => FileRestore::Restored,
+                    Some(now) if Some(now) == file.after_sha256.as_ref() => {
+                        let expected = file.lead_sha256.as_deref().unwrap_or_default();
+                        match store.lead(&record.run_id, a, i, expected) {
+                            Ok(lead) => {
+                                plan.wanted.push((i, now.clone(), lead));
+                                FileRestore::Restored
+                            }
+                            Err(RecoveryError::Damaged) => {
+                                plan.out.damaged = true;
+                                FileRestore::RecoveryDamaged
+                            }
+                            Err(RecoveryError::Io(e)) => return Err(e),
+                        }
+                    }
+                    Some(_) => FileRestore::LeftEdited,
+                };
+                plan.out.files.push((name, found));
+            }
+            plans.push(plan);
         }
-        Ok(RestorePlan { out, wanted })
+        Ok(plans)
+    }
+
+    /// Have the record name each file as it is named now. Before any file is
+    /// replaced, so that what a stopped restore did can be read back.
+    pub fn follow_names(&self, album: &mut AlbumRecord) {
+        for (i, name) in &self.names {
+            album.files[*i].name = name.clone();
+        }
     }
 
     pub fn damaged(&self) -> bool {
@@ -426,6 +573,22 @@ impl RestorePlan {
     }
 }
 
+/// Whether the cover file the run made is in the folder under another name. It
+/// is the collector's then. Of a merged album that cannot be said.
+fn renamed_cover(dir: &Path, album: &AlbumRecord, sidecar: &SidecarRecord) -> bool {
+    !album.merged
+        && std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|e| {
+                // The size first, so that no track is read.
+                e.metadata()
+                    .is_ok_and(|m| m.is_file() && m.len() == album.image_bytes)
+                    && digest(&e.path()).as_deref() == Some(sidecar.sha256.as_str())
+            })
+}
+
 /// Put the album at `a` back to what it was. A file changed since the write is
 /// left as it is; with any needed recovery information damaged, nothing is
 /// written at all.
@@ -435,11 +598,11 @@ pub fn restore_album(
     a: usize,
     hook: Hook<'_>,
 ) -> io::Result<Restored> {
-    let plan = RestorePlan::of(store, record, a)?;
-    if plan.damaged() {
-        return Ok(plan.given_up());
+    match RestorePlan::of(store, record, &[a])?.pop() {
+        Some(plan) if plan.damaged() => Ok(plan.given_up()),
+        Some(plan) => restore_planned(store, record, a, plan, hook),
+        None => Ok(Restored::default()),
     }
-    restore_planned(store, record, a, plan, hook)
 }
 
 /// Carry out a plan that is not damaged. Each file is compared again with
@@ -452,7 +615,10 @@ pub fn restore_planned(
     hook: Hook<'_>,
 ) -> io::Result<Restored> {
     let dir = Path::new(&record.albums[a].path).to_path_buf();
-    let RestorePlan { mut out, wanted } = plan;
+    plan.follow_names(&mut record.albums[a]);
+    let RestorePlan {
+        mut out, wanted, ..
+    } = plan;
     record.albums[a].state = AlbumState::Restoring;
     store.save(record)?;
     for (i, now, lead) in wanted {
@@ -495,6 +661,7 @@ pub fn restore_planned(
             Some(_) => FileRestore::LeftEdited,
             // Gone is what a restore makes it, unless it cannot be read.
             None if path.exists() => FileRestore::LeftEdited,
+            None if renamed_cover(&dir, &record.albums[a], sidecar) => FileRestore::LeftRenamed,
             None => FileRestore::Restored,
         });
     }
@@ -503,12 +670,14 @@ pub fn restore_planned(
         file.state = match result {
             FileRestore::Restored => FileState::Restored,
             FileRestore::LeftMissing => FileState::LeftMissing,
+            FileRestore::LeftCopies => FileState::LeftCopies,
             _ => FileState::LeftEdited,
         };
     }
     if let (Some(s), Some(result)) = (&mut album.sidecar, out.sidecar) {
         s.state = match result {
             FileRestore::Restored => FileState::Restored,
+            FileRestore::LeftRenamed => FileState::LeftRenamed,
             _ => FileState::LeftEdited,
         };
     }

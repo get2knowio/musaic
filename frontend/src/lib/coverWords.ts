@@ -124,12 +124,16 @@ export const FILE_STATE_WORDS: Record<string, string> = {
   restored: "as it was",
   left_edited: "left, edited since",
   left_missing: "left, not found",
+  left_copies: "left, renamed and there more than once",
+  left_renamed: "left, renamed since",
 };
 
 export const RESTORE_WORDS: Record<string, string> = {
   restored: "restored",
   left_edited: "edited since",
   left_missing: "not found",
+  left_copies: "renamed, and there more than once",
+  left_renamed: "renamed since",
   recovery_damaged: "its recovery information is damaged",
   untouched: "not touched",
 };

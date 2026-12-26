@@ -288,8 +288,8 @@ function Album({ run, album: a, onNavigate }: { run: CoverRun; album: CoverRunAl
       </span>
       {inBetween && a.files.length > 0 && (
         <ul aria-label={`Files of ${a.title}`} className="pl-3">
-          {a.files.map((f) => (
-            <li key={f.name} className="break-all">
+          {a.files.map((f, i) => (
+            <li key={`${i} ${f.name}`} className="break-all">
               {f.name}: {FILE_STATE_WORDS[f.state] ?? f.state}
             </li>
           ))}

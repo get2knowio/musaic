@@ -48,9 +48,14 @@ pub const RESTORE_REFUSED: &str = "Cannot restore the database while a scan, che
 /// 409 detail when work is refused because a restore is running.
 pub const WORK_REFUSED: &str = "A database restore is in progress. Try again when it finishes.";
 
-/// The database file's lock: a restore replaces the file and takes it for
-/// writing; every other database user takes it for reading (a poisoned lock
-/// is used as is). Held by musaic-app's `App` as `db_gate`.
+/// The lock of a restore over the database: held for writing from before the
+/// file is replaced until what follows from it is done (the scrub, the lapses
+/// of the consents). Who reads for longer than one operation, or must not see
+/// the state in between, takes it for reading (a poisoned lock is used as is).
+/// Most readers do not: that no connection is opened while the file itself is
+/// replaced is `musaic_db::open_connection`'s own doing, for everybody. Not
+/// reentrant, and taken before a consent's lock. Held by musaic-app's `App` as
+/// `db_gate`.
 pub type DbGate = RwLock<()>;
 
 /// What a [`WorkGuard`] is held for (the desktop shell names the work a

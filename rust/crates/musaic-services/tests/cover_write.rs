@@ -112,14 +112,190 @@ fn damaged_recovery_restores_nothing() {
     assert_eq!(w.files(), written);
 }
 
+fn rename(w: &World, from: u8, to: &str) {
+    std::fs::rename(w.dir.join(name(from)), w.dir.join(to)).unwrap();
+}
+
 #[test]
-fn a_renamed_track_is_left_missing() {
+fn a_renamed_track_is_restored_under_the_name_it_has() {
     let w = World::new();
     w.write();
-    std::fs::rename(w.dir.join(name(3)), w.dir.join("renamed.flac")).unwrap();
+    rename(&w, 3, "3. Closing.flac");
+    let restored = w.restore();
+    assert_eq!(
+        restored.files[2],
+        ("3. Closing.flac".into(), FileRestore::Restored)
+    );
+    let mut want = w.before.clone();
+    let bytes = want.remove(&name(3)).unwrap();
+    want.insert("3. Closing.flac".into(), bytes);
+    assert_eq!(w.files(), want);
+    let album = &w.stored().albums[0];
+    assert_eq!(album.state, AlbumState::Restored);
+    assert_eq!(album.files[2].name, "3. Closing.flac");
+    assert_eq!(album.files[2].state, FileState::Restored);
+}
+
+// Numbers moved up by one: each old name but the first is another track's now.
+#[test]
+fn renumbered_tracks_are_each_restored() {
+    let w = World::new();
+    w.write();
+    for n in [3, 2, 1] {
+        rename(&w, n, &name(n + 1));
+    }
+    let restored = w.restore();
+    for n in 1..=3 {
+        let at = usize::from(n) - 1;
+        assert_eq!(restored.files[at], (name(n + 1), FileRestore::Restored));
+        assert_eq!(w.files()[&name(n + 1)], w.before[&name(n)]);
+    }
+    assert!(!w.dir.join(name(1)).exists());
+    assert_eq!(w.stored().albums[0].state, AlbumState::Restored);
+}
+
+#[test]
+fn a_renamed_track_with_a_copy_is_left_and_so_is_the_copy() {
+    let w = World::new();
+    w.write();
+    rename(&w, 3, "renamed.flac");
+    // Under a name that is no track's, it is a copy all the same.
+    std::fs::copy(w.dir.join("renamed.flac"), w.dir.join("renamed.bak")).unwrap();
+    let written = w.files();
+    let restored = w.restore();
+    assert_eq!(restored.files[2], (name(3), FileRestore::LeftCopies));
+    for file in ["renamed.flac", "renamed.bak"] {
+        assert_eq!(w.files()[file], written[file], "{file}");
+    }
+    assert_eq!(w.files()[&name(1)], w.before[&name(1)]);
+    let album = &w.stored().albums[0];
+    assert_eq!(album.state, AlbumState::PartlyRestored);
+    assert_eq!(album.files[2].state, FileState::LeftCopies);
+    // With the copy gone it can be told which one it is.
+    std::fs::remove_file(w.dir.join("renamed.bak")).unwrap();
+    assert_eq!(
+        w.restore().files[2],
+        ("renamed.flac".into(), FileRestore::Restored)
+    );
+    assert_eq!(w.files()["renamed.flac"], w.before[&name(3)]);
+}
+
+#[test]
+fn a_track_renamed_and_edited_is_left_missing() {
+    let w = World::new();
+    w.write();
+    let path = w.dir.join("renamed.flac");
+    rename(&w, 3, "renamed.flac");
+    let mut edited = musaic_tags::FlacFile::open(&path).unwrap();
+    edited.tags_mut().set("MOOD", "calm");
+    edited.save().unwrap();
+    let edited = std::fs::read(&path).unwrap();
     let restored = w.restore();
     assert_eq!(restored.files[2], (name(3), FileRestore::LeftMissing));
+    assert_eq!(std::fs::read(&path).unwrap(), edited);
     assert_eq!(w.files()[&name(1)], w.before[&name(1)]);
+}
+
+#[test]
+fn a_track_moved_out_of_the_folder_is_not_looked_for() {
+    let w = World::new();
+    w.write();
+    let (inner, outer) = (w.dir.join("bonus"), w.lib.join(name(2)));
+    std::fs::create_dir(&inner).unwrap();
+    rename(&w, 3, &format!("bonus/{}", name(3)));
+    std::fs::rename(w.dir.join(name(2)), &outer).unwrap();
+    let held = (
+        std::fs::read(inner.join(name(3))).unwrap(),
+        std::fs::read(&outer).unwrap(),
+    );
+    let restored = w.restore();
+    assert_eq!(restored.files[1].1, FileRestore::LeftMissing);
+    assert_eq!(restored.files[2].1, FileRestore::LeftMissing);
+    assert_eq!(std::fs::read(inner.join(name(3))).unwrap(), held.0);
+    assert_eq!(std::fs::read(&outer).unwrap(), held.1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_renamed_track_is_not_followed() {
+    let w = World::new();
+    w.write();
+    let outer = w.lib.join("elsewhere.flac");
+    std::fs::rename(w.dir.join(name(3)), &outer).unwrap();
+    std::os::unix::fs::symlink(&outer, w.dir.join("renamed.flac")).unwrap();
+    let written = std::fs::read(&outer).unwrap();
+    assert_eq!(w.restore().files[2].1, FileRestore::LeftMissing);
+    assert!(w.dir.join("renamed.flac").is_symlink());
+    assert_eq!(std::fs::read(&outer).unwrap(), written);
+}
+
+// The file under the recorded name is the one asked about: a copy of the
+// written one beside it is the collector's.
+#[test]
+fn a_copy_beside_an_edited_track_is_not_touched() {
+    let w = World::new();
+    w.write();
+    std::fs::copy(w.dir.join(name(2)), w.dir.join("kept.flac")).unwrap();
+    std::fs::write(w.dir.join(name(2)), b"theirs").unwrap();
+    let kept = w.files()["kept.flac"].clone();
+    // Also when another track's name is gone, and the folder is looked through.
+    rename(&w, 3, "renamed.flac");
+    let restored = w.restore();
+    assert_eq!(restored.files[1], (name(2), FileRestore::LeftEdited));
+    assert_eq!(restored.files[2].1, FileRestore::Restored);
+    assert_eq!(w.files()["kept.flac"], kept);
+}
+
+#[test]
+fn a_track_put_back_already_and_then_renamed_counts_as_restored() {
+    let w = World::new();
+    w.write();
+    w.restore_at(&stop_at(Point::Restored(0)));
+    rename(&w, 1, "one.flac");
+    let restored = w.restore();
+    assert_eq!(
+        restored.files[0],
+        ("one.flac".into(), FileRestore::Restored)
+    );
+    assert_eq!(w.files()["one.flac"], w.before[&name(1)]);
+    assert_eq!(w.stored().albums[0].state, AlbumState::Restored);
+}
+
+// Recorded first: what a stopped restore leaves is read back by that name.
+#[test]
+fn the_new_name_is_recorded_before_the_file_is_replaced() {
+    let w = World::new();
+    w.write();
+    rename(&w, 3, "renamed.flac");
+    w.restore_at(&stop_at(Point::Restored(0)));
+    assert_eq!(w.stored().albums[0].files[2].name, "renamed.flac");
+    assert_eq!(found(&w)[2], Found::Written);
+}
+
+#[test]
+fn a_renamed_cover_is_left_and_named() {
+    let w = World::new();
+    w.write();
+    std::fs::rename(w.dir.join("cover.jpg"), w.dir.join("scan of the front.jpg")).unwrap();
+    let restored = w.restore();
+    assert!(restored.files.iter().all(|f| f.1 == FileRestore::Restored));
+    assert_eq!(restored.sidecar, Some(FileRestore::LeftRenamed));
+    assert_eq!(w.files()["scan of the front.jpg"], IMAGE);
+    let album = &w.stored().albums[0];
+    assert_eq!(album.state, AlbumState::PartlyRestored);
+    assert_eq!(
+        album.sidecar.as_ref().unwrap().state,
+        FileState::LeftRenamed
+    );
+}
+
+#[test]
+fn a_removed_cover_is_as_it_was() {
+    let w = World::new();
+    w.write();
+    std::fs::remove_file(w.dir.join("cover.jpg")).unwrap();
+    assert_eq!(w.restore().sidecar, Some(FileRestore::Restored));
+    assert_eq!(w.stored().albums[0].state, AlbumState::Restored);
 }
 
 #[test]

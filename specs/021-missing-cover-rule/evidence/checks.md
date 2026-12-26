@@ -406,3 +406,53 @@ baseline failures, api 474 (7 ignored) with the 9 baseline failures and
 `cover_merged_discs` passed 5 runs in a row. fmt, clippy `-D warnings` (db, fsops,
 services, app) and the catalog check clean. Frontend: 1840 tests, lint, both type
 checks and the build. Nothing was run on Windows or macOS.
+
+## Follow-ups 507, 508 and 509
+
+#507, confirmed. A track renamed after the run was reported missing and never restored.
+A restore now finds it by the exact recorded digest among the plain files of the album's
+own folder, which is read only when a recorded name is gone; the new name is recorded
+before the file is replaced. Several files with the content are all left
+(`left_copies`), and so is a renamed cover file (`left_renamed`). With the new behaviour
+disabled 7 of the 30 tests in `cover_write.rs` failed. The two tests through the app
+(`cover_restore.rs`, `cover_merged_discs.rs`) were written after the fix and not seen
+failing.
+
+#508, confirmed. A stop between the commit of a rename or merge and its event left the
+record naming an album the library no longer had, and the album could not be restored.
+At start each record now follows its albums from stored state. With that step disabled 5
+of the 7 tests in `cover_moved_unheard.rs` failed; the two that passed show what must
+stay untouched. A record whose database rows were pruned, and that no conversion record
+explains, is not repaired: the restore says so.
+
+#509, confirmed. The work gate keeps writers out of a restore, but reads take neither it
+nor the file's lock, and opening a connection could create the file. Between the two
+renames an open made an empty database, or met an I/O error. Every open now waits for
+the replacement alone and never creates a file (`musaic-db/src/file.rs`); pausing the
+automation rule during a restore goes by its consent file. Seen failing first:
+`opening_a_database_that_is_not_there_creates_no_file`,
+`readers_during_a_restore_never_meet_a_missing_or_empty_file` (2 of 3 runs),
+`reads_repeated_through_restores_are_all_answered` (2 of 3 runs),
+`pausing_during_a_restore_goes_by_the_consent_alone`. The three tests of the wait itself
+were written with it.
+
+Two tests failed once on macOS, both by a race in the test. In
+`a_scan_that_starts_during_the_turn_is_waited_for` the scan could ask what is held just
+when the turn had recorded its write: it then left the album alone, as it should, had
+nothing to wait at and ended, and the run wrote the album. The turn now goes on once the
+scan is at the album. In `unfinished_checks_hold_it_back_until_a_retry_makes_them_final`
+the rerun the fingerprints ask for could complete after the test had marked the newest
+run failed, and so replaced it; the test now waits until no check run is to come. The
+cover rule is not active there and runs no check. Both failures were reproduced with
+delays put in for it (removed), and both tests then passed 20 of 20 runs, and 20 of 20
+more with every core busy.
+
+Tests: db 291 (8 ignored), services 434, app 785 (1 ignored), checks 85, secrets 39 (2
+ignored), ai 6, cli 61, resolve 176 (1 ignored), store-bench 24, log 2, desktop 54 (2
+ignored); fsops 99 with the 5 baseline failures, api 474 (7 ignored) with the 9 baseline
+failures and `unwritable_config_dir_exits_1` skipped. `cover_moved_unheard`,
+`cover_restore`, `cover_merged_discs`, `cover_run`, `research_dispatch`,
+`reads_during_restore` and the db tests of the wait passed 5 runs in a row. fmt, clippy
+`-D warnings` (db, fsops, services, checks, app, api) and the catalog check clean.
+Frontend: 1840 tests, lint, both type checks and the build. Nothing was run on Windows
+or macOS.

@@ -314,6 +314,64 @@ fn an_album_renamed_since_is_restored() {
 }
 
 #[test]
+fn tracks_the_app_renamed_since_are_restored_under_their_new_names() {
+    let c = Covers::on();
+    c.add(NIGHT);
+    c.image(NIGHT);
+    let odd = ["a.flac", "b.flac"];
+    for (from, to) in TRACKS.iter().zip(odd) {
+        std::fs::rename(c.dir(NIGHT).join(from), c.dir(NIGHT).join(to)).unwrap();
+    }
+    let scan = c.w.scan_then(|_| c.choose(NIGHT));
+    let run = c.listed(&scan);
+    let before = odd.map(|n| std::fs::read(c.dir(NIGHT).join(n)).unwrap());
+    c.approve(&run);
+    c.finished(&run);
+    // As an approved save does it: the names the template gives.
+    let lib = c.w.lib.to_string_lossy().into_owned();
+    let entries: Vec<_> = odd
+        .iter()
+        .zip(TRACKS)
+        .map(|(old, new)| musaic_fsops::rename::PlanEntry {
+            old: old.to_string(),
+            new: new.to_owned(),
+        })
+        .collect();
+    let done = musaic_fsops::rename::execute_renames(
+        &mut c.w.conn(),
+        &musaic_fsops::rename::RenameEnv {
+            library_dir: Some(&lib),
+            now: "2030-01-01T00:00:00Z",
+            track_order: musaic_scan::TrackOrder::DiscTrack,
+        },
+        &c.id(NIGHT),
+        &entries,
+        None,
+    );
+    assert!(done.ok, "{}", done.message);
+    assert!(!c.dir(NIGHT).join("a.flac").exists());
+
+    let out = restore(&c, &run, NIGHT).unwrap();
+    assert_eq!(found(&out), whole());
+    for (entry, bytes) in entries.iter().zip(&before) {
+        assert_eq!(
+            &std::fs::read(c.dir(NIGHT).join(&entry.new)).unwrap(),
+            bytes
+        );
+    }
+    let named: Vec<String> = entries.iter().map(|e| e.new.clone()).collect();
+    let shown = c.album(&run, NIGHT);
+    let listed: Vec<String> = shown.files.iter().map(|f| f.0.clone()).collect();
+    assert_eq!(listed, named);
+    // Again: the same answer, and nothing is touched.
+    let held = c.files();
+    let again = restore(&c, &run, NIGHT).unwrap();
+    assert_eq!(found(&again), whole());
+    assert_eq!(again.files[0].0, named[0]);
+    assert_eq!(c.files(), held);
+}
+
+#[test]
 fn restore_works_with_the_rule_off() {
     let (c, run) = written_one();
     c.w.app.ops().cover_rule().deactivate().unwrap();

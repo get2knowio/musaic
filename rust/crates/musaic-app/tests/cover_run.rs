@@ -606,12 +606,19 @@ fn a_scan_that_starts_during_the_turn_is_waited_for() {
     gate.0.store(true, Ordering::SeqCst);
     let (app, seams) = (c.w.app.clone(), c.seams.clone());
     let asked = AtomicBool::new(false);
+    let at_album = gate.clone();
     c.seams.then(move |point| {
         if matches!(point, CoverPoint::Turn(_)) && !asked.swap(true, Ordering::SeqCst) {
-            let app = app.clone();
-            // The free space is read after the turn found no scan running.
+            let (app, gate) = (app.clone(), at_album.clone());
+            // The free space is read after the turn found no scan running. The
+            // turn goes on once the scan has the album: one that first asks
+            // what is held when the turn has recorded its write leaves the
+            // album alone, and has nothing to wait at.
             *seams.at_space.lock().unwrap() = Some(Box::new(move || {
                 app.ops().scan().start(true).unwrap();
+                until("the scan at the album", || {
+                    gate.1.load(Ordering::SeqCst).then_some(())
+                });
             }));
         }
         true

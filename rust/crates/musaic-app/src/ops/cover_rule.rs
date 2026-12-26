@@ -4,7 +4,6 @@
 //! shown list and a restore the collector asks for do.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::TryLockError;
 
 use musaic_db::cover_runs::{self, AlbumRow, Answer, Outcome, Run, RunKind};
 use musaic_db::release_confirmations::evaluated_facts;
@@ -280,6 +279,8 @@ fn file_state(state: FileState) -> &'static str {
         FileState::Restored => "restored",
         FileState::LeftEdited => "left_edited",
         FileState::LeftMissing => "left_missing",
+        FileState::LeftCopies => "left_copies",
+        FileState::LeftRenamed => "left_renamed",
     }
 }
 
@@ -518,11 +519,7 @@ impl CoverRule<'_> {
         let app = self.app;
         {
             // Taken before the consent lock, and never waited for.
-            let db = match app.0.db_gate.try_read() {
-                Ok(db) => Some(db),
-                Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
-                Err(TryLockError::WouldBlock) => None,
-            };
+            let db = app.database_now();
             let _lock = app.0.covers.lock();
             let holds = match db {
                 Some(_) => effective(app, app.library_dir().as_deref())
@@ -1027,6 +1024,7 @@ impl CoverRule<'_> {
             if let Some(added) = record.albums.last_mut() {
                 added.image_sha256 = sha;
                 added.image_bytes = image_bytes;
+                added.position = Some(row.position);
             }
         }
         Ok(record)

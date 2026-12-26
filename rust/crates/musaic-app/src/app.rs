@@ -1098,6 +1098,17 @@ impl App {
         (self.0.clock)()
     }
 
+    /// The database file's lock for reading, or `None` while a restore has
+    /// it: for what must not wait for a restore to end, such as turning a rule
+    /// off.
+    pub(crate) fn database_now(&self) -> Option<std::sync::RwLockReadGuard<'_, ()>> {
+        match self.0.db_gate.try_read() {
+            Ok(guard) => Some(guard),
+            Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
+    }
+
     pub fn now_iso(&self) -> String {
         musaic_db::backup::iso_seconds(self.now())
     }

@@ -431,6 +431,17 @@ pub fn restore_from(
     tag: &str,
     now: SystemTime,
 ) -> Result<(Db, RestoreInfo), Box<RestoreFailed>> {
+    restore_from_with(db, upload, tag, now, &|| {})
+}
+
+/// [`restore_from`], with a test's hook while no file is at the live path.
+fn restore_from_with(
+    db: Db,
+    upload: &Path,
+    tag: &str,
+    now: SystemTime,
+    no_file: &dyn Fn(),
+) -> Result<(Db, RestoreInfo), Box<RestoreFailed>> {
     let info = match validate_upload(upload) {
         Ok(i) => i,
         Err(error) => {
@@ -467,6 +478,8 @@ pub fn restore_from(
             }));
         }
     };
+    // From here until a database is at `live` again nobody else opens it.
+    let _replacing = crate::file::replacing(&live);
     if let Err(error) = close_checkpointed(db) {
         let db = Db::open(&live).ok().map(|(d, _)| d);
         return Err(Box::new(RestoreFailed { error, db }));
@@ -485,6 +498,7 @@ pub fn restore_from(
                 moved.push((src, dst));
             }
         }
+        no_file();
         rename_when_free(&staged, &live)?;
         Ok(())
     })();
@@ -563,6 +577,86 @@ fn retry_while_busy<T>(
             }
             r => return r,
         }
+    }
+}
+
+#[cfg(test)]
+mod replacement_tests {
+    use super::*;
+    use crate::{file, open_connection};
+
+    /// Ask for a connection while no file is there, and for nothing else until
+    /// it waits (or, were it not kept out, has its answer).
+    fn opened_in_between(path: &Path, upload: &Path, db: Db) -> (bool, crate::Result<i64>) {
+        std::thread::scope(|s| {
+            let asked = std::cell::RefCell::new(None);
+            let restored = restore_from_with(db, upload, "20300101-000000Z", UNIX_EPOCH, &|| {
+                let open = s.spawn(|| {
+                    let conn = open_connection(path)?;
+                    Ok(conn.query_row("SELECT COUNT(*) FROM albums", [], |r| r.get(0))?)
+                });
+                while file::waiting(path) == 0 && !open.is_finished() {
+                    std::thread::yield_now();
+                }
+                asked.replace(Some(open));
+            });
+            let answer = asked.take().unwrap().join().unwrap();
+            (restored.is_ok(), answer)
+        })
+    }
+
+    #[test]
+    fn an_open_during_the_replacement_waits_and_reads_the_restored_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.db");
+        let (db, _) = Db::open_or_create(&path).unwrap();
+        let copy = make_backup_in(&db, dir.path(), "20300101-000000Z").unwrap();
+        let (restored, answer) = opened_in_between(&path, &copy, db);
+        assert!(restored);
+        assert_eq!(answer.unwrap(), 0);
+        assert_eq!(file::waiting(&path), 0);
+    }
+
+    // Held while it waits, a lock its thread has does not stop the restore.
+    #[test]
+    fn a_replacement_ends_whatever_a_waiting_thread_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.db");
+        drop(Db::open_or_create(&path).unwrap());
+        let lock = std::sync::Mutex::new(());
+        std::thread::scope(|s| {
+            let replacing = file::replacing(&path);
+            let waits = s.spawn(|| {
+                let _held = lock.lock().unwrap();
+                open_connection(&path).map(drop)
+            });
+            while file::waiting(&path) == 0 {
+                std::thread::yield_now();
+            }
+            // The thread of the restore opens as it likes.
+            open_connection(&path).unwrap();
+            Db::open(&path).unwrap();
+            assert!(!waits.is_finished());
+            drop(replacing);
+            waits.join().unwrap().unwrap();
+            drop(lock.lock().unwrap());
+        });
+    }
+
+    #[test]
+    fn a_replacement_waits_for_the_opens_under_way() {
+        let path = Path::new("/nowhere/library.db");
+        std::thread::scope(|s| {
+            let opening = file::opening(path);
+            let replaces = s.spawn(|| drop(file::replacing(path)));
+            // Another open waits behind the replacement, not beside it.
+            let other = s.spawn(|| drop(file::opening(path)));
+            std::thread::yield_now();
+            assert!(!replaces.is_finished());
+            drop(opening);
+            replaces.join().unwrap();
+            other.join().unwrap();
+        });
     }
 }
 

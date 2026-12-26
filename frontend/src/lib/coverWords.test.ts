@@ -52,9 +52,9 @@ const TERMS: [Record<string, string>, string][] = [
   [OUTCOME_WORDS, "eligible left_out written partly_done restored partly_restored gone writing restoring kept"],
   [
     FILE_STATE_WORDS,
-    "pending recovery_kept staged written different restoring restored left_edited left_missing",
+    "pending recovery_kept staged written different restoring restored left_edited left_missing left_copies left_renamed",
   ],
-  [RESTORE_WORDS, "restored left_edited left_missing recovery_damaged untouched"],
+  [RESTORE_WORDS, "restored left_edited left_missing left_copies left_renamed recovery_damaged untouched"],
 ];
 
 describe("the cover rule's words", () => {

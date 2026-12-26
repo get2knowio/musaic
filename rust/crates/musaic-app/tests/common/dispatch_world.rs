@@ -47,9 +47,10 @@ pub struct Catalog {
     pub silent: Mutex<Vec<String>>,
 }
 
-/// A scan waits at its next album while this is set.
+/// A scan waits at its next album while the first is set; the second says one
+/// does.
 #[derive(Default)]
-pub struct ScanGate(pub AtomicBool);
+pub struct ScanGate(pub AtomicBool, pub AtomicBool);
 
 pub const ANSWERS: u8 = 0;
 pub const OFFLINE: u8 = 1;
@@ -233,8 +234,10 @@ pub fn build(
         .dispatch_hook(Arc::new(move |p| steps.reach(p)))
         .on_scan_album(Arc::new(move |_, _| {
             while gate.0.load(Ordering::SeqCst) {
+                gate.1.store(true, Ordering::SeqCst);
                 std::thread::sleep(Duration::from_millis(5));
             }
+            gate.1.store(false, Ordering::SeqCst);
         }));
     tweak(builder).build().expect("app builds")
 }
@@ -462,6 +465,23 @@ impl World {
         until("the checks", || {
             let checks = self.app.ops().scan().summary().unwrap()?.checks;
             (checks.state == CheckState::Final).then_some(())
+        });
+    }
+
+    /// Wait until no check runs, and none is to come by itself: what the scan
+    /// started (fingerprints, the reruns they ask for, the sweep) is over.
+    pub fn quiet(&self) {
+        let runs = "SELECT ifnull(MAX(id), 0) FROM check_runs";
+        until("the checks to be over", || {
+            let before = self.count(runs);
+            // Each can start the next, so in this order.
+            let over = !self.app.scan().is_running()
+                && !self.app.pool().is_running()
+                && self.app.bus().wait_background_idle(Duration::from_secs(60))
+                && !self.app.sweeper().is_busy()
+                && self.app.bus().wait_background_idle(Duration::ZERO)
+                && !self.app.pool().is_running();
+            (over && self.count(runs) == before).then_some(())
         });
     }
 
