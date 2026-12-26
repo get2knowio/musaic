@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use musaic_core::album_fields::display_artist;
-use musaic_db::automation_runs::{AlbumFacts, Outcome};
-use musaic_db::release_confirmations::evaluated_facts;
+use musaic_db::automation_runs::{AlbumFacts, DecisionRow, Outcome};
+use musaic_db::release_confirmations::{EvaluatedFacts, evaluated_facts};
 use musaic_net::Transport;
 use musaic_resolve::compare::{DiskTrack, Edition};
 use musaic_resolve::resolver::is_mbid;
@@ -160,6 +160,8 @@ pub struct Digests {
     pub inputs: String,
     /// What the database holds, compared inside the write's transaction.
     pub database: String,
+    /// The files, compared again under the album's slot.
+    pub files: String,
 }
 
 #[derive(Debug, Clone)]
@@ -172,12 +174,13 @@ pub struct Evaluation {
     pub inputs: Option<Digests>,
 }
 
-/// The digests of the album as it is now, its files read from disk; `None`
-/// when there is no such album.
-pub fn digests(conn: &Connection, album_id: &str) -> Result<Option<Digests>, OpError> {
-    let Some(facts) = evaluated_facts(conn, album_id)? else {
-        return Ok(None);
-    };
+/// The part of [`digests`] the database holds; `None` when there is no such
+/// album. Reads no file, so the write can compare it in its transaction.
+pub fn database_digest(conn: &Connection, album_id: &str) -> musaic_db::Result<Option<String>> {
+    Ok(evaluated_facts(conn, album_id)?.map(|facts| database_part(&facts)))
+}
+
+fn database_part(facts: &EvaluatedFacts) -> String {
     let mut database = Parts::default();
     for value in [
         &facts.path,
@@ -194,10 +197,16 @@ pub fn digests(conn: &Connection, album_id: &str) -> Result<Option<Digests>, OpE
     for group in &facts.blocked {
         database.add(group);
     }
-    let database = database.hex();
+    database.hex()
+}
 
-    let mut inputs = Parts::default();
-    inputs.add(&database);
+/// The digests of the album as it is now, its files read from disk; `None`
+/// when there is no such album.
+pub fn digests(conn: &Connection, album_id: &str) -> Result<Option<Digests>, OpError> {
+    let Some(facts) = evaluated_facts(conn, album_id)? else {
+        return Ok(None);
+    };
+    let database = database_part(&facts);
     let files = facts
         .path
         .as_deref()
@@ -209,11 +218,14 @@ pub fn digests(conn: &Connection, album_id: &str) -> Result<Option<Digests>, OpE
                 .map(|p| file_name(p))
                 .collect();
             files_digest(dir, &names).ok()
-        });
-    inputs.add(files.as_deref().unwrap_or("unreadable"));
+        })
+        .unwrap_or_else(|| "unreadable".to_owned());
+    let mut inputs = Parts::default();
+    inputs.add(&database).add(&files);
     Ok(Some(Digests {
         inputs: inputs.hex(),
         database,
+        files,
     }))
 }
 
@@ -250,6 +262,56 @@ fn read_album(paths: &[PathBuf]) -> Result<FitAlbum, &'static str> {
     }
     (album.artist, album.title) = names.ok_or("unreadable_file")?;
     Ok(album)
+}
+
+/// What a decision's evidence says, read back.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Evidence {
+    pub title: String,
+    pub date: String,
+    pub country: String,
+    pub labels: Vec<String>,
+    /// What agreed, as keys the UI words.
+    pub agreed: Vec<String>,
+    pub releases: usize,
+    pub tracks: usize,
+}
+
+/// `None` for text [`evaluate`] did not write.
+pub fn read_evidence(text: &str) -> Option<Evidence> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let release = value.get("release")?;
+    let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_owned();
+    let list = |v: &serde_json::Value| {
+        let items = v.as_array().map(Vec::as_slice).unwrap_or_default();
+        items.iter().map(text).collect::<Vec<_>>()
+    };
+    let count = |v: &serde_json::Value| v.as_u64().unwrap_or(0) as usize;
+    Some(Evidence {
+        title: text(&release["title"]),
+        date: text(&release["date"]),
+        country: text(&release["country"]),
+        labels: list(&release["labels"]),
+        agreed: list(&value["agreed"]),
+        releases: count(&value["compared"]["releases"]),
+        tracks: count(&value["compared"]["tracks"]),
+    })
+}
+
+/// The digest of an evaluated list: which albums, what would become of each,
+/// and which release.
+pub fn list_digest(rows: &[DecisionRow]) -> String {
+    let mut rows: Vec<&DecisionRow> = rows.iter().collect();
+    rows.sort_by(|a, b| a.id.cmp(&b.id));
+    let mut parts = Parts::default();
+    for row in rows {
+        parts
+            .add(&row.id)
+            .add(row.album_id.as_deref().unwrap_or_default())
+            .add(format!("{:?}", row.outcome))
+            .add(row.release_mbid.as_deref().unwrap_or_default());
+    }
+    parts.hex()
 }
 
 /// Plain facts about the release that would be confirmed: what it is and what

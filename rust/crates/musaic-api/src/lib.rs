@@ -156,7 +156,7 @@ pub const EXTRA_ROUTES: &[(&str, &str, &str)] = &[
     (
         "PUT",
         CLEANUP_MODE_ROUTE,
-        "choose Assisted or Manual (spec 014); not a route of the Python app",
+        "choose the cleanup mode (specs 014 and 020); not a route of the Python app",
     ),
     (
         "GET",
@@ -252,6 +252,31 @@ pub const EXTRA_ROUTES: &[(&str, &str, &str)] = &[
         "POST",
         routes::automation::DEACTIVATE_ROUTE,
         "withdraw the consent to the automation rule (spec 020); not a route of the Python app",
+    ),
+    (
+        "GET",
+        routes::automation::RUNS_ROUTE,
+        "the automation rule's runs, newest first; writes nothing (spec 020); not a route of the Python app",
+    ),
+    (
+        "GET",
+        routes::automation::RUN_ROUTE,
+        "one run of the automation rule and what it decided; writes nothing (spec 020); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::automation::RUN_NOW_ROUTE,
+        "evaluate a scope the collector names; changes nothing until approved (spec 020); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::automation::APPROVE_ROUTE,
+        "approve an evaluated list (spec 020); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::automation::CANCEL_ROUTE,
+        "end a list the collector asked for (spec 020); not a route of the Python app",
     ),
     (
         "POST",
@@ -940,6 +965,11 @@ fn routes() -> (Router<AppState>, Vec<RouteRow>) {
             routes::automation::DEACTIVATE_ROUTE,
             post(automation::deactivate),
         )
+        .route(routes::automation::RUNS_ROUTE, get(automation::runs))
+        .route(routes::automation::RUN_ROUTE, get(automation::run))
+        .route(routes::automation::RUN_NOW_ROUTE, post(automation::run_now))
+        .route(routes::automation::APPROVE_ROUTE, post(automation::approve))
+        .route(routes::automation::CANCEL_ROUTE, post(automation::cancel))
         .route(
             RESEARCH_GROUP_CANCEL_ROUTE,
             post(jobs::cancel_research_group),

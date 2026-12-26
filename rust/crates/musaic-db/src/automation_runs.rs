@@ -106,6 +106,15 @@ pub struct NewScanRun<'a> {
     pub skipped: Option<SkipReason>,
 }
 
+/// What a committing scan is told to record for the rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScanRunOwed {
+    pub consent_id: String,
+    pub rule_id: String,
+    /// `None`: owed.
+    pub skipped: Option<SkipReason>,
+}
+
 /// Write a scan's run; `None` when the scan already has one.
 pub fn insert_scan_run(
     conn: &Connection,
@@ -137,6 +146,35 @@ pub fn insert_scan_run(
         ],
     )?;
     Ok((written > 0).then_some(id))
+}
+
+/// The run a committing scan of `library_path` is owed, with a pending row
+/// for each of its new `albums`: what becomes of them until the rule looks
+/// (a rename, a merge, a removal) is then recorded against the run. In the
+/// snapshot save's transaction.
+pub fn owe(
+    conn: &Connection,
+    scan_id: &str,
+    rule: &ScanRunOwed,
+    library_path: &str,
+    albums: &[&str],
+    now_iso: &str,
+) -> Result<()> {
+    let new = NewScanRun {
+        scan_id,
+        consent_id: &rule.consent_id,
+        rule_id: &rule.rule_id,
+        library_path,
+        skipped: rule.skipped,
+    };
+    if let Some(run) = insert_scan_run(conn, &new, now_iso)?
+        && rule.skipped.is_none()
+    {
+        for album in albums {
+            insert_pending(conn, &run, album)?;
+        }
+    }
+    Ok(())
 }
 
 /// Write a run the collector asked for, `evaluating`.
@@ -200,6 +238,63 @@ pub fn owed(conn: &Connection, library_path: &str) -> Result<Vec<Run>> {
     ))?;
     let rows = stmt.query_map([library_path], run)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Whether any run is still to be worked on.
+pub fn any_unfinished(conn: &Connection) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM automation_runs
+             WHERE state IN ('owed','evaluating','awaiting_approval','running'))",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+/// End the unfinished runs that are not of `library_path` in the database as
+/// it is now (another folder, or a restored database): their ids.
+pub fn skip_gone(conn: &Connection, library_path: &str, now_iso: &str) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(&format!(
+        "UPDATE automation_runs SET state = 'skipped', reason = 'scan_gone', updated_at = ?2,
+             ended_at = ?2
+         WHERE state NOT IN {FINISHED} AND (library_path <> ?1
+             OR library_epoch <> (SELECT epoch FROM library_epoch WHERE singleton = 1))
+         RETURNING id"
+    ))?;
+    let rows = stmt.query_map([library_path, now_iso], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The run the collector asked for that is not finished, of `library_path` in
+/// the database as it is now. There is at most one.
+pub fn open_run_now(conn: &Connection, library_path: &str) -> Result<Option<Run>> {
+    Ok(conn
+        .query_row(
+            &format!(
+                "SELECT {COLUMNS} FROM automation_runs r
+                 WHERE r.kind = 'run_now' AND r.state NOT IN {FINISHED} AND r.library_path = ?1
+                   AND r.library_epoch = (SELECT epoch FROM library_epoch WHERE singleton = 1)
+                 ORDER BY r.rowid LIMIT 1"
+            ),
+            [library_path],
+            run,
+        )
+        .optional()?)
+}
+
+/// The list is evaluated: wait for the collector's answer to it, whose digest
+/// is `list_digest`.
+pub fn await_approval(
+    conn: &Connection,
+    id: &str,
+    list_digest: &str,
+    now_iso: &str,
+) -> Result<bool> {
+    Ok(conn.execute(
+        "UPDATE automation_runs SET state = 'awaiting_approval', list_digest = ?2,
+             updated_at = ?3
+         WHERE id = ?1 AND state = 'evaluating'",
+        [id, list_digest, now_iso],
+    )? > 0)
 }
 
 /// Move a run that has not finished to `to`. `reason` goes with `skipped`.
@@ -273,32 +368,77 @@ pub struct DecisionRow {
     pub decided_at: Option<String>,
 }
 
+const DECISION: &str = "id, run_id, album_id, title, artist, outcome, reason, release_mbid, \
+     release_group_mbid, evidence, inputs_digest, tries, refreshed, decided_at";
+
+fn decision_row(r: &Row<'_>) -> rusqlite::Result<DecisionRow> {
+    Ok(DecisionRow {
+        id: r.get(0)?,
+        run_id: r.get(1)?,
+        album_id: r.get(2)?,
+        title: r.get(3)?,
+        artist: r.get(4)?,
+        outcome: r.get(5)?,
+        reason: r.get(6)?,
+        release_mbid: r.get(7)?,
+        release_group_mbid: r.get(8)?,
+        evidence: r.get(9)?,
+        inputs_digest: r.get(10)?,
+        tries: r.get(11)?,
+        refreshed: r.get(12)?,
+        decided_at: r.get(13)?,
+    })
+}
+
 /// A run's decisions, in the order they were added.
 pub fn decisions(conn: &Connection, run_id: &str) -> Result<Vec<DecisionRow>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, run_id, album_id, title, artist, outcome, reason, release_mbid,
-             release_group_mbid, evidence, inputs_digest, tries, refreshed, decided_at
-         FROM automation_decisions WHERE run_id = ?1 ORDER BY rowid",
-    )?;
-    let rows = stmt.query_map([run_id], |r| {
-        Ok(DecisionRow {
-            id: r.get(0)?,
-            run_id: r.get(1)?,
-            album_id: r.get(2)?,
-            title: r.get(3)?,
-            artist: r.get(4)?,
-            outcome: r.get(5)?,
-            reason: r.get(6)?,
-            release_mbid: r.get(7)?,
-            release_group_mbid: r.get(8)?,
-            evidence: r.get(9)?,
-            inputs_digest: r.get(10)?,
-            tries: r.get(11)?,
-            refreshed: r.get(12)?,
-            decided_at: r.get(13)?,
-        })
-    })?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {DECISION} FROM automation_decisions WHERE run_id = ?1 ORDER BY rowid"
+    ))?;
+    let rows = stmt.query_map([run_id], decision_row)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// One decision; `None` when it is gone.
+pub fn decision(conn: &Connection, id: &str) -> Result<Option<DecisionRow>> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {DECISION} FROM automation_decisions WHERE id = ?1"),
+            [id],
+            decision_row,
+        )
+        .optional()?)
+}
+
+/// Decide the pending albums that were removed since the run listed them;
+/// returns how many.
+pub fn close_removed(conn: &Connection, run_id: &str, now_iso: &str) -> Result<usize> {
+    Ok(conn.execute(
+        "UPDATE automation_decisions SET outcome = 'gone', reason = NULL, decided_at = ?2
+         WHERE run_id = ?1 AND album_id IS NULL
+             AND (outcome IS NULL OR outcome = 'would_confirm')",
+        [run_id, now_iso],
+    )?)
+}
+
+/// Whether the run has a confirmation no library-wide refresh covered yet.
+pub fn unrefreshed(conn: &Connection, run_id: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM automation_decisions
+             WHERE run_id = ?1 AND outcome = 'confirmed' AND refreshed = 0)",
+        [run_id],
+        |r| r.get(0),
+    )?)
+}
+
+/// A refresh covered every confirmation the run made so far.
+pub fn mark_refreshed(conn: &Connection, run_id: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE automation_decisions SET refreshed = 1
+         WHERE run_id = ?1 AND outcome = 'confirmed'",
+        [run_id],
+    )?;
+    Ok(())
 }
 
 /// A run's decisions by outcome.
@@ -380,6 +520,14 @@ fn insert_pending(conn: &Connection, run_id: &str, album_id: &str) -> Result<Str
         [id.as_str(), run_id, album_id],
     )?;
     Ok(id)
+}
+
+/// Pending rows for a run's albums, named as they are now.
+pub fn add_pending(conn: &Connection, run_id: &str, album_ids: &[&str]) -> Result<()> {
+    for album in album_ids {
+        insert_pending(conn, run_id, album)?;
+    }
+    Ok(())
 }
 
 /// Pending rows for a run's albums, named as the caller names them.
@@ -472,23 +620,36 @@ pub fn count_try(conn: &Connection, run_id: &str, album_id: &str) -> Result<u32>
     })
 }
 
-/// A merge: the decisions about `from` become the survivor's, one per run.
-/// `confirmed` is kept over anything else, a decision over a pending row.
-pub(crate) fn move_to_survivor(tx: &Connection, from: &str, into: &str) -> Result<usize> {
+/// A merge, for the row of `from` that is about to be deleted. What a run had
+/// not decided about it ends as `gone` and stays with no album: the run did
+/// not list the survivor on its account. What was decided becomes the
+/// survivor's history, one per run, `confirmed` kept over anything else;
+/// where the survivor is still to be decided by that run, it stays behind.
+pub(crate) fn move_to_survivor(
+    tx: &Connection,
+    from: &str,
+    into: &str,
+    now_iso: &str,
+) -> Result<usize> {
     let rows: Vec<(String, String, Option<Outcome>)> = {
         let mut stmt =
             tx.prepare("SELECT id, run_id, outcome FROM automation_decisions WHERE album_id = ?1")?;
         stmt.query_map([from], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<rusqlite::Result<_>>()?
     };
-    let rank = |o: Option<Outcome>| match o {
-        Some(Outcome::Confirmed) => 0,
-        Some(Outcome::WouldConfirm) => 1,
-        Some(_) => 2,
-        None => 3,
-    };
+    let pending = |o: Option<Outcome>| matches!(o, None | Some(Outcome::WouldConfirm));
+    let rank = |o: Option<Outcome>| u8::from(o != Some(Outcome::Confirmed));
     for (id, run_id, outcome) in &rows {
+        if pending(*outcome) {
+            tx.execute(
+                "UPDATE automation_decisions SET outcome = 'gone', reason = NULL,
+                     decided_at = ?2 WHERE id = ?1",
+                [id.as_str(), now_iso],
+            )?;
+            continue;
+        }
         match row_of(tx, run_id, into)? {
+            Some((_, theirs)) if pending(theirs) => {}
             Some((_, theirs)) if rank(theirs) <= rank(*outcome) => {
                 tx.execute("DELETE FROM automation_decisions WHERE id = ?1", [id])?;
             }

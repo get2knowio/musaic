@@ -20,6 +20,8 @@ pub enum Subject {
     Save,
     /// The record of an approved batch.
     Batch,
+    /// A run of the automation rule.
+    AutomationRun,
 }
 
 /// Which "no library" it is.

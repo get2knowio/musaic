@@ -55,9 +55,13 @@ migration inserts a `collector` row for each chosen album that has a release.
 A decision is made once: a pending row, or a `would_confirm` row of an approved list,
 takes its final outcome in place.
 
-Rows follow a renamed album by the foreign keys; a merge moves the decisions to the
-surviving album, one per run (`confirmed` is kept over anything else), and applies the
-anchor rule to the confirmation: the collector's choice wins over a rule's, two different
+A scan's run is written with one pending decision for each new album, in the snapshot
+save's transaction, so what becomes of an album before the rule looks is recorded against
+the run. Rows follow a renamed album by the foreign keys. A merge ends what a run had not
+decided about a merged album (pending, or `would_confirm`) as `gone`, with no album; what was
+decided moves to the surviving album, one per run (`confirmed` is kept over anything else;
+where that run has still to decide the survivor, the row stays behind), and the anchor rule
+applies to the confirmation: the collector's choice wins over a rule's, two different
 collector choices cancel each other.
 Runs are kept with the scan records' retention (a record with an unfinished run is never
 trimmed); finished run-now runs for 90 days.
@@ -77,4 +81,5 @@ Rule status shown: `off` (mode is not Intelligent), `not_activated`, `active`, `
 
 Run of a scan: `owed` → `running` → `done`; `owed`/`running` → `skipped(lapsed)`.
 Run now: `evaluating` → `awaiting_approval` → `running` → `done`; any → `cancelled`;
-`evaluating` at start → `interrupted`.
+`evaluating` at start → `interrupted`. A lapsed consent ends one as `skipped(lapsed)`, a
+restore or another library folder as `skipped(scan_gone)`.

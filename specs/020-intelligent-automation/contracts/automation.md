@@ -10,11 +10,11 @@ Group `ops::automation`. Every route parses, calls one operation and renders.
 | `POST /api/automation/pause` | `automation.pause` | 409 `not_active` |
 | `POST /api/automation/resume` | `automation.resume` | 409 `not_paused`; never lifts a lapse |
 | `POST /api/automation/deactivate` | `automation.deactivate` | Removes consent |
-| `GET /api/automation/runs` | `automation.runs` | Newest first: `{ id, kind, scanId?, scope?, state, reason?, counts: {confirmed, notUnique, incomplete, noFit, excluded, gone, couldNotEvaluate, changed}, createdAt, endedAt? }` |
-| `GET /api/automation/runs/{id}` | `automation.run` | The run and its decisions: `{ albumId, title, artist, outcome, reason?, release?: {id, title, date, country, label}, agreed: [...], compared, decidedAt }`; 404 `run_gone` |
-| `POST /api/automation/run-now` | `automation.run_now_prepare` | Body `{ scope: "library" } | { scan } | { albums: [...] }`. 409 `not_active`, `run_now_open`. Returns the run id; progress by events. |
-| `POST /api/automation/runs/{id}/approve` | `automation.run_now_approve` | Body `{ digest }`; 409 `list_changed`, `not_awaiting_approval`, `not_active` |
-| `POST /api/automation/runs/{id}/cancel` | `automation.run_now_cancel` | Changes nothing in the catalog |
+| `GET /api/automation/runs` | `automation.runs` | `{ runs }`, newest first: `{ id, kind, scanId?, scope?, state, reason?, counts: {confirmed, wouldConfirm, notUnique, incomplete, noFit, excluded, gone, couldNotEvaluate, changed, pending}, createdAt, endedAt? }` |
+| `GET /api/automation/runs/{id}` | `automation.run` | The run with `albums`: `{ albumId (null once removed), title, artist, outcome (null while pending), reason?, release?: {id, title, date, country, labels}, agreed?: [...], compared?: {releases, tracks}, decidedAt? }`, and `digest` while it waits for approval; 404 `run_gone` |
+| `POST /api/automation/run-now` | `automation.run_now_prepare` | Body `{ scope: "library" } | { scan } | { albums: [...] }`. 409 `not_active`, `run_now_open`. Returns `{ runId }`; progress by events. 410 `scan_gone`. |
+| `POST /api/automation/runs/{id}/approve` | `automation.run_now_approve` | Body `{ digest }`; returns the run; 409 `list_changed`, `not_awaiting_approval`, `not_active` |
+| `POST /api/automation/runs/{id}/cancel` | `automation.run_now_cancel` | Changes nothing in the catalog; what was already confirmed stays. A finished run is answered as it is; a scan's run is 409 `not_run_now` |
 
 `PUT /api/settings/cleanup-mode` accepts `intelligent`; leaving it lapses consent.
 

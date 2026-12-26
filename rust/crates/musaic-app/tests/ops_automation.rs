@@ -5,6 +5,11 @@
 mod common;
 #[path = "../../musaic-services/tests/common/batch.rs"]
 mod fixture;
+#[path = "common/dispatch_world.rs"]
+mod world;
+
+#[path = "common/rule_world.rs"]
+mod rule;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -14,7 +19,7 @@ use std::time::{Duration, SystemTime};
 use common::{FakeClock, Scratch, app_with, hold_restore};
 use musaic_app::App;
 use musaic_app::ops::automation::{
-    Excluded, LapsedReason, Preview, RuleStatus, Status, UnavailableReason,
+    Excluded, LapsedReason, Preview, RuleStatus, RunOutcome, RunState, Status, UnavailableReason,
 };
 use musaic_app::ops::{Details, OpError};
 use musaic_events::{Event, EventKind, Subscriber, Topic};
@@ -848,4 +853,107 @@ fn no_assistant_tool_reaches_the_rule() {
     }
     // That what an assistant proposes still waits for approval in this mode is
     // `research_needs_approval.rs`, which runs every mode.
+}
+
+// ---------- the history ----------
+
+/// A ruled library whose one scan confirmed Alpha and left Twins.
+fn ran() -> (world::World, String) {
+    let w = world::World::ruled();
+    w.invent("Alpha", rule::Kind::Unique);
+    w.invent("Twins", rule::Kind::Twins);
+    let scan = w.scan();
+    w.ran(&scan);
+    (w, scan)
+}
+
+#[test]
+fn runs_are_listed_newest_first_with_true_counts() {
+    let (w, first) = ran();
+    w.invent("Bravo", rule::Kind::NoFit);
+    let second = w.scan();
+    w.ran(&second);
+    let runs = w.app.ops().automation().runs().unwrap();
+    let of: Vec<Option<&str>> = runs.iter().map(|r| r.scan_id.as_deref()).collect();
+    assert_eq!(of, [Some(second.as_str()), Some(first.as_str())]);
+    let c = runs[1].counts;
+    assert_eq!((c.confirmed, c.not_unique, c.pending), (1, 1, 0));
+    assert_eq!((runs[0].counts.confirmed, runs[0].counts.no_fit), (0, 1));
+    assert!(
+        runs.iter()
+            .all(|r| r.state == RunState::Done && r.ended_at.is_some())
+    );
+}
+
+#[test]
+fn a_run_names_each_album_reason_and_evidence() {
+    let (w, scan) = ran();
+    let id = w.run_of(&scan).unwrap().id;
+    let detail = w.app.ops().automation().run(&id).unwrap();
+    assert_eq!(detail.digest, None);
+    let alpha = detail.albums.iter().find(|a| a.title == "Alpha").unwrap();
+    assert_eq!(alpha.outcome, Some(RunOutcome::Confirmed));
+    assert_eq!(alpha.artist, rule::ARTIST);
+    assert_eq!(alpha.release_mbid, Some(rule::release_id("Alpha", 2)));
+    let evidence = alpha.evidence.as_ref().unwrap();
+    assert_eq!(
+        (evidence.title.as_str(), evidence.releases, evidence.tracks),
+        ("Alpha", 2, 3)
+    );
+    assert!(
+        evidence.agreed.iter().any(|a| a == "durations"),
+        "{evidence:?}"
+    );
+    let twins = detail.albums.iter().find(|a| a.title == "Twins").unwrap();
+    assert_eq!(twins.outcome, Some(RunOutcome::NotUnique));
+    assert_eq!(twins.evidence, None);
+}
+
+#[test]
+fn the_history_survives_a_restart() {
+    let (mut w, _) = ran();
+    let before = w.app.ops().automation().runs().unwrap();
+    w.restart();
+    assert_eq!(w.app.ops().automation().runs().unwrap(), before);
+}
+
+#[test]
+fn a_removed_album_keeps_its_title_in_the_history() {
+    let (w, scan) = ran();
+    let id = w.id(&rule::dir("Alpha"));
+    musaic_db::albums::delete_album(&w.conn(), &id).unwrap();
+    let run = w.run_of(&scan).unwrap().id;
+    let detail = w.app.ops().automation().run(&run).unwrap();
+    let alpha = detail.albums.iter().find(|a| a.title == "Alpha").unwrap();
+    assert_eq!(alpha.album_id, None);
+    assert_eq!(alpha.outcome, Some(RunOutcome::Confirmed));
+}
+
+#[test]
+fn an_unknown_run_is_gone() {
+    let w = World::active(1);
+    let got = w.app.ops().automation().run("no-such-run");
+    assert!(
+        matches!(
+            &got,
+            Err(OpError::NotFound {
+                details: Some(Details::Automation { reason: "run_gone" }),
+                ..
+            })
+        ),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn the_scan_summary_and_records_name_their_run() {
+    let (w, scan) = ran();
+    let run = w.run_of(&scan).unwrap().id;
+    let summary = w.app.ops().scan().summary().unwrap().unwrap();
+    let automation = summary.automation.unwrap();
+    assert_eq!(automation.run_id, run);
+    assert_eq!(automation.state, RunState::Done);
+    assert_eq!((automation.confirmed, automation.not_confirmed), (1, 1));
+    let records = w.app.ops().scan().records().unwrap();
+    assert_eq!(records[0].automation.as_ref().unwrap().run_id, run);
 }

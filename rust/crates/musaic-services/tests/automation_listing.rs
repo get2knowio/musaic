@@ -60,7 +60,7 @@ fn page(count: usize, range: std::ops::Range<u32>) -> Response {
 fn catalog(count: usize, groups: &[Value]) -> Stub {
     let stub = Stub::default();
     stub.answer(
-        &Mb::search_request(ARTIST, TITLE),
+        &Mb::listing_search_request(ARTIST, TITLE),
         json_response(&json!({"count": count, "release-groups": groups})),
     );
     stub
@@ -144,11 +144,26 @@ fn more_agreeing_groups_than_listed_is_cut_short() {
     // A search that does not say how many it has cannot be trusted to end.
     let stub = Stub::default();
     stub.answer(
-        &Mb::search_request(ARTIST, TITLE),
+        &Mb::listing_search_request(ARTIST, TITLE),
         json_response(&json!({"release-groups": [same(1)]})),
     );
     editions(&stub, 1, 0, page(1, 0..1));
     assert!(run(&stub, None, &[]).unwrap().cut_short);
+}
+
+#[test]
+fn an_agreeing_group_beyond_the_fifth_is_read() {
+    let mut groups = vec![same(1)];
+    groups.extend((2..6).map(|n| group(n, ARTIST, "Night Drive Remixed")));
+    groups.push(same(6));
+    let stub = catalog(6, &groups);
+    editions(&stub, 1, 0, page(1, 0..1));
+    editions(&stub, 6, 0, page(1, 1..2));
+    let got = run(&stub, None, &[]).unwrap();
+    assert_eq!(ids(&got), all(0..2));
+    assert!(!got.cut_short);
+    assert_eq!(stub.count("release-group/?"), 1, "one search");
+    assert_eq!(stub.count("limit=25"), 1, "the longer list");
 }
 
 #[test]

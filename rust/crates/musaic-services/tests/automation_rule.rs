@@ -73,7 +73,7 @@ fn answering(releases: &[Value]) -> Stub {
         "artist-credit": [{"name": ARTIST}],
     });
     stub.answer(
-        &Mb::search_request(ARTIST, "Tides"),
+        &Mb::listing_search_request(ARTIST, "Tides"),
         json_response(&json!({"count": 1, "release-groups": [group]})),
     );
     stub.answer(

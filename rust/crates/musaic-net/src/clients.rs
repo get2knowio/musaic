@@ -153,10 +153,21 @@ impl<T: Transport> MusicBrainzClient<T> {
     }
 
     pub fn search_request(artist: &str, title: &str) -> Request {
+        Self::search_request_of(artist, title, 5)
+    }
+
+    /// [`Self::search_request`] with the longer list the automation rule
+    /// needs (spec 020): it can call a release unique only if it has seen
+    /// every group that agrees. Still one request.
+    pub fn listing_search_request(artist: &str, title: &str) -> Request {
+        Self::search_request_of(artist, title, 25)
+    }
+
+    fn search_request_of(artist: &str, title: &str, limit: usize) -> Request {
         Request::get(MUSICBRAINZ, "/ws/2/release-group/")
             .query("query", &mb_query(artist, title))
             .query("fmt", "json")
-            .query("limit", "5")
+            .query("limit", &limit.to_string())
             .header("User-Agent", USER_AGENT)
             .timeout(MB_TIMEOUT)
     }

@@ -84,3 +84,62 @@ Each set was written and run against types whose functions were `unimplemented!(
 `an_earlier_rule_confirmation` also showed, by reading, that the Phase 3 query
 would have called a rule's confirmation the collector's; the query now asks for
 a confirmation the rule made first.
+
+## Phase 5: after a scan (failing first)
+
+| Tests | Why they failed |
+|---|---|
+| `musaic-db` `merge_album_rows::a_merged_albums_undecided_decisions_end_as_gone` | the merge carried the undecided decision to the surviving album |
+| `musaic-services` `automation_listing::an_agreeing_group_beyond_the_fifth_is_read` | did not compile: no `listing_search_request` |
+| `musaic-services` `scan_owed`: 3 of the 7 new ones (the runs that must be written) | no run was written (the hook was a stub); the 4 that expect no run passed, as they state what already held |
+| `musaic-events` `automation_changed` | did not compile: no `AutomationChanged` |
+| `musaic-app` `automation_after_scan` (all 31) | no run was made |
+| `musaic-app` `research_dispatch`: 6 new | no run was made |
+| `musaic-app` `research_dispatch::a_confirmation_does_not_repeat_a_question_already_asked` | run again after the runner: the question was asked twice until T056 |
+
+`without_the_rule_nothing_changes` states behaviour that already held.
+
+One test was corrected for a flaw of its own, found under load:
+`a_removed_and_a_merged_album_are_gone` now retries its merge, which is refused
+while the fingerprint pool is still writing rows for the merged album.
+
+### Phase 5 checkpoint
+
+- `cargo fmt --all --check`: clean. `cargo clippy -p musaic-db -p musaic-services
+  -p musaic-events -p musaic-net -p musaic-app --all-targets -- -D warnings`: clean.
+- `cargo test -p <crate>`: `musaic-db` 264 passed, 7 ignored; `musaic-events` 96;
+  `musaic-net` 134, 1 ignored; `musaic-services` 343; `musaic-app` 594, 1 ignored.
+  No failure.
+- `musaic-cli catalog --check`: clean.
+- `automation_after_scan` and `research_dispatch` repeated 8 times, and
+  `automation_after_scan` 8 more with 8 busy loops on 4 cores: no failure.
+
+## Phase 6: Run now and the history
+
+The Phase 6 code was written before its app tests, not after. They were then run
+against bodies that did nothing (`unimplemented!()` in `runs`, `run` and the three
+Run now operations; `automation_of` answering none):
+
+| Tests | With the bodies stubbed |
+|---|---|
+| `musaic-app` `automation_run_now` (all 16) | failed |
+| `musaic-app` `ops_automation`: the 6 history tests | failed |
+
+`musaic-api` `automation_http::runs_are_read_and_a_list_is_prepared_approved_and_cancelled`
+and `automation_acceptance::from_choosing_the_mode_to_run_now` were written after the
+routes and were not seen failing against their absence.
+
+`scan_records_http` changed on purpose: the summary and the records now carry
+`automation` (`contracts/automation.md`).
+
+### Phase 6 checkpoint
+
+- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`:
+  clean. `musaic-cli catalog --check`: clean.
+- `cargo test -p <crate>` for all 23 crates, run as root, `unwritable_config_dir_exits_1`
+  skipped: 2777 passed, 17 failed, 20 ignored. The 17 are the baseline's (tests that
+  need a file they cannot write): 9 in `musaic-api`, 5 in `musaic-fsops`, 3 in
+  `musaic-tags`.
+- `automation_acceptance` and `automation_http` repeated 10 times; the acceptance,
+  `automation_run_now` and `ops_automation` 4 more with 8 busy loops on 4 cores: no
+  failure.

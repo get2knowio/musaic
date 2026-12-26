@@ -69,7 +69,8 @@ fn groups<T: Transport + ?Sized>(
     mb: &MusicBrainzClient<&T>,
     request: &ListingRequest<'_>,
 ) -> Result<(Vec<String>, bool), Failed> {
-    let (hits, count) = search(mb, request.artist, request.title)?;
+    let asked = MusicBrainzClient::<&T>::listing_search_request(request.artist, request.title);
+    let (hits, count) = search(mb, asked)?;
     let mut out: Vec<String> = request
         .observed_group
         .map(str::to_owned)

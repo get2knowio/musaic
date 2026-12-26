@@ -98,6 +98,9 @@ pub struct Facts {
     pub digest: String,
     /// [`crate::attempt::question_of`] the album as it is now.
     pub question: String,
+    /// The same before a rule confirmed the album's release: what was asked
+    /// then, from these facts, is not asked again.
+    pub prior_question: Option<String>,
     pub missing: bool,
     /// An unfinished conversion or save holds the album.
     pub held: bool,
@@ -172,6 +175,7 @@ pub fn facts_of(scope: &Scope, held: &HeldAlbums) -> Vec<Facts> {
             let digest = inputs.map(|i| digest_of(i)).unwrap_or_default();
             Facts {
                 album_id: a.id.clone(),
+                prior_question: a.prior_question_digest.clone(),
                 question: question_of(
                     &digest,
                     a.release_group_mbid.as_deref(),
@@ -297,7 +301,10 @@ fn asked(facts: &Facts, kind: QuestionKind, by: Equivalence) -> Asked {
             "applied" | "discarded" => {
                 let same_facts = r.attempt_digest.as_deref() == Some(facts.digest.as_str());
                 out.settled |= match (by, r.question_digest.as_deref()) {
-                    (Equivalence::Question, Some(question)) => question == facts.question,
+                    (Equivalence::Question, Some(question)) => {
+                        question == facts.question
+                            || (Some(question) == facts.prior_question.as_deref() && same_facts)
+                    }
                     _ => same_facts,
                 };
             }

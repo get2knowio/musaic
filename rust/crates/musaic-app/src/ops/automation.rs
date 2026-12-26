@@ -1,13 +1,24 @@
-//! The automation rule's consent (spec 020): its status, what activating it
-//! would cover, and activating, pausing, resuming and withdrawing it. Nothing
-//! here looks anything up or changes an album.
+//! The automation rule (spec 020): its consent (the status, what activating it
+//! would cover, activating, pausing, resuming, withdrawing), the runs and what
+//! each decided, and Run now: a list evaluated for a scope, which changes
+//! nothing until it is approved. Nothing here looks anything up or changes an
+//! album: the dispatcher's thread does both.
 
+use std::collections::BTreeSet;
+
+use musaic_db::automation_runs::{self as runs, DecisionRow, Run};
+use musaic_events::Event;
 use musaic_services::automation_consent::{self as consent, Consent, Status as Consented, Stored};
 use musaic_services::automation_rule::{self, Exclusion};
 use musaic_services::settings_patch::CleanupMode;
 use sha2::{Digest, Sha256};
 
+pub use musaic_db::automation_runs::{
+    Counts as RunCounts, Outcome as RunOutcome, RunKind, RunState, SkipReason as RunReason,
+};
 pub use musaic_services::automation_consent::LapsedReason;
+pub use musaic_services::automation_rule::Evidence;
+use musaic_services::error::Subject;
 
 use crate::App;
 use crate::automation::{effective, publish_change};
@@ -95,6 +106,108 @@ fn refused(reason: &'static str, message: &str) -> OpError {
 
 fn internal(e: std::io::Error) -> OpError {
     OpError::internal(e.to_string())
+}
+
+/// One run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunSummary {
+    pub id: String,
+    pub kind: RunKind,
+    pub scan_id: Option<String>,
+    /// For Run now: `library`, `scan:<id>` or `albums`.
+    pub scope: Option<String>,
+    pub state: RunState,
+    pub reason: Option<RunReason>,
+    pub counts: RunCounts,
+    pub created_at: String,
+    pub ended_at: Option<String>,
+}
+
+/// What a run decided about one album, or has still to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunAlbum {
+    /// `None` once the album is removed.
+    pub album_id: Option<String>,
+    pub title: String,
+    pub artist: String,
+    /// `None` while pending.
+    pub outcome: Option<RunOutcome>,
+    pub reason: Option<String>,
+    /// The release that fits, when one does.
+    pub release_mbid: Option<String>,
+    pub evidence: Option<Evidence>,
+    pub decided_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunDetail {
+    pub run: RunSummary,
+    /// Of the list as shown, while it waits to be approved.
+    pub digest: Option<String>,
+    pub albums: Vec<RunAlbum>,
+}
+
+/// The albums Run now looks at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunScope {
+    Library,
+    /// The new albums of one scan.
+    Scan(String),
+    Albums(Vec<String>),
+}
+
+fn summary(conn: &rusqlite::Connection, run: Run) -> Result<RunSummary, OpError> {
+    Ok(RunSummary {
+        counts: runs::counts(conn, &run.id)?,
+        id: run.id,
+        kind: run.kind,
+        scan_id: run.scan_id,
+        scope: run.scope,
+        state: run.state,
+        reason: run.reason,
+        created_at: run.created_at,
+        ended_at: run.ended_at,
+    })
+}
+
+fn album(row: DecisionRow) -> RunAlbum {
+    RunAlbum {
+        evidence: row
+            .evidence
+            .as_deref()
+            .and_then(automation_rule::read_evidence),
+        album_id: row.album_id,
+        title: row.title,
+        artist: row.artist,
+        outcome: row.outcome,
+        reason: row.reason,
+        release_mbid: row.release_mbid,
+        decided_at: row.decided_at,
+    }
+}
+
+fn existing(conn: &rusqlite::Connection, id: &str) -> Result<Run, OpError> {
+    runs::get(conn, id)?.ok_or_else(|| OpError::NotFound {
+        what: Subject::AutomationRun,
+        id: id.to_owned(),
+        message: "That run is no longer kept.".into(),
+        details: Some(Details::Automation { reason: "run_gone" }),
+    })
+}
+
+fn restoring() -> OpError {
+    refused("restore_running", "A restore is running.")
+}
+
+fn inactive() -> OpError {
+    refused("not_active", "The rule is not active.")
+}
+
+fn not_waiting() -> OpError {
+    refused(
+        "not_awaiting_approval",
+        "That list is not waiting for approval.",
+    )
 }
 
 /// The `automation` operations.
@@ -210,10 +323,7 @@ impl Automation<'_> {
     /// one previewed. Changes no album and looks nothing up.
     pub fn activate(&self, digest: &str) -> Result<Status, OpError> {
         let app = self.app;
-        let _guard = app
-            .gate()
-            .begin_work()
-            .map_err(|_| refused("restore_running", "A restore is running."))?;
+        let _guard = app.gate().begin_work().map_err(|_| restoring())?;
         {
             let _lock = app.0.automation.lock();
             let conn = self.conn()?;
@@ -296,5 +406,161 @@ impl Automation<'_> {
             publish_change(self.app);
         }
         self.status()
+    }
+
+    /// Every kept run, newest first. Writes nothing.
+    pub fn runs(&self) -> Result<Vec<RunSummary>, OpError> {
+        let conn = self.conn()?;
+        runs::list(&conn)?
+            .into_iter()
+            .map(|run| summary(&conn, run))
+            .collect()
+    }
+
+    /// One run and what it decided about each album. Writes nothing.
+    pub fn run(&self, id: &str) -> Result<RunDetail, OpError> {
+        let conn = self.conn()?;
+        let run = existing(&conn, id)?;
+        let digest = run
+            .list_digest
+            .clone()
+            .filter(|_| run.state == RunState::AwaitingApproval);
+        let albums = runs::decisions(&conn, id)?.into_iter().map(album).collect();
+        Ok(RunDetail {
+            digest,
+            albums,
+            run: summary(&conn, run)?,
+        })
+    }
+
+    /// The consent, when the rule is active: its id and the library folder as
+    /// runs hold it. Under the consent lock, which the caller holds.
+    fn active(&self, conn: &rusqlite::Connection) -> Result<(String, String), OpError> {
+        let library = self.app.library_dir();
+        let (stored, status) = effective(self.app, library.as_deref())?;
+        let (Stored::Consent(c), Consented::Active) = (stored, status) else {
+            return Err(inactive());
+        };
+        if CleanupMode::read(conn)? != CleanupMode::Intelligent
+            || !musaic_db::release_confirmations::consistent(conn).unwrap_or(false)
+        {
+            return Err(inactive());
+        }
+        let library = library.ok_or_else(inactive)?;
+        let resolved = musaic_scan::py_resolve(std::path::Path::new(&library))
+            .to_string_lossy()
+            .into_owned();
+        Ok((c.consent_id, resolved))
+    }
+
+    /// Tell the UI the run moved, and the dispatcher that there may be work.
+    fn moved(&self, run_id: &str) {
+        self.app.bus().publish(&Event::AutomationChanged {
+            run_id: run_id.to_owned(),
+        });
+        self.app.0.dispatcher.wake();
+    }
+
+    /// Have the albums of `scope` evaluated; returns the run's id. Nothing in
+    /// the catalog changes: the run ends waiting for
+    /// [`Self::run_now_approve`]. Refused unless the rule is active, and while
+    /// another such run is not finished.
+    pub fn run_now_prepare(&self, scope: &RunScope) -> Result<String, OpError> {
+        let app = self.app;
+        let _guard = app.gate().begin_work().map_err(|_| restoring())?;
+        let conn = self.conn()?;
+        // Read before the lock, which is never held over another operation.
+        let of_scan = match scope {
+            RunScope::Scan(id) => Some(app.ops().scan().new_album_set(&conn, id)?),
+            _ => None,
+        };
+        let id = {
+            let _lock = app.0.automation.lock();
+            let (consent_id, library) = self.active(&conn)?;
+            let tx = musaic_db::immediate(&conn)?;
+            if runs::open_run_now(&tx, &library)?.is_some() {
+                return Err(refused(
+                    "run_now_open",
+                    "A list is already being worked on.",
+                ));
+            }
+            let in_library: BTreeSet<String> =
+                runs::album_facts(&tx, &library, None, &app.now_iso())?
+                    .into_iter()
+                    .map(|a| a.id)
+                    .collect();
+            let (label, asked): (String, Vec<&String>) = match scope {
+                RunScope::Library => ("library".into(), in_library.iter().collect()),
+                RunScope::Scan(id) => (format!("scan:{id}"), of_scan.iter().flatten().collect()),
+                RunScope::Albums(ids) => ("albums".into(), ids.iter().collect()),
+            };
+            let albums: Vec<&str> = asked
+                .into_iter()
+                .filter(|a| in_library.contains(*a))
+                .map(String::as_str)
+                .collect();
+            let id = runs::insert_run_now(
+                &tx,
+                &label,
+                &consent_id,
+                &automation_rule::stored_rule_id(),
+                &library,
+                &app.now_iso(),
+            )?;
+            runs::add_pending(&tx, &id, &albums)?;
+            tx.commit().map_err(musaic_db::Error::from)?;
+            id
+        };
+        self.moved(&id);
+        Ok(id)
+    }
+
+    /// Confirm what the list with `digest` showed. Each album is evaluated
+    /// again at its turn and confirmed only if the same release still fits.
+    pub fn run_now_approve(&self, id: &str, digest: &str) -> Result<RunSummary, OpError> {
+        let app = self.app;
+        let _guard = app.gate().begin_work().map_err(|_| restoring())?;
+        let conn = self.conn()?;
+        {
+            let _lock = app.0.automation.lock();
+            let run = existing(&conn, id)?;
+            if run.kind != RunKind::RunNow || run.state != RunState::AwaitingApproval {
+                return Err(not_waiting());
+            }
+            let (consent_id, library) = self.active(&conn)?;
+            if run.consent_id != consent_id || run.library_path != library {
+                return Err(inactive());
+            }
+            if run.list_digest.as_deref() != Some(digest) {
+                return Err(refused(
+                    "list_changed",
+                    "The list has changed. Look at it again.",
+                ));
+            }
+            if !runs::set_state(&conn, id, RunState::Running, None, &app.now_iso())? {
+                return Err(not_waiting());
+            }
+        }
+        self.moved(id);
+        summary(&conn, existing(&conn, id)?)
+    }
+
+    /// End a run that was asked for. What it already confirmed stays; a
+    /// finished run is answered as it is.
+    pub fn run_now_cancel(&self, id: &str) -> Result<RunSummary, OpError> {
+        let app = self.app;
+        let _guard = app.gate().begin_work().map_err(|_| restoring())?;
+        let conn = self.conn()?;
+        if existing(&conn, id)?.kind != RunKind::RunNow {
+            return Err(refused(
+                "not_run_now",
+                "Only a list you asked for can be cancelled.",
+            ));
+        }
+        if runs::set_state(&conn, id, RunState::Cancelled, None, &app.now_iso())? {
+            crate::automation::refresh(app, &conn, id)?;
+            self.moved(id);
+        }
+        summary(&conn, existing(&conn, id)?)
     }
 }

@@ -30,6 +30,9 @@ pub struct ScopeAlbum {
     pub release_mbid: Option<String>,
     /// The collector approved the match.
     pub anchor_chosen: bool,
+    /// The album's question digest before a rule confirmed its release
+    /// (spec 020).
+    pub prior_question_digest: Option<String>,
 }
 
 /// An unresolved finding, ignored ones included.
@@ -86,7 +89,9 @@ fn albums(
     let mut stmt = conn.prepare(
         "SELECT id, path, dir_name, title, artist, album_artist, dir_artist, album_artist_sort, \
              artist_sort, is_compilation, missing_since IS NOT NULL, track_count, \
-             track_discs_json, mb_release_group_mbid, mb_release_mbid, mb_anchor_chosen \
+             track_discs_json, mb_release_group_mbid, mb_release_mbid, mb_anchor_chosen, \
+             (SELECT prior_question_digest FROM release_confirmations \
+              WHERE album_id = albums.id) \
          FROM albums WHERE library_path = ?1 \
            AND (?2 IS NULL OR id IN (SELECT value FROM json_each(?2))) \
          ORDER BY id",
@@ -109,6 +114,7 @@ fn albums(
             release_group_mbid: r.get(13)?,
             release_mbid: r.get(14)?,
             anchor_chosen: r.get::<_, Option<i64>>(15)?.unwrap_or(0) != 0,
+            prior_question_digest: r.get(16)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)

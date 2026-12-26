@@ -14,6 +14,11 @@
 //! the albums are classified as Research all classifies them and one request
 //! is made per question not asked before.
 //!
+//! The same thread runs the automation rule (spec 020,
+//! [`crate::automation`]), an album a pass and before anything is sent: what
+//! is asked about a scan waits for the rule's run of it, so nothing is asked
+//! that the rule is about to settle.
+//!
 //! It takes the work guard only while it asks, never starts a check, writes no
 //! music file and approves nothing. A restore [suspends](Dispatcher::suspend)
 //! it; shutdown [stops](Dispatcher::stop_within) it.
@@ -25,19 +30,22 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use musaic_db::automation_runs::{self, RunState};
 use musaic_db::delegated_work::{self as db, BatchOrigin, Once};
 use musaic_db::local_attempts::{self, FailReason, Outcome};
 use musaic_db::scan_commits::{self, Kind, ScanRecord};
 use musaic_db::scan_dispatches::{self, Dispatch, LeftOut, SkipReason, Waiting};
 use musaic_events::{AgentWhat, Event, EventKind, Subscriber, Topic};
+use musaic_services::automation_consent::{Status as RuleStatus, Stored as RuleStored};
 use musaic_services::batch_record::BatchState;
-use musaic_services::production::Parts;
+use musaic_services::production::{Parts, SharedTransport};
 use musaic_services::research_classify::{Equivalence, Reason};
 use musaic_services::research_consent::{State as ConsentState, Stored};
 use musaic_services::scan_checks::CheckState;
 use rusqlite::Connection;
 
 use crate::app::{App, AppInner};
+use crate::automation::{Host, Pass, Runner};
 use crate::desktop_research::{Ask, AskError, BatchRef};
 use crate::ops::OpError;
 use crate::ops::record::HeldBatch;
@@ -60,6 +68,12 @@ pub enum DispatchPoint {
     Queued(usize),
     /// Every request made; the row is still owed.
     Finishing,
+    /// The automation rule is about to evaluate an album.
+    RuleLookup(String),
+    /// The rule found one release and is about to confirm it.
+    RuleEffect(String),
+    /// The rule's confirmation is committed and not yet announced.
+    RuleCommitted(String),
 }
 
 /// Called at each [`DispatchPoint`]; `false` ends the dispatcher there, as a
@@ -220,19 +234,26 @@ impl Dispatcher {
         &self,
         app: &App,
         parts: Parts,
+        transport: SharedTransport,
         timing: DispatchTiming,
         hook: Option<DispatchHook>,
     ) {
         let weak = Arc::downgrade(&app.0);
         let shared = Arc::clone(&self.shared);
         // Asked here, so that an app owing nothing opens no database behind
-        // its caller's back right after it started.
+        // its caller's back right after it started. A list that was still
+        // being evaluated when the app closed is not carried on.
         shared.ctl().wake = musaic_db::open_connection(app.db_path())
-            .and_then(|c| scan_dispatches::any_owed(&c))
+            .and_then(|c| {
+                automation_runs::interrupt_evaluating(&c, &app.now_iso())?;
+                Ok(scan_dispatches::any_owed(&c)? || automation_runs::any_unfinished(&c)?)
+            })
             .unwrap_or(true);
         let worker = Worker {
             shared,
             parts,
+            transport,
+            rule: Runner::default(),
             timing,
             hook,
         };
@@ -335,6 +356,9 @@ struct Worker {
     shared: Arc<Shared>,
     /// The resolver over the background network path.
     parts: Parts,
+    /// The same path, for the rule's own lookups.
+    transport: SharedTransport,
+    rule: Runner,
     timing: DispatchTiming,
     hook: Option<DispatchHook>,
 }
@@ -410,7 +434,8 @@ impl Worker {
             return Ok(None);
         }
         let conn = musaic_db::open_connection(app.db_path())?;
-        if !scan_dispatches::any_owed(&conn)? {
+        let dispatches = scan_dispatches::any_owed(&conn)?;
+        if !dispatches && !automation_runs::any_unfinished(&conn)? {
             return Ok(None);
         }
         // With the folder absent (an unmounted drive) nothing can be read, and
@@ -421,13 +446,32 @@ impl Worker {
         let resolved = musaic_scan::py_resolve(Path::new(&library))
             .to_string_lossy()
             .into_owned();
+        let ruled = self.rule.pass(&Host {
+            app,
+            conn: &conn,
+            library: &library,
+            resolved: &resolved,
+            transport: &self.transport,
+            timing: self.timing,
+            reach: &|point| self.reach(point),
+            interrupted: &|| self.shared.interrupted(),
+        })?;
+        let mut again: Option<Duration> = match ruled {
+            Pass::Idle => None,
+            // One album a pass; the next at once.
+            Pass::Progressed => Some(Duration::ZERO),
+            Pass::Waits(d) => Some(d),
+            Pass::Stopped => return Ok(None),
+        };
+        if !dispatches {
+            return Ok(again);
+        }
         for scan_id in scan_dispatches::skip_gone(&conn, &resolved, &app.now_iso())? {
             if let Some(gone) = scan_dispatches::get(&conn, &scan_id)? {
                 end_batch(app, &conn, &gone)?;
             }
             report(app, &scan_id);
         }
-        let mut again: Option<Duration> = None;
         for row in scan_dispatches::owed(&conn, &resolved)? {
             if self.shared.interrupted() {
                 break;
@@ -528,6 +572,10 @@ impl Worker {
             }
             CheckState::Final => {}
         }
+        // A wake comes with each album the rule decides.
+        if self.rule_first(app, conn, library, scan_id)? {
+            return Self::wait(app, conn, scan_id, None, soon).map(Some);
+        }
         let new = scan_commits::albums(conn, scan_id, Kind::New)?;
         if writing(app, &new) {
             return Self::wait(app, conn, scan_id, None, soon).map(Some);
@@ -541,6 +589,26 @@ impl Worker {
             return Self::wait(app, conn, scan_id, None, soon).map(Some);
         }
         self.ask(app, conn, library, row, &record, &new).map(Some)
+    }
+
+    /// The rule's run of this scan is still to finish, under a consent that
+    /// lets it. A paused or lapsed rule holds nothing back.
+    fn rule_first(
+        &self,
+        app: &App,
+        conn: &Connection,
+        library: &str,
+        scan_id: &str,
+    ) -> Result<bool, OpError> {
+        let unfinished = automation_runs::for_scan(conn, scan_id)?
+            .filter(|r| matches!(r.state, RunState::Owed | RunState::Running));
+        let Some(run) = unfinished else {
+            return Ok(false);
+        };
+        let _lock = app.0.automation.lock();
+        let (stored, status) = crate::automation::effective(app, Some(library))?;
+        Ok(status == RuleStatus::Active
+            && matches!(stored, RuleStored::Consent(c) if c.consent_id == run.consent_id))
     }
 
     /// The present albums of `present` that nothing holds and that have no

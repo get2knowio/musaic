@@ -438,6 +438,11 @@ pub fn merge_album_rows(conn: &Connection, req: &MergeRequest<'_>) -> Result<Mer
 ///   do not move;
 /// * `local_attempts`: the rows of every from-album and of the survivor are
 ///   deleted: an attempt for one disc says nothing about the set.
+/// * `release_confirmations`: the row of the release kept (below) moves to the
+///   survivor, a collector's before a rule's; the others are deleted.
+/// * `automation_decisions`: an undecided one of a from-album ends as `gone`
+///   and keeps no album; a decided one becomes the survivor's history
+///   ([`crate::automation_runs`]).
 /// * `check_runs.scope`: left alone, a record of what a past run covered.
 /// * `albums`: the from rows are deleted (their per-file rows and
 ///   blocklist rows are gone or copied by then; the cascades find nothing
@@ -717,7 +722,7 @@ pub fn merge_album_rows_tx(tx: &Transaction<'_>, req: &MergeRequest<'_>) -> Resu
     let mut scan_albums = 0;
     for id in &ids {
         scan_albums += crate::scan_commits::move_to_survivor(tx, id, into_id)?;
-        crate::automation_runs::move_to_survivor(tx, id, into_id)?;
+        crate::automation_runs::move_to_survivor(tx, id, into_id, req.now)?;
     }
     for m in &members {
         crate::release_confirmations::delete(tx, &m.id)?;

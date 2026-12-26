@@ -6,7 +6,11 @@
 //! Lock order, for whoever takes more than one: the work gate, an album's
 //! slot, this lock. It is never held over a lookup or a publication.
 
-use std::sync::{Mutex, MutexGuard};
+mod run;
+
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use musaic_db::automation_runs::{ScanRunOwed, SkipReason};
 
 use musaic_events::Event;
 use musaic_services::automation_consent::{self as consent, Binding, State, Status, Stored};
@@ -15,6 +19,7 @@ use musaic_services::settings_patch::CleanupMode;
 
 use crate::App;
 use crate::ops::OpError;
+pub(crate) use run::{Host, Pass, Runner, refresh};
 
 /// The name `SettingsChanged` carries for a change of the consent.
 pub(crate) const SETTING: &str = "automation";
@@ -79,4 +84,32 @@ pub(crate) fn check(app: &App) {
             &format!("the automation consent could not be checked: {e:?}"),
         ),
     }
+}
+
+/// Whether a scan of `library` that commits now is owed a run of the rule.
+fn owed(app: &App, library: &str) -> Option<ScanRunOwed> {
+    check(app);
+    let _lock = app.0.automation.lock();
+    let (stored, status) = effective(app, Some(library)).ok()?;
+    let Stored::Consent(consent) = stored else {
+        return None;
+    };
+    let skipped = match status {
+        Status::Active => None,
+        Status::Paused => Some(SkipReason::Paused),
+        _ => return None,
+    };
+    Some(ScanRunOwed {
+        consent_id: consent.consent_id,
+        rule_id: automation_rule::stored_rule_id(),
+        skipped,
+    })
+}
+
+/// Have every desktop scan record the run it owes.
+pub(crate) fn wire(app: &App) {
+    let weak = Arc::downgrade(&app.0);
+    app.0.scan.set_automation_owed(Arc::new(move |library| {
+        weak.upgrade().and_then(|inner| owed(&App(inner), library))
+    }));
 }

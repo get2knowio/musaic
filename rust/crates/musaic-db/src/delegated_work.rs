@@ -636,7 +636,9 @@ pub enum Once {
 ///
 /// The question (album and kind) is not asked when a request of it was made
 /// from the same inputs, in any state and any epoch: by `question_digest`, or
-/// by `attempt_digest` where a request has none. Nor while a request of the
+/// by `attempt_digest` where a request has none. A request made before a rule
+/// confirmed the album's release, from these inputs, is the same question
+/// (spec 020). Nor while a request of the
 /// kind (for metadata, of either metadata kind) is open.
 pub fn enqueue_once(
     conn: &Connection,
@@ -671,7 +673,9 @@ pub fn enqueue_once(
     }
     let asked = exists(
         "SELECT 1 FROM delegated_work WHERE album_id=?1 AND kind=?2
-           AND (question_digest=?3 OR (question_digest IS NULL AND attempt_digest=?4))",
+           AND (question_digest=?3 OR (question_digest IS NULL AND attempt_digest=?4)
+             OR (attempt_digest=?4 AND question_digest=
+                 (SELECT prior_question_digest FROM release_confirmations WHERE album_id=?1)))",
         &[
             &item.album_id,
             &item.kind,

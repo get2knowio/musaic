@@ -1604,3 +1604,54 @@ fn two_discs_decided_in_one_run_become_one_decision() {
     assert_eq!(of(&first), ["'t'|'confirmed'"]);
     assert_eq!(of(&second), ["'t'|'incomplete'"]);
 }
+
+/// Spec 020: the run listed the merged albums, not the survivor, so what it
+/// had not decided about them ends as `gone` and nothing is owed about the
+/// survivor on their account. What was decided stays as history.
+#[test]
+fn a_merged_albums_undecided_decisions_end_as_gone() {
+    use musaic_db::automation_runs::{self as runs, Decision, Outcome, RunState};
+    let t = T::new();
+    t.album("t").album("x").album("y").album("z");
+    let run = |scope: &str| {
+        let id = runs::insert_run_now(t.c(), scope, "consent", "rule@1", LIB, NOW).unwrap();
+        runs::set_state(t.c(), &id, RunState::Running, None, NOW).unwrap();
+        id
+    };
+    let named = |album: &str| (album.to_string(), format!("{album} title"), "A".to_string());
+    // The survivor is not listed by the first run and is by the second.
+    let (first, second) = (run("library"), run("albums"));
+    runs::add_albums(t.c(), &first, &[named("x"), named("y"), named("z")]).unwrap();
+    runs::add_albums(t.c(), &second, &[named("t"), named("x")]).unwrap();
+    let d = |outcome| Decision {
+        outcome,
+        reason: None,
+        release_mbid: None,
+        release_group_mbid: None,
+        evidence: None,
+        inputs_digest: None,
+    };
+    assert!(runs::decide(t.c(), &first, "y", &d(Outcome::WouldConfirm), NOW).unwrap());
+    assert!(runs::decide(t.c(), &first, "z", &d(Outcome::NoFit), NOW).unwrap());
+    merge(&t, &["x", "y", "z"]);
+    let of = |run: &str| {
+        t.rows(&format!(
+            "SELECT album_id, title, outcome, decided_at IS NOT NULL FROM automation_decisions \
+             WHERE run_id = '{run}' ORDER BY title"
+        ))
+    };
+    assert_eq!(
+        of(&first),
+        [
+            "NULL|'x title'|'gone'|1",
+            "NULL|'y title'|'gone'|1",
+            // Decided: it is the survivor's history now.
+            "'t'|'z title'|'no_fit'|1",
+        ]
+    );
+    // The survivor keeps its own place in the run, still to be decided.
+    assert_eq!(
+        of(&second),
+        ["'t'|'t title'|NULL|0", "NULL|'x title'|'gone'|1"]
+    );
+}

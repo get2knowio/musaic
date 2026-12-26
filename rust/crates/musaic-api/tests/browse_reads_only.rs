@@ -120,6 +120,7 @@ async fn looking_at_every_album_changes_nothing() {
         // The automation rule's status and preview (spec 020).
         "/api/automation".to_owned(),
         "/api/automation/preview".to_owned(),
+        "/api/automation/runs".to_owned(),
         format!("/api/scan/records/{scan_id}/albums?kind=new"),
         // Spec 019: the research preference's status.
         "/api/research/after-scan".to_owned(),
@@ -127,6 +128,9 @@ async fn looking_at_every_album_changes_nothing() {
         let r = call(&app, "GET", &path, None).await;
         assert_eq!(r.status, 200, "{path}: {}", r.text());
     }
+    // One run's read; no run exists here.
+    let r = call(&app, "GET", "/api/automation/runs/none", None).await;
+    assert_eq!(r.status, 404, "{}", r.text());
     assert_eq!(
         published.load(Ordering::SeqCst),
         published_before,

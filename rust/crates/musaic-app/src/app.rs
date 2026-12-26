@@ -692,6 +692,7 @@ impl AppBuilder {
         crate::agent::claude_desktop::sweep_at_start(&state);
         // After the housekeeping, before anything can scan.
         crate::research_after_scan::wire(&state);
+        crate::automation::wire(&state);
         // A consent the database or folder no longer matches lapses now.
         crate::automation::check(&state);
         crate::agent::start_expiry_ticker(&state);
@@ -935,12 +936,17 @@ impl App {
 
     /// Whether an unfinished conversion or save holds the album ([`held`]).
     pub(crate) fn holds(&self, album_id: &str, path: &str) -> bool {
-        let held = held(
+        let held = self.held_albums();
+        held.ids.contains(album_id) || held.paths.contains(path)
+    }
+
+    /// The albums [`held`] now.
+    pub(crate) fn held_albums(&self) -> musaic_services::scan::HeldAlbums {
+        held(
             &musaic_services::multi_disc_convert::log_dir(self.config_dir()),
             &self.0.saves,
             self.library_dir().as_deref(),
-        );
-        held.ids.contains(album_id) || held.paths.contains(path)
+        )
     }
 
     /// The restore gate.
@@ -1052,13 +1058,15 @@ impl App {
         let background = network.background(&inner.transport, busy, inner.dispatcher.stop_flag());
         let parts = startup::parts_factory(
             inner.resolver.clone(),
-            background,
+            background.clone(),
             inner.secrets.clone(),
             inner.fingerprinting.fingerprinter(),
             inner.bus.clone(),
             inner.clock.clone(),
         )();
-        inner.dispatcher.start(self, parts, timing, hook);
+        inner
+            .dispatcher
+            .start(self, parts, background, timing, hook);
     }
 
     /// Start shutting down: every open SSE stream ends cleanly

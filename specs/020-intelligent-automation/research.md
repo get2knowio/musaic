@@ -30,7 +30,8 @@ or time and merges would need another rule.
 **D4. Uniqueness needs a complete list, and the rule makes its own.** `matched` from the
 resolver does not mean one release fits (`find_release.rs` treats equal pressings as
 settled), and the editions lookup browses only the stored group, or the first three of a
-search limited to five, without saying what it left out. The rule's listing
+search limited to five, without saying what it left out. The rule's own search asks for 25
+results in the same single request. The rule's listing
 (`musaic-services/src/automation_listing.rs`) reads the album's observed group and every
 group of the name search whose artist and title agree by the strict comparison of D5,
 blocked groups excepted, every page of each. It is cut short, and the evidence

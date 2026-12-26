@@ -100,6 +100,15 @@ Documents changed: `spec.md` (N1, N3, N19; N1 to N6 were otherwise already in it
 - [X] T014 [US2] `musaic-db/src/automation_runs.rs`: runs and decisions, their states, counts, reads newest first, retention; `scan_commits::trim` in `musaic-db/src/scan_commits.rs` keeps a record with an unfinished run (N14, N20).
 - [X] T015 Checkpoint: run the Gate; record it in `evidence/checks.md`.
 
+Found while implementing Slices 4 and 5:
+
+- **Merged and removed albums**: the spec wins over N11 for what is undecided: it ends as `gone` and does not move to the surviving album (`data-model.md`).
+- **D4**: the rule's search asks for 25 results, so an agreeing group beyond the fifth is read.
+- **N14, N24**: the pending rows are written with the run's row in the snapshot save, not when the run starts.
+- **N26**: a cover question does not arise in the test worlds, so T050 shows it with a tag correction.
+- **N28**: a lapse ends a list as `skipped(lapsed)`, a restore or folder change as `skipped(scan_gone)`; a cancel keeps what was already confirmed. The counts also carry `wouldConfirm` and `pending` (progress as "n of m"), and the run read carries the list's `digest` while it waits.
+- **N30**: the ignored generator of a replay folder is left to T087.
+
 ## Phase 3: Slice 2 - Mode and consent (US1, US3; FR-001 to FR-009, FR-033)
 
 **Goal**: the third mode can be chosen, the rule previewed, activated, paused, resumed and deactivated over HTTP. Nothing evaluates yet.
@@ -157,26 +166,26 @@ Documents changed: `spec.md` (N1, N3, N19; N1 to N6 were otherwise already in it
 
 ### Failing tests first
 
-- [ ] T041 [US2] `musaic-services/tests/scan_owed.rs`: `an_active_rule_is_owed_a_run_in_the_snapshot_save`, `a_scan_without_new_albums_owes_none`, `an_aborted_scan_owes_none`, `an_assistants_scan_owes_none`, `an_inactive_or_lapsed_rule_owes_none`, `a_scan_during_a_pause_is_recorded_as_skipped`, `the_run_is_owed_whatever_research_says` (FR-004, FR-026; N3, N14).
-- [ ] T042 [US2] `musaic-app/tests/automation_after_scan.rs` (new; the `World`, `Steps` and stub service of `research_dispatch.rs`, moved to `tests/common/` where shared): `six_albums_one_confirmed`: exactly the unique album's catalog entry changes, five decisions carry their reasons, every library file has the same bytes and modification time (SC-001); `unconfirmed_albums_are_in_review_as_without_the_rule` compares the Review snapshot's rows with a run without the rule (FR-016).
-- [ ] T043 [US3] Same file: `a_completion_reported_twice_decides_once`, `a_restart_mid_run_goes_on_with_the_rest`, `a_crash_after_the_confirmation_does_not_repeat_it`, `a_crash_before_any_decision_loses_nothing`, `a_failing_lookup_is_tried_three_times_across_restarts_then_recorded` (FR-021, SC-005).
-- [ ] T044 [US3] Same file: `a_pause_mid_run_confirms_no_later_album`, `a_pause_during_a_lookup_abandons_that_album`, `resume_does_the_rest_once`, `a_mode_change_mid_run_stops_it`, `a_restore_mid_run_stops_it`, `a_folder_change_mid_run_stops_it`, `none_goes_on_before_a_new_activation`, `a_run_owed_when_the_consent_lapses_is_skipped` (FR-020, SC-004; N18).
-- [ ] T045 [US2] Same file, a change made at the hook between evaluation and effect: `a_tag_edited_meanwhile_is_recorded_as_changed`, `a_collectors_choice_meanwhile_is_kept`, `a_rejection_meanwhile_is_kept`, `a_request_queued_meanwhile_excludes`, `a_renamed_album_is_decided_under_its_new_id` (publishes `AlbumRenamed`), `a_removed_and_a_merged_album_are_gone` (FR-019).
-- [ ] T046 [US2] Same file: `offline_waits_and_decides_nothing`, `an_absent_folder_waits`, `it_waits_for_a_running_scan`, `an_album_held_by_a_save_is_excluded_as_held`, `one_album_at_a_time` (the stub never sees two albums' requests interleaved) (FR-022, FR-023; N4).
-- [ ] T047 [US2] Same file: `a_run_causes_one_library_wide_refresh`: many confirmations, one `BulkBatchCompleted` published by the run; `a_paused_run_refreshes_what_it_confirmed`; `a_run_that_confirmed_nothing_publishes_none`; `a_run_finished_after_a_crash_still_refreshes`. Count only `BulkBatchCompleted` and check runs, not other events (FR-025; N24).
-- [ ] T048 [US6] Same file: `modes_and_research_matrix`: Assisted, Manual and Intelligent activated, each with research off and on (six worlds): the catalog changes only in the last pair, identically (SC-002, FR-026).
-- [ ] T049 [US6] `musaic-app/tests/research_dispatch.rs`: `research_waits_for_the_rules_run`, `no_request_asks_to_identify_a_confirmed_album`, `a_paused_or_lapsed_rule_does_not_hold_research`, `without_the_rule_nothing_changes`, `with_research_off_the_rule_runs_and_nothing_is_queued` (FR-027, FR-029; N25).
-- [ ] T050 [US6] Same file: `a_confirmation_does_not_repeat_a_question_already_asked`: a cover question answered before the album was confirmed is not asked again after it, by the dispatcher, by Research all or by a single request path that deduplicates; `a_confirmation_leaves_every_queued_request_claimable` (FR-028; N26).
-- [ ] T051 [P] [US4] `musaic-events/tests/automation_changed.rs` (new, like `scan_research_changed.rs`): `AutomationChanged` reaches the relay and starts no rerun, sweep wake or findings notify; extend `golden_events.rs` (`ADDED_KINDS`) and `rerun_guard.rs`. In `musaic-services/tests/sources_resolve.rs` or beside it: `AlbumMbAnchorSet` with source `rule` drops the resolver's memo like any other (N27).
+- [X] T041 [US2] `musaic-services/tests/scan_owed.rs`: `an_active_rule_is_owed_a_run_in_the_snapshot_save`, `a_scan_without_new_albums_owes_none`, `an_aborted_scan_owes_none`, `an_assistants_scan_owes_none`, `an_inactive_or_lapsed_rule_owes_none`, `a_scan_during_a_pause_is_recorded_as_skipped`, `the_run_is_owed_whatever_research_says` (FR-004, FR-026; N3, N14).
+- [X] T042 [US2] `musaic-app/tests/automation_after_scan.rs` (new; the `World`, `Steps` and stub service of `research_dispatch.rs`, moved to `tests/common/` where shared): `six_albums_one_confirmed`: exactly the unique album's catalog entry changes, five decisions carry their reasons, every library file has the same bytes and modification time (SC-001); `unconfirmed_albums_are_in_review_as_without_the_rule` compares the Review snapshot's rows with a run without the rule (FR-016).
+- [X] T043 [US3] Same file: `a_completion_reported_twice_decides_once`, `a_restart_mid_run_goes_on_with_the_rest`, `a_crash_after_the_confirmation_does_not_repeat_it`, `a_crash_before_any_decision_loses_nothing`, `a_failing_lookup_is_tried_three_times_across_restarts_then_recorded` (FR-021, SC-005).
+- [X] T044 [US3] Same file: `a_pause_mid_run_confirms_no_later_album`, `a_pause_during_a_lookup_abandons_that_album`, `resume_does_the_rest_once`, `a_mode_change_mid_run_stops_it`, `a_restore_mid_run_stops_it`, `a_folder_change_mid_run_stops_it`, `none_goes_on_before_a_new_activation`, `a_run_owed_when_the_consent_lapses_is_skipped` (FR-020, SC-004; N18).
+- [X] T045 [US2] Same file, a change made at the hook between evaluation and effect: `a_tag_edited_meanwhile_is_recorded_as_changed`, `a_collectors_choice_meanwhile_is_kept`, `a_rejection_meanwhile_is_kept`, `a_request_queued_meanwhile_excludes`, `a_renamed_album_is_decided_under_its_new_id` (publishes `AlbumRenamed`), `a_removed_and_a_merged_album_are_gone` (FR-019).
+- [X] T046 [US2] Same file: `offline_waits_and_decides_nothing`, `an_absent_folder_waits`, `it_waits_for_a_running_scan`, `an_album_held_by_a_save_is_excluded_as_held`, `one_album_at_a_time` (the stub never sees two albums' requests interleaved) (FR-022, FR-023; N4).
+- [X] T047 [US2] Same file: `a_run_causes_one_library_wide_refresh`: many confirmations, one `BulkBatchCompleted` published by the run; `a_paused_run_refreshes_what_it_confirmed`; `a_run_that_confirmed_nothing_publishes_none`; `a_run_finished_after_a_crash_still_refreshes`. Count only `BulkBatchCompleted` and check runs, not other events (FR-025; N24).
+- [X] T048 [US6] Same file: `modes_and_research_matrix`: Assisted, Manual and Intelligent activated, each with research off and on (six worlds): the catalog changes only in the last pair, identically (SC-002, FR-026).
+- [X] T049 [US6] `musaic-app/tests/research_dispatch.rs`: `research_waits_for_the_rules_run`, `no_request_asks_to_identify_a_confirmed_album`, `a_paused_or_lapsed_rule_does_not_hold_research`, `without_the_rule_nothing_changes`, `with_research_off_the_rule_runs_and_nothing_is_queued` (FR-027, FR-029; N25).
+- [X] T050 [US6] Same file: `a_confirmation_does_not_repeat_a_question_already_asked`: a tag correction asked and answered before the album was confirmed is not asked again after it, by the dispatcher or by Research all (a cover question does not arise in these worlds, so it could not show the difference; a single request by the collector is not deduplicated against answered ones); `a_confirmation_leaves_every_queued_request_claimable` (FR-028; N26).
+- [X] T051 [P] [US4] `musaic-events/tests/automation_changed.rs` (new, like `scan_research_changed.rs`): `AutomationChanged` reaches the relay and starts no rerun, sweep wake or findings notify; extend `golden_events.rs` (`ADDED_KINDS`) and `rerun_guard.rs`. In the same file: `AlbumMbAnchorSet` with source `rule` drops the resolver's memo like any other (N27).
 
 ### Implementation
 
-- [ ] T052 [US4] `AutomationChanged { run_id }` in `musaic-events/src/event.rs`, a report in `catalog.rs` beside `ScanResearchChanged` (N27).
-- [ ] T053 [US2] `musaic-db/src/albums.rs` (`Keeping`), `musaic-services/src/scan.rs` (a hook beside `ResearchHook`) and `musaic-app/src/automation.rs`: the run's row in the snapshot save's transaction (N14).
-- [ ] T054 [US2] `musaic-app/src/automation/run.rs`: one album at a time: eligible, evaluate, recheck, `confirm_by_rule` under the work gate, the album's slot and the consent lock; then publish. States, tries, waits, stops and the refresh as N18, N23 and N24 say; test hook points for "before lookup", "before effect" and "after commit".
-- [ ] T055 [US6] `musaic-app/src/research_after_scan/dispatch.rs`: the runner's pass in `look()`, owed runs in the early return and the first wake, the wait in `step()`; suspended with the dispatcher by a restore and at shutdown (N25).
-- [ ] T056 [US6] `prior_question_digest` read by `asked()` in `musaic-services/src/research_classify.rs` and by `enqueue_once` in `musaic-db/src/delegated_work.rs` (N26).
-- [ ] T057 Checkpoint: run the Gate; record it in `evidence/checks.md`.
+- [X] T052 [US4] `AutomationChanged { run_id }` in `musaic-events/src/event.rs`, a report in `catalog.rs` beside `ScanResearchChanged` (N27).
+- [X] T053 [US2] `musaic-db/src/albums.rs` (`Keeping`), `musaic-services/src/scan.rs` (a hook beside `ResearchHook`) and `musaic-app/src/automation.rs`: the run's row in the snapshot save's transaction (N14).
+- [X] T054 [US2] `musaic-app/src/automation/run.rs`: one album at a time: eligible, evaluate, recheck, `confirm_by_rule` under the work gate, the album's slot and the consent lock; then publish. States, tries, waits, stops and the refresh as N18, N23 and N24 say; test hook points for "before lookup", "before effect" and "after commit".
+- [X] T055 [US6] `musaic-app/src/research_after_scan/dispatch.rs`: the runner's pass in `look()`, owed runs in the early return and the first wake, the wait in `step()`; suspended with the dispatcher by a restore and at shutdown (N25).
+- [X] T056 [US6] `prior_question_digest` read by `asked()` in `musaic-services/src/research_classify.rs` and by `enqueue_once` in `musaic-db/src/delegated_work.rs` (N26).
+- [X] T057 Checkpoint: run the Gate; record it in `evidence/checks.md`.
 
 ## Phase 6: Slice 5 - Run now and the history (US4, US5; FR-024, FR-030, FR-031)
 
@@ -186,17 +195,17 @@ Documents changed: `spec.md` (N1, N3, N19; N1 to N6 were otherwise already in it
 
 ### Failing tests first
 
-- [ ] T058 [US4] `musaic-app/tests/ops_automation.rs`: `runs_are_listed_newest_first_with_true_counts`, `a_run_names_each_album_reason_and_evidence`, `the_history_survives_a_restart`, `a_removed_album_keeps_its_title_in_the_history`, `an_unknown_run_is_gone` (`run_gone`), `the_scan_summary_and_records_name_their_run` (FR-030, SC-006; N10).
-- [ ] T059 [US5] `musaic-app/tests/automation_run_now.rs` (new): `needs_an_active_rule` (`not_active`), `one_at_a_time` (`run_now_open`), `each_scope_names_its_albums` (library, scan, album ids; a gone scan is `scan_gone`), `preparing_changes_nothing`, `cancelling_the_list_changes_nothing`, `cancelling_while_evaluating_stops`, `an_old_digest_is_refused` (`list_changed`), `approving_twice_is_refused` (`not_awaiting_approval`), `approving_confirms_only_listed_albums`, `an_album_that_no_longer_qualifies_is_recorded_and_left`, `another_release_fitting_at_its_turn_is_not_confirmed`, `an_album_added_after_the_list_is_not_touched`, `a_pause_keeps_the_rest_for_resume`, `a_lapse_ends_it`, `a_restart_while_evaluating_is_interrupted`, `an_owed_scan_goes_first` (FR-024; N28).
-- [ ] T060 [US5] `musaic-api/tests/automation_http.rs`: the five routes `runs`, `runs/{id}`, `run-now`, `approve` and `cancel`: bodies, codes and conflicts as the contract says; the two reads in `browse_reads_only.rs`; the list in `inventory.rs`.
+- [X] T058 [US4] `musaic-app/tests/ops_automation.rs`: `runs_are_listed_newest_first_with_true_counts`, `a_run_names_each_album_reason_and_evidence`, `the_history_survives_a_restart`, `a_removed_album_keeps_its_title_in_the_history`, `an_unknown_run_is_gone` (`run_gone`), `the_scan_summary_and_records_name_their_run` (FR-030, SC-006; N10).
+- [X] T059 [US5] `musaic-app/tests/automation_run_now.rs` (new): `needs_an_active_rule` (`not_active`), `one_at_a_time` (`run_now_open`), `each_scope_names_its_albums` (library, scan, album ids; a gone scan is `scan_gone`), `preparing_changes_nothing`, `cancelling_the_list_changes_nothing`, `cancelling_while_evaluating_stops`, `an_old_digest_is_refused` (`list_changed`), `approving_twice_is_refused` (`not_awaiting_approval`), `approving_confirms_only_listed_albums`, `an_album_that_no_longer_qualifies_is_recorded_and_left`, `another_release_fitting_at_its_turn_is_not_confirmed`, `an_album_added_after_the_list_is_not_touched`, `a_pause_keeps_the_rest_for_resume`, `a_lapse_ends_it`, `a_restart_while_evaluating_is_interrupted`, `an_owed_scan_goes_first` (FR-024; N28).
+- [X] T060 [US5] `musaic-api/tests/automation_http.rs`: the five routes `runs`, `runs/{id}`, `run-now`, `approve` and `cancel`: bodies, codes and conflicts as the contract says; the two reads in `browse_reads_only.rs`; the list in `inventory.rs`.
 
 ### Implementation
 
-- [ ] T061 [US5] `runs`, `run`, `run_now_prepare`, `run_now_approve` and `run_now_cancel` in `musaic-app/src/ops/automation.rs`, over the runner in `musaic-app/src/automation/run.rs` (N28).
-- [ ] T062 [US4] The run beside `research` in `musaic-app/src/ops/scan_records.rs` and its renderer (`automation`: `runId`, `state`, `confirmed`, `notConfirmed`, or null).
-- [ ] T063 [US5] The five routes, their renderers, `EXTRA_ROUTES`, their rows and the totals in `docs/operations.md` (N31).
-- [ ] T064 `musaic-api/tests/automation_acceptance.rs` (new, shaped like `scan_acceptance.rs`), `from_choosing_the_mode_to_run_now`: quickstart steps 1 to 8 over HTTP with the synthetic answers, hashing every file before and after.
-- [ ] T065 Checkpoint: run the Gate; record it in `evidence/checks.md`.
+- [X] T061 [US5] `runs`, `run`, `run_now_prepare`, `run_now_approve` and `run_now_cancel` in `musaic-app/src/ops/automation.rs`, over the runner in `musaic-app/src/automation/run.rs` (N28).
+- [X] T062 [US4] The run beside `research` in `musaic-app/src/ops/scan_records.rs` and its renderer (`automation`: `runId`, `state`, `confirmed`, `notConfirmed`, or null).
+- [X] T063 [US5] The five routes, their renderers, `EXTRA_ROUTES`, their rows and the totals in `docs/operations.md` (N31).
+- [X] T064 `musaic-api/tests/automation_acceptance.rs` (new, shaped like `scan_acceptance.rs`), `from_choosing_the_mode_to_run_now`: quickstart steps 1 to 8 over HTTP with the synthetic answers, hashing every file before and after.
+- [X] T065 Checkpoint: run the Gate; record it in `evidence/checks.md`.
 
 ## Phase 7: Slice 6 - The UI (US1, US3, US4, US5; FR-001, FR-003, FR-007, FR-024, FR-030 to FR-033)
 
