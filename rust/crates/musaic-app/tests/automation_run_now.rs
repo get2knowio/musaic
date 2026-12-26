@@ -298,6 +298,39 @@ fn an_album_added_after_the_list_is_not_touched() {
     assert_eq!(w.confirmations(), 2);
 }
 
+#[test]
+fn an_album_named_twice_is_listed_once() {
+    let (w, _) = library(&TWO);
+    let alpha = w.id(&dir("Alpha"));
+    let id = prepare(&w, &RunScope::Albums(vec![alpha.clone(), alpha]));
+    let d = state_of(&w, &id, RunState::AwaitingApproval);
+    assert_eq!(d.albums.len(), 1);
+}
+
+/// Failed lookups while the list was made are not held against its approval.
+#[test]
+fn an_approved_album_has_its_own_tries() {
+    let (w, _) = library(&[("Alpha", Kind::Unique)]);
+    // Two failures, an answer, a failure, an answer.
+    let service = w.service.clone();
+    let mut lookups = 0;
+    w.steps.then(move |p| {
+        if matches!(p, DispatchPoint::RuleLookup(_)) {
+            lookups += 1;
+            let mut failing = service.2.failing.lock().unwrap();
+            failing.clear();
+            if [1, 2, 4].contains(&lookups) {
+                failing.push(search_url("Alpha"));
+            }
+        }
+        true
+    });
+    let (id, digest) = listed(&w);
+    approve(&w, &id, &digest);
+    let d = state_of(&w, &id, RunState::Done);
+    assert_eq!(outcome(&d, "Alpha"), said(RunOutcome::Confirmed, None));
+}
+
 /// Run `act` once, at the first confirmation.
 fn at_first_commit(
     w: &World,

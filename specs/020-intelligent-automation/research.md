@@ -35,16 +35,19 @@ results in the same single request. The rule's listing
 (`musaic-services/src/automation_listing.rs`) reads the album's observed group and every
 group of the name search whose artist and title agree by the strict comparison of D5,
 blocked groups excepted, every page of each. It is cut short, and the evidence
-incomplete, when every listed group agrees and the search counts more than it lists, a
-group is not read whole, a page carries no total, or more than 100 releases would be
-read. Releases are counted once by id. No ordinary lookup, fingerprint, AcoustID request
+incomplete, when the search counts more groups than it lists (whether or not those listed
+all agree: hits are not listed in the order in which they agree), a listed group may agree
+and cannot be told or read, a group is not read whole, a page carries no total, or more
+than 100 releases would be read. Releases are counted once by id. No ordinary lookup, fingerprint, AcoustID request
 or artwork is needed. What the search does not find cannot be excluded.
 
 **D5. The fit is its own, and stricter than `compare()`.** A new pure function
 (`musaic-resolve/src/unique_fit.rs`) answers for one release: ruled out, fits, or cannot
 be told. Files and tracks are sorted by (disc, number), which must be present and unique,
 with equal counts per disc; a file without a disc counts as disc 1 only when the release
-has one disc. Artist, album and track titles must agree; where the usual normalisation
+has one disc. Files that name more discs than the folder holds are one part of a set, and
+their evidence is incomplete: the set's own releases are ruled out by the track count, so a
+release of that disc alone would look like the only fit. Artist, album and track titles must agree; where the usual normalisation
 drops a letter or digit, the case-folded text with whitespace collapsed is compared.
 Durations must be known on both sides and within `DURATION_TOLERANCE`. A release ruled
 out by known facts is not made undecidable by a missing fact. `pair_files` is not used

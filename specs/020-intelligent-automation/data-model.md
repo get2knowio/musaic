@@ -44,7 +44,7 @@ migration inserts a `collector` row for each chosen album that has a release.
 | `run_id`, `album_id` | whose; `album_id` is nullable, follows a rename and becomes NULL when the album is removed |
 | `title`, `artist` | so that history can name a removed album |
 | `outcome` | NULL while pending; `confirmed`, `would_confirm`, `not_unique`, `incomplete`, `no_fit`, `excluded`, `gone`, `could_not_evaluate`, `changed` |
-| `reason` | detail: e.g. `collector_choice`, `rejected`, `prior_decision`, `open_request`, `missing`, `held`, `durations_unknown`, `list_cut_short`, `lookup_failed` |
+| `reason` | detail: e.g. `collector_choice`, `rejected`, `prior_decision`, `open_request`, `missing`, `held`, `disc_of_a_set`, `list_cut_short`, `lookup_failed` |
 | `release_mbid`, `release_group_mbid` | the release that fits, when one does |
 | `evidence` | JSON of plain facts: release title, date, country, label; which of artist, title, count, order, durations agreed; how many releases were compared. No path, no secret. |
 | `inputs_digest` | what was read |

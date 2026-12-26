@@ -605,6 +605,17 @@ pub fn decide(
     })
 }
 
+/// Forget the tries that evaluating a list took: once approved, each album
+/// has its own.
+pub fn forget_tries(conn: &Connection, run_id: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE automation_decisions SET tries = 0
+         WHERE run_id = ?1 AND outcome = 'would_confirm'",
+        [run_id],
+    )?;
+    Ok(())
+}
+
 /// Count a failed try on the album's pending row; returns how many so far.
 pub fn count_try(conn: &Connection, run_id: &str, album_id: &str) -> Result<u32> {
     crate::atomically(conn, |conn| {

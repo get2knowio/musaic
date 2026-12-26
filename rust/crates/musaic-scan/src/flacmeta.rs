@@ -118,6 +118,13 @@ impl DiscEvidence {
         self.max_total
     }
 
+    /// Whether the set has a disc none of the files added is on: they name
+    /// more discs, by total or by number, than they hold.
+    pub fn lacks_discs(&self) -> bool {
+        let named = self.discs.last().copied().max(self.max_total).unwrap_or(1);
+        usize::try_from(named).is_ok_and(|n| n > self.discs.len().max(1))
+    }
+
     /// Read every FLAC of a folder (unreadable files are left out).
     pub fn of_folder(dir: &Path) -> Self {
         let mut ev = Self::default();

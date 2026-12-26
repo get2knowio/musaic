@@ -40,7 +40,7 @@ option, and the reasons are given.
 - Q: What makes the evidence incomplete? → A: Any of: the list of releases was cut short;
   a release's tracklist or a duration is unknown; a file's duration or number cannot be
   read; the lookup failed or the app is offline; a fingerprint or tag needed for the
-  comparison is missing. A release already ruled out by known facts (for example a
+  comparison is missing; the files name more discs than their folder holds. A release already ruled out by known facts (for example a
   different track count) does not make the evidence incomplete. Incomplete evidence never
   confirms. Reason: stated in the prompt.
 - Q: What may never count as confirmation? → A: A stored release group, a stored release
@@ -279,7 +279,9 @@ the rule settled, and no question is asked twice.
 - An album is renamed, merged or removed between the scan and the rule: a renamed album
   is evaluated under its new identity; a merged or removed one is recorded as gone.
 - A multi-disc set kept in several folders: each folder alone has fewer tracks than the
-  release, so nothing fits and nothing is confirmed.
+  release, so the set does not fit. Another release may hold one of its discs alone; where
+  the files name more discs than their folder holds, the evidence is incomplete, so that
+  one is not confirmed either.
 - A scan started by an assistant, or a scan that committed before activation: never
   evaluated by the after-scan rule.
 - A database from before this feature with matches marked chosen: they count as the

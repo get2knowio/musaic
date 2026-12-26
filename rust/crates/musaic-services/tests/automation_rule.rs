@@ -374,6 +374,28 @@ fn one_disc_folder_of_a_set_does_not_fit() {
     assert_eq!(w.answer(&answering(&[set])), (Outcome::NoFit, None));
 }
 
+/// A set kept in a folder a disc, of which another release holds just the first
+/// disc: the files say there is more, so that release is not theirs.
+#[test]
+fn a_disc_of_a_set_is_not_the_release_with_that_disc_alone() {
+    for tags in [
+        &[("discnumber", "1"), ("disctotal", "2")][..],
+        &[("discnumber", "1"), ("totaldiscs", "2")],
+        &[("discnumber", "1/2")],
+    ] {
+        let w = World::new();
+        w.retag_all(tags);
+        assert_eq!(
+            w.answer(&unique()),
+            answer(Outcome::Incomplete, "disc_of_a_set"),
+            "{tags:?}"
+        );
+    }
+    let w = World::new();
+    w.retag_all(&[("discnumber", "1/1")]);
+    assert_eq!(w.answer(&unique()), would_confirm());
+}
+
 type Files = BTreeMap<PathBuf, (Vec<u8>, SystemTime)>;
 
 /// Every row of every table, and every file of the album.

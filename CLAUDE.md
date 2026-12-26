@@ -241,9 +241,9 @@ the SSE relay). Callers never call those directly.
 - `AutomationChanged(run_id)` is the same kind of report for a run of the automation rule
   (spec 020): no rerun subscriber. A run is owed by the snapshot save, works one album at a
   time on the research dispatcher's thread, and confirms a release (`AlbumMbAnchorSet` with
-  source `rule`, under `in_bulk_run`; one `BulkBatchCompleted` for the run) only under an
-  active consent. One lock covers reading the consent and writing, and pause and every lapse
-  take it (`musaic-app/src/automation.rs`). It writes no music file and contacts no assistant; research about a scan
+  source `rule`, under `in_bulk_run`; one `BulkBatchCompleted` for what it confirmed,
+  when it ends or has to wait) only under an active consent. One lock covers reading the
+  consent and writing, and pause and every lapse take it (`musaic-app/src/automation.rs`). It writes no music file and contacts no assistant; research about a scan
   waits for the rule's run of it.
 - `ScanResearchChanged(scan_id)` is the same kind of report for the research after a scan
   (spec 019): no rerun subscriber, and the dispatcher does not subscribe to it. The

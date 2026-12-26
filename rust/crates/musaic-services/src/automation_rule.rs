@@ -164,6 +164,16 @@ pub struct Digests {
     pub files: String,
 }
 
+const UNREADABLE: &str = "unreadable";
+
+impl Digests {
+    /// Whether the album's folder and files could be looked at. When not,
+    /// `files` says nothing about them, nor about a change.
+    pub fn files_readable(&self) -> bool {
+        self.files != UNREADABLE
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Evaluation {
     pub outcome: Outcome,
@@ -219,7 +229,7 @@ pub fn digests(conn: &Connection, album_id: &str) -> Result<Option<Digests>, OpE
                 .collect();
             files_digest(dir, &names).ok()
         })
-        .unwrap_or_else(|| "unreadable".to_owned());
+        .unwrap_or_else(|| UNREADABLE.to_owned());
     let mut inputs = Parts::default();
     inputs.add(&database).add(&files);
     Ok(Some(Digests {
@@ -234,6 +244,7 @@ pub fn digests(conn: &Connection, album_id: &str) -> Result<Option<Digests>, OpE
 fn read_album(paths: &[PathBuf]) -> Result<FitAlbum, &'static str> {
     let mut album = FitAlbum::default();
     let mut names: Option<(String, String)> = None;
+    let mut discs = flacmeta::DiscEvidence::default();
     if paths.is_empty() {
         return Err("no_files");
     }
@@ -258,9 +269,15 @@ fn read_album(paths: &[PathBuf]) -> Result<FitAlbum, &'static str> {
             return Err("tags_disagree");
         }
         names = Some(these);
+        discs.add(&meta);
         album.files.push(disk_track(file, &meta));
     }
     (album.artist, album.title) = names.ok_or("unreadable_file")?;
+    // The set's own releases are ruled out by their track count, which would
+    // leave one that holds this disc alone looking like the only fit.
+    if discs.lacks_discs() {
+        return Err("disc_of_a_set");
+    }
     Ok(album)
 }
 
@@ -366,9 +383,10 @@ pub fn evaluate<T: Transport + ?Sized>(
     else {
         return Ok(answer(Outcome::Gone, None, None));
     };
+    let readable = inputs.files_readable();
     let inputs = Some(inputs);
     let dir = facts.path.as_deref().map(Path::new);
-    let Some(dir) = dir.filter(|d| std::fs::read_dir(d).is_ok()) else {
+    let Some(dir) = dir.filter(|d| readable && std::fs::read_dir(d).is_ok()) else {
         return Ok(answer(
             Outcome::CouldNotEvaluate,
             Some("folder_unreadable"),

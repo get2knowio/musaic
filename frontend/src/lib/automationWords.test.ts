@@ -5,11 +5,15 @@ import { counts, scanAutomation } from "@/test/automation";
 
 describe("the automation rule's words", () => {
   it.each([
-    [counts(), "No albums."],
-    [counts({ confirmed: 1 }), "1 album: 1 confirmed, 0 not confirmed."],
-    [counts({ confirmed: 2, notUnique: 3, changed: 1 }), "6 albums: 2 confirmed, 4 not confirmed."],
-    [counts({ confirmed: 1, pending: 2 }), "3 albums: 1 confirmed, 0 not confirmed, 2 still to look at."],
-  ])("counts %#", (c, words) => expect(countsSentence(c)).toBe(words));
+    ["done", counts(), "No albums."],
+    ["done", counts({ confirmed: 1 }), "1 album: 1 confirmed, 0 not confirmed."],
+    ["done", counts({ confirmed: 2, notUnique: 3, changed: 1 }), "6 albums: 2 confirmed, 4 not confirmed."],
+    ["running", counts({ confirmed: 1, pending: 2 }), "3 albums: 1 confirmed, 0 not confirmed, 2 still to look at."],
+    ["running", counts({ confirmed: 1, wouldConfirm: 2 }), "3 albums: 2 to confirm, 1 confirmed, 0 not confirmed."],
+    // A run that is over looks at nothing more.
+    ["skipped", counts({ confirmed: 1, pending: 2 }), "3 albums: 1 confirmed, 0 not confirmed, 2 not looked at."],
+    ["cancelled", counts({ wouldConfirm: 2 }), "2 albums: 0 confirmed, 0 not confirmed, 2 fitted but left as they were."],
+  ] as const)("counts %#", (state, c, words) => expect(countsSentence({ state, counts: c })).toBe(words));
 
   it.each([
     [0, 0, "The automation rule had no album to look at."],
@@ -41,11 +45,14 @@ describe("the automation rule's words", () => {
   });
 
   it("words an outcome with its reason, and an unknown one as itself", () => {
-    expect(outcomeText("changed", "another_release")).toBe("Not confirmed: another release fits now.");
-    expect(outcomeText("could_not_evaluate", "lookup_failed")).toBe(
+    expect(outcomeText("changed", "another_release", "done")).toBe("Not confirmed: another release fits now.");
+    expect(outcomeText("could_not_evaluate", "lookup_failed", "done")).toBe(
       "Could not be evaluated: the catalog lookup kept failing.",
     );
-    expect(outcomeText(null)).toBe("Not evaluated yet.");
-    expect(outcomeText("excluded", "something_new")).toBe("Not evaluated: something_new.");
+    expect(outcomeText(null, undefined, "running")).toBe("Not evaluated yet.");
+    expect(outcomeText(null, undefined, "interrupted")).toBe("Not evaluated: the run ended first.");
+    expect(outcomeText("would_confirm", undefined, "awaiting_approval")).toBe("Would be confirmed.");
+    expect(outcomeText("would_confirm", undefined, "cancelled")).toBe("Not confirmed: the run ended first.");
+    expect(outcomeText("excluded", "something_new", "done")).toBe("Not evaluated: something_new.");
   });
 });

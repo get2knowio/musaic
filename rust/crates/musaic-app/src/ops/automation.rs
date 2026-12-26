@@ -564,9 +564,11 @@ impl Automation<'_> {
                 RunScope::Scan(id) => (format!("scan:{id}"), of_scan.iter().flatten().collect()),
                 RunScope::Albums(ids) => ("albums".into(), ids.iter().collect()),
             };
+            let mut named = BTreeSet::new();
             let albums: Vec<&str> = asked
                 .into_iter()
-                .filter(|a| in_library.contains(*a))
+                // An album named twice is listed once.
+                .filter(|a| in_library.contains(*a) && named.insert(*a))
                 .map(String::as_str)
                 .collect();
             let id = runs::insert_run_now(
@@ -607,9 +609,12 @@ impl Automation<'_> {
                     "The list has changed. Look at it again.",
                 ));
             }
-            if !runs::set_state(&conn, id, RunState::Running, None, &app.now_iso())? {
+            let tx = musaic_db::immediate(&conn)?;
+            if !runs::set_state(&tx, id, RunState::Running, None, &app.now_iso())? {
                 return Err(not_waiting());
             }
+            runs::forget_tries(&tx, id)?;
+            tx.commit().map_err(musaic_db::Error::from)?;
         }
         self.moved(id);
         summary(self.app, &conn, existing(&conn, id)?)

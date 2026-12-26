@@ -112,6 +112,30 @@ describe("Run now", () => {
     await waitFor(() => expect(dialog).toHaveTextContent("Looked at 1 of 2 albums."));
   });
 
+  it("shows how much of the approved list is done, the bar as its value", async () => {
+    const t = setup({ scope: "library" }, null);
+    const dialog = await list(t);
+    await t.emit([{ ...awaiting, state: "running", counts: counts({ confirmed: 1, wouldConfirm: 3 }) }]);
+    await waitFor(() => expect(dialog).toHaveTextContent("3 of them still to do."));
+    const bar = within(dialog).getByRole("progressbar");
+    expect(bar).toHaveAttribute("aria-valuenow", "1");
+    expect(bar.firstElementChild).toHaveStyle({ width: "25%" });
+  });
+
+  it("says what a stopped confirmation had confirmed", async () => {
+    const t = setup({ scope: "library" }, null);
+    const dialog = await list(t);
+    const counted = counts({ confirmed: 1, wouldConfirm: 3 });
+    await t.emit([{ ...awaiting, state: "cancelled", counts: counted }]);
+    await waitFor(() => expect(dialog).toHaveTextContent("Confirming was stopped. 1 album confirmed before that."));
+    await t.emit([{ ...awaiting, state: "skipped", reason: "lapsed", counts: counted }]);
+    await waitFor(() =>
+      expect(dialog).toHaveTextContent(
+        "Confirming ended early: the rule was no longer activated. 1 album confirmed before that.",
+      ),
+    );
+  });
+
   it("lists what would and would not be confirmed, with reasons and totals", async () => {
     const t = setup({ scope: "library" }, null);
     const dialog = await list(t);
@@ -141,6 +165,8 @@ describe("Run now", () => {
   it("Enter in a text field never approves", async () => {
     const t = setup({ scope: "library" }, null);
     const dialog = await list(t);
+    // Nor does it where the focus is when the list arrives.
+    expect(within(dialog).getByRole("button", { name: "Confirm the 1 album" })).not.toHaveFocus();
     const field = document.querySelector("input")!;
     fireEvent.keyDown(field, { key: "Enter" });
     expect(within(dialog).queryByRole("textbox")).toBeNull();

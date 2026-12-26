@@ -229,6 +229,46 @@ state, 0.03 s before. An online run over 10,000 albums was not measured.
   `typecheck:test` clean; `npm test` 134 files, 1763 passed; `build` clean.
 - `scripts/validate_on_mac.sh --list` names the four `spec-020-*` checks.
 
+## Review by hand, after the final gate
+
+Defects found by reading, each shown by a failing test before its fix:
+
+| Defect | Test |
+|---|---|
+| A name search with more hits than it listed counted as complete once a listed one did not agree | `automation_listing::more_agreeing_groups_than_listed_is_cut_short` (it stated the old rule and was changed on purpose) |
+| A search hit without a name, or without a usable id, was passed over in silence | `automation_listing::a_hit_that_cannot_be_read_is_cut_short` |
+| One disc folder of a set was confirmed as the release that holds that disc alone | `automation_rule::a_disc_of_a_set_is_not_the_release_with_that_disc_alone` |
+| A library folder that went away between lookup and write decided the album `changed` for good | `automation_after_scan::a_folder_that_goes_away_before_the_effect_is_waited_for` |
+| A confirmation could be written while a scan that began after the lookup was running | `automation_after_scan::a_scan_that_starts_before_the_effect_goes_first` |
+| An album named twice in a Run now request was answered with an internal error | `automation_run_now::an_album_named_twice_is_listed_once` |
+| Failed lookups while the list was made used up the tries of an approved album | `automation_run_now::an_approved_album_has_its_own_tries` |
+
+In the UI, corrected with a test each but not run against the old code: the progress bar of
+an approved list was always full; a run that had ended said albums were "still to look at";
+a stopped confirmation said its list was discarded, whatever it had confirmed.
+
+Tests that proved less than they said:
+
+- `automation_acceptance`, step 5, parked a check's request, not the rule's, so its pause came
+  before any lookup of the rule. It passed with both consent checks of the runner removed; now
+  it fails without them.
+- Nothing failed when the consent check under the write's lock was removed:
+  `automation_after_scan::a_consent_that_ends_before_the_effect_stops_it` is new.
+- The retry of the merge in `a_removed_and_a_merged_album_are_gone` accepted any refusal; now
+  only the one for rows still being written.
+- `an_absent_folder_waits` failed about once in 25 runs under load: the folder could go away
+  before the checks had finished, which then run again only at the sweep's next wake. It now
+  waits for the checks first; 60 runs under load passed.
+- The two tests of the ticks across modes in `AlbumChangesDialog` do fail when ticks are cleared
+  on every change of mode, or on none.
+
+After it: `cargo fmt --all --check`, clippy for `musaic-db`, `-scan`, `-services`, `-app` and
+`-api`, and `catalog --check` clean. `cargo test`: `musaic-db` 264 passed, 7 ignored;
+`musaic-scan` 18; `musaic-services` 345; `musaic-app` 622, 1 ignored; `musaic-api` 469 passed,
+9 failed (the baseline's), 7 ignored. The other crates were not run again. Frontend: 134 files,
+1768 passed; lint, both type checks and build as before. `automation_after_scan`,
+`automation_run_now` and `research_dispatch` repeated 6 times, and 4 more under load.
+
 ## Not verified
 
 - Anything in a macOS or Windows window; VoiceOver or another screen reader

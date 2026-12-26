@@ -525,6 +525,42 @@ fn a_tag_edited_meanwhile_is_recorded_as_changed() {
     assert_eq!(decided, said(Outcome::Changed, Some("inputs_changed")));
 }
 
+/// The consent is read again under the lock the write is made in.
+#[test]
+fn a_consent_that_ends_before_the_effect_stops_it() {
+    for end in ["pause", "deactivate", "change the mode"] {
+        let (w, scan) = held_scan(&["Alpha"]);
+        let ended = at(
+            &w,
+            |p| matches!(p, DispatchPoint::RuleEffect(_)),
+            true,
+            move |w| {
+                let ops = w.app.ops();
+                match end {
+                    "pause" => drop(ops.automation().pause().unwrap()),
+                    "deactivate" => drop(ops.automation().deactivate().unwrap()),
+                    _ => {
+                        ops.settings().set_cleanup_mode("assisted").unwrap();
+                    }
+                }
+            },
+        );
+        w.release();
+        until("the consent to end", || {
+            ended.load(Ordering::SeqCst).then_some(())
+        });
+        untried(&w, &scan);
+        if end == "pause" {
+            w.app.ops().automation().resume().unwrap();
+            w.ran(&scan);
+            assert!(w.is_confirmed("Alpha"));
+        } else {
+            w.run_in(&scan, RunState::Skipped);
+            assert_eq!(w.confirmations(), 0);
+        }
+    }
+}
+
 #[test]
 fn a_collectors_choice_meanwhile_is_kept() {
     let (w, _, decided) = meanwhile(|w| {
@@ -621,7 +657,15 @@ fn a_removed_and_a_merged_album_are_gone() {
                 now: "2030-01-01T00:00:00Z",
             },
         )
-        .ok()
+        .map_or_else(
+            |e| match e {
+                musaic_db::Error::MergeRefused(musaic_db::merge::MergeRefusal::FileRowsLeft {
+                    ..
+                }) => None,
+                e => panic!("{e:?}"),
+            },
+            Some,
+        )
     });
     musaic_events::context::with_bulk_run(|| {
         w.app.bus().publish(&Event::AlbumRenamed {
@@ -675,6 +719,8 @@ fn offline_waits_and_decides_nothing() {
 #[test]
 fn an_absent_folder_waits() {
     let (w, scan) = held_scan(&["Alpha"]);
+    // Checks the absence cuts short run again only at the sweep's next wake.
+    w.checked();
     let away = w.scratch.tmp.path().join("away");
     std::fs::rename(&w.lib, &away).unwrap();
     w.release();
@@ -698,6 +744,57 @@ fn it_waits_for_a_running_scan() {
     w.release();
     untried(&w, &scan);
     assert_eq!(w.listed("Alpha"), 0);
+    w.scan_gate.0.store(false, Ordering::SeqCst);
+    w.ran(&scan);
+    assert!(w.is_confirmed("Alpha"));
+}
+
+/// The library goes away (an unmounted drive) between the evaluation and the
+/// effect: nothing is decided from its absence.
+#[test]
+fn a_folder_that_goes_away_before_the_effect_is_waited_for() {
+    let (w, scan) = held_scan(&["Alpha"]);
+    let away = w.scratch.tmp.path().join("away");
+    let to = away.clone();
+    let gone = at(
+        &w,
+        |p| matches!(p, DispatchPoint::RuleEffect(_)),
+        true,
+        move |w| std::fs::rename(&w.lib, &to).unwrap(),
+    );
+    w.release();
+    until("the drive to go", || {
+        gone.load(Ordering::SeqCst).then_some(())
+    });
+    untried(&w, &scan);
+    std::fs::rename(&away, &w.lib).unwrap();
+    w.ran(&scan);
+    assert!(w.is_confirmed("Alpha"), "{:?}", w.decided(&scan));
+}
+
+/// A lookup waits for a running scan by itself; the write has to as well.
+#[test]
+fn a_scan_that_starts_before_the_effect_goes_first() {
+    let (w, scan) = held_scan(&["Alpha"]);
+    let gate = w.scan_gate.clone();
+    let started = at(
+        &w,
+        |p| matches!(p, DispatchPoint::RuleEffect(_)),
+        true,
+        move |w| {
+            gate.0.store(true, Ordering::SeqCst);
+            when_free(|| w.app.ops().scan().start(false));
+            until("the second scan", || {
+                w.app.scan().is_running().then_some(())
+            });
+        },
+    );
+    w.invent("Bravo", Kind::Unique);
+    w.release();
+    until("the scan to start", || {
+        started.load(Ordering::SeqCst).then_some(())
+    });
+    untried(&w, &scan);
     w.scan_gate.0.store(false, Ordering::SeqCst);
     w.ran(&scan);
     assert!(w.is_confirmed("Alpha"));

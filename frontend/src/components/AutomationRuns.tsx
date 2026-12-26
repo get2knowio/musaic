@@ -25,7 +25,7 @@ import {
 import { errorText } from "@/lib/errors";
 import { withoutFinding } from "@/lib/libraryLinks";
 import { scanTime } from "@/lib/scanSummary";
-import type { AutomationRun, AutomationStatus } from "@/lib/types";
+import type { AutomationRun, AutomationRunState, AutomationStatus } from "@/lib/types";
 
 const BUTTON =
   "h-auto min-h-7 py-0.5 px-2.5 border border-line rounded text-xs text-fg-2 hover:bg-bg-3 transition disabled:opacity-60 " +
@@ -124,18 +124,28 @@ function Run({ run, rule, onNavigate }: { run: AutomationRun; rule: string; onNa
       </p>
       <p className="break-words">
         {rule && <span>{rule}. </span>}
-        {countsSentence(run.counts)}
+        {countsSentence(run)}
       </p>
       <button type="button" className={`mt-1 ${BUTTON}`} aria-expanded={open} onClick={() => setOpen(!open)}>
         {open ? "Hide albums" : "Show albums"}
         <span className="sr-only"> of the run of {when}</span>
       </button>
-      {open && <Albums id={run.id} when={when} onNavigate={onNavigate} />}
+      {open && <Albums id={run.id} state={run.state} when={when} onNavigate={onNavigate} />}
     </li>
   );
 }
 
-function Albums({ id, when, onNavigate }: { id: string; when: string; onNavigate: () => void }) {
+function Albums({
+  id,
+  state,
+  when,
+  onNavigate,
+}: {
+  id: string;
+  state: AutomationRunState;
+  when: string;
+  onNavigate: () => void;
+}) {
   const query = useAutomationRun(id);
   const [shown, setShown] = useState(ALBUMS_SHOWN);
   const location = useLocation();
@@ -161,7 +171,7 @@ function Albums({ id, when, onNavigate }: { id: string; when: string; onNavigate
               <span className="text-fg-2">{a.title}</span>
             )}
             {a.artist && <span> — {a.artist}</span>}
-            <span className="block text-fg-2">{outcomeText(a.outcome, a.reason)}</span>
+            <span className="block text-fg-2">{outcomeText(a.outcome, a.reason, state)}</span>
             {a.release && <span className="block">{releaseText(a.release)}</span>}
             {evidenceText(a) && <span className="block">{evidenceText(a)}</span>}
             {a.decidedAt && <span className="block">{scanTime(a.decidedAt)}</span>}

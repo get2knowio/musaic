@@ -53,18 +53,25 @@ impl From<Failed> for LookupFailed {
     }
 }
 
-fn agreeing(hit: &Value, request: &ListingRequest<'_>) -> bool {
-    let Some(names) = serde_json::to_vec(hit)
-        .ok()
-        .and_then(|body| parse_release_group(&body).ok())
-    else {
-        return false;
-    };
-    names.artist.is_some_and(|a| agrees(&a, request.artist))
-        && names.title.is_some_and(|t| agrees(&t, request.title))
+/// Whether a hit's artist and title agree; `None` when a name that would tell
+/// is not given.
+fn agreeing(hit: &Value, request: &ListingRequest<'_>) -> Option<bool> {
+    let body = serde_json::to_vec(hit).ok()?;
+    let names = parse_release_group(&body).ok()?;
+    let one = |name: Option<String>, ours: &str| name.map(|n| agrees(&n, ours));
+    match (
+        one(names.artist, request.artist),
+        one(names.title, request.title),
+    ) {
+        (Some(false), _) | (_, Some(false)) => Some(false),
+        (Some(true), Some(true)) => Some(true),
+        _ => None,
+    }
 }
 
-/// The groups to read, and whether the search may have more that agree.
+/// The groups to read, and whether there may be more that agree: any the
+/// search counted and did not list, since hits are not listed in the order in
+/// which they agree, and any listed that cannot be told or read.
 fn groups<T: Transport + ?Sized>(
     mb: &MusicBrainzClient<&T>,
     request: &ListingRequest<'_>,
@@ -76,21 +83,23 @@ fn groups<T: Transport + ?Sized>(
         .map(str::to_owned)
         .into_iter()
         .collect();
-    let mut every_hit_agrees = true;
+    let mut more = count.is_none_or(|n| n > hits.len());
     for hit in &hits {
-        let agrees = agreeing(hit, request);
-        every_hit_agrees &= agrees;
-        if let Some(id) = hit["id"].as_str()
-            && agrees
-            && is_mbid(id)
-            && !out.iter().any(|g| g == id)
-        {
-            out.push(id.to_owned());
+        if agreeing(hit, request) == Some(false) {
+            continue;
+        }
+        match hit["id"].as_str().filter(|id| is_mbid(id)) {
+            Some(id) if agreeing(hit, request).is_some() => {
+                if !out.iter().any(|g| g == id) {
+                    out.push(id.to_owned());
+                }
+            }
+            // A blocked group is not read, whatever it is called.
+            Some(id) if request.blocked.contains(id) || out.iter().any(|g| g == id) => {}
+            _ => more = true,
         }
     }
     out.retain(|g| !request.blocked.contains(g));
-    // While the last hit listed still agrees, the next one could too.
-    let more = every_hit_agrees && count.is_none_or(|n| n > hits.len());
     Ok((out, more))
 }
 

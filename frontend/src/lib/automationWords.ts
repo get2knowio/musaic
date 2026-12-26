@@ -75,12 +75,18 @@ export function totalOf(c: AutomationCounts): number {
   return c.confirmed + c.wouldConfirm + notConfirmedOf(c) + c.pending;
 }
 
-export function countsSentence(c: AutomationCounts): string {
+/** Whether a run is over: what it has not done, it will not do. */
+export const isOver = (s: AutomationRunState): boolean =>
+  s === "done" || s === "skipped" || s === "cancelled" || s === "interrupted";
+
+export function countsSentence({ counts: c, state }: Pick<AutomationRun, "counts" | "state">): string {
+  const over = isOver(state);
   const total = totalOf(c);
   if (total === 0) return "No albums.";
   const parts = [`${c.confirmed} confirmed`, `${notConfirmedOf(c)} not confirmed`];
-  if (c.wouldConfirm > 0) parts.unshift(`${c.wouldConfirm} to confirm`);
-  if (c.pending > 0) parts.push(`${c.pending} still to look at`);
+  if (c.wouldConfirm > 0 && !over) parts.unshift(`${c.wouldConfirm} to confirm`);
+  if (c.wouldConfirm > 0 && over) parts.push(`${c.wouldConfirm} fitted but left as they were`);
+  if (c.pending > 0) parts.push(`${c.pending} ${over ? "not looked at" : "still to look at"}`);
   return `${albumsText(total)}: ${parts.join(", ")}.`;
 }
 
@@ -100,6 +106,7 @@ const REASON_WORDS: Record<string, string> = {
   tags_missing: "a file has no album or artist tag",
   tags_disagree: "its files name different albums or artists",
   unreadable_file: "a file could not be read",
+  disc_of_a_set: "its files are one part of a set of several discs",
   list_cut_short: "not every release could be listed",
   release_unclear: "a release could not be compared, a track title or duration being unknown",
   another_release: "another release fits now",
@@ -119,8 +126,11 @@ const OUTCOME_WORDS: Record<string, string> = {
   changed: "Not confirmed",
 };
 
-export function outcomeText(outcome: string | null, reason?: string): string {
-  if (outcome === null) return "Not evaluated yet.";
+/** `state` is the run's: one that is over decides nothing more. */
+export function outcomeText(outcome: string | null, reason: string | undefined, state: AutomationRunState): string {
+  const over = isOver(state);
+  if (outcome === null) return over ? "Not evaluated: the run ended first." : "Not evaluated yet.";
+  if (outcome === "would_confirm" && over) return "Not confirmed: the run ended first.";
   const words = OUTCOME_WORDS[outcome] ?? outcome;
   if (!reason || reason === "gone") return `${words}.`;
   return `${words}: ${REASON_WORDS[reason] ?? reason}.`;

@@ -137,10 +137,11 @@ fn more_agreeing_groups_than_listed_is_cut_short() {
     editions(&stub, 1, 0, page(1, 0..1));
     editions(&stub, 2, 0, page(1, 1..2));
     assert!(run(&stub, None, &[]).unwrap().cut_short);
-    // When a listed group no longer agrees, those after it are further off.
+    // Hits are not listed in the order in which they agree: one that does not
+    // agree says nothing of those that were not listed.
     let stub = catalog(3, &[same(1), group(2, ARTIST, "Other")]);
     editions(&stub, 1, 0, page(1, 0..1));
-    assert!(!run(&stub, None, &[]).unwrap().cut_short);
+    assert!(run(&stub, None, &[]).unwrap().cut_short);
     // A search that does not say how many it has cannot be trusted to end.
     let stub = Stub::default();
     stub.answer(
@@ -149,6 +150,25 @@ fn more_agreeing_groups_than_listed_is_cut_short() {
     );
     editions(&stub, 1, 0, page(1, 0..1));
     assert!(run(&stub, None, &[]).unwrap().cut_short);
+}
+
+#[test]
+fn a_hit_that_cannot_be_read_is_cut_short() {
+    let mut unnamed = same(2);
+    unnamed.as_object_mut().unwrap().remove("artist-credit");
+    let mut unidentified = same(2);
+    unidentified["id"] = json!("not-an-id");
+    for unread in [unnamed, unidentified] {
+        let stub = catalog(2, &[same(1), unread]);
+        editions(&stub, 1, 0, page(1, 0..1));
+        assert!(run(&stub, None, &[]).unwrap().cut_short);
+    }
+    // One known to be another album is not needed, whatever else it lacks.
+    let mut other = group(2, ARTIST, "Other");
+    other.as_object_mut().unwrap().remove("artist-credit");
+    let stub = catalog(2, &[same(1), other]);
+    editions(&stub, 1, 0, page(1, 0..1));
+    assert!(!run(&stub, None, &[]).unwrap().cut_short);
 }
 
 #[test]

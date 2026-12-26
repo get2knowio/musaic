@@ -110,6 +110,11 @@ function Albums({ label, albums, line }: { label: string; albums: AutomationRunA
 }
 
 function ended(run: AutomationRun): string {
+  if (run.counts.confirmed > 0) {
+    const kept = `${albumsText(run.counts.confirmed)} confirmed before that.`;
+    if (run.state === "cancelled") return `Confirming was stopped. ${kept}`;
+    return `Confirming ended early: ${run.reason ? SKIPPED_WORDS[run.reason] : "it was skipped"}. ${kept}`;
+  }
   if (run.state === "cancelled") return "The list was discarded.";
   if (run.state === "interrupted") return "Looking was interrupted by a restart. Start again.";
   return `The list is no longer waiting: ${run.reason ? SKIPPED_WORDS[run.reason] : "it was skipped"}.`;
@@ -163,11 +168,12 @@ function Body({ scope, count, onClose }: Omit<Props, "open">) {
   const discard = () => tracked && cancel.mutate(tracked, { onSuccess: onClose });
 
   const total = run ? totalOf(run.counts) : 0;
-  const looked = run ? total - run.counts.pending : 0;
+  // Of a list being made, the albums looked at; of an approved one, those done with.
+  const through = run ? total - (state === "evaluating" ? run.counts.pending : run.counts.wouldConfirm) : 0;
   const busy = state === "evaluating" || state === "running";
   const progress =
     state === "evaluating"
-      ? `Looked at ${looked} of ${albumsText(total)}.`
+      ? `Looked at ${through} of ${albumsText(total)}.`
       : state === "running" && run
         ? `Confirming the approved list: ${run.counts.wouldConfirm} of them still to do.`
         : "";
@@ -207,13 +213,13 @@ function Body({ scope, count, onClose }: Omit<Props, "open">) {
               aria-label="Run now progress"
               aria-valuemin={0}
               aria-valuemax={total}
-              aria-valuenow={state === "evaluating" ? looked : total - (run?.counts.wouldConfirm ?? 0)}
+              aria-valuenow={through}
               aria-valuetext={progress}
               className="h-1 bg-bg-3 rounded border border-line-2 overflow-hidden"
             >
               <div
                 className="h-full bg-accent"
-                style={{ width: total ? `${Math.round((looked / total) * 100)}%` : "0%" }}
+                style={{ width: total ? `${Math.round((through / total) * 100)}%` : "0%" }}
               />
             </div>
             {run?.waiting && <p className="text-warn">Waiting: {waitingText(run.waiting)}.</p>}
@@ -228,7 +234,7 @@ function Body({ scope, count, onClose }: Omit<Props, "open">) {
               : state === "running"
                 ? "Confirming the approved list."
                 : state === "done" && run
-                  ? `Finished. ${countsSentence(run.counts)}`
+                  ? `Finished. ${countsSentence(run)}`
                   : ""}
         </p>
         {run && ["cancelled", "interrupted", "skipped"].includes(run.state) && <p>{ended(run)}</p>}
@@ -247,14 +253,14 @@ function Body({ scope, count, onClose }: Omit<Props, "open">) {
               albums={toConfirm}
               line={(a) => (a.release ? releaseText(a.release) : "")}
             />
-            <Albums label="Albums left out" albums={leftOut} line={(a) => outcomeText(a.outcome, a.reason)} />
+            <Albums label="Albums left out" albums={leftOut} line={(a) => outcomeText(a.outcome, a.reason, state)} />
           </>
         )}
         {state === "done" && run && (
           <>
-            <p className="font-medium">Finished. {countsSentence(run.counts)}</p>
+            <p className="font-medium">Finished. {countsSentence(run)}</p>
             <Albums label="Albums confirmed" albums={toConfirm} line={(a) => (a.release ? releaseText(a.release) : "")} />
-            <Albums label="Albums not confirmed" albums={leftOut} line={(a) => outcomeText(a.outcome, a.reason)} />
+            <Albums label="Albums not confirmed" albums={leftOut} line={(a) => outcomeText(a.outcome, a.reason, state)} />
           </>
         )}
         {changed && (

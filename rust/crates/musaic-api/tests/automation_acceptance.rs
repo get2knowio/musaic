@@ -35,7 +35,9 @@ struct Stub {
 impl Transport for Stub {
     fn send(&self, request: &Request) -> Result<Response, TransportError> {
         let deadline = Instant::now() + Duration::from_secs(60);
-        let of_the_rule = request.url().contains("limit=25");
+        // A check's listing of releases has this limit too, but no query.
+        let url = request.url();
+        let of_the_rule = url.contains("query=") && url.contains("limit=25");
         while of_the_rule && self.parked.load(Ordering::SeqCst) && Instant::now() < deadline {
             self.waiting.store(true, Ordering::SeqCst);
             std::thread::sleep(Duration::from_millis(2));
@@ -132,6 +134,16 @@ impl World {
         let url = search_url(title);
         let sent = self.stub.sent.lock().unwrap();
         sent.iter().filter(|u| **u == url).count()
+    }
+
+    /// How often the releases of the album's own group were asked for, which
+    /// comes after its search.
+    fn listings(&self, title: &str) -> usize {
+        let group = group_id(title);
+        let sent = self.stub.sent.lock().unwrap();
+        sent.iter()
+            .filter(|u| u.contains("inc=") && u.contains(&group))
+            .count()
     }
 
     fn files(&self) -> Files {
@@ -341,7 +353,13 @@ async fn from_choosing_the_mode_to_run_now() {
     w.ok("POST", "/api/automation/pause", None).await;
     let before = w.files();
     w.unpark();
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Until its lookup is answered whole there is nothing to confirm.
+    until("the lookup to end", async || {
+        let read = |title: &&str| w.listings(title) > 0;
+        ["Delta", "Echo", "Foxtrot"].iter().any(read).then_some(())
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(w.confirmed_by_rule(), 1);
     w.ok("POST", "/api/automation/resume", None).await;
     let done = w.run_in(&run, "done").await;

@@ -9,6 +9,7 @@
 //! no music file and contacts no assistant.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -140,6 +141,15 @@ fn doing(run: &Run) -> Doing {
     }
 }
 
+/// Whether the rule has to stand back for now, whatever it found: a scan or a
+/// restore runs, or the library's folder is away (an unmounted drive), so what
+/// its files seem to say is no answer.
+fn stands_back(host: &Host<'_>) -> bool {
+    host.app.scan().is_running()
+        || host.app.gate().snapshot().1
+        || !Path::new(host.library).is_dir()
+}
+
 /// The albums a run has still to look at.
 fn left(run: &Run, decisions: Vec<DecisionRow>) -> Vec<DecisionRow> {
     let want = match doing(run) {
@@ -224,7 +234,7 @@ impl Runner {
         if run.state == RunState::AwaitingApproval {
             return Ok(Pass::Idle);
         }
-        if app.scan().is_running() || app.gate().snapshot().1 {
+        if stands_back(host) {
             return Ok(Pass::Waits(timing.recheck));
         }
         if run.kind == RunKind::Scan {
@@ -345,6 +355,9 @@ impl Runner {
         if !matches!(consented(app, host.library, run)?, Consented::Yes) {
             return Ok(Pass::Progressed);
         }
+        if stands_back(host) {
+            return Ok(Pass::Waits(host.timing.recheck));
+        }
         let now = db::decision(conn, &row.id)?;
         let unchanged =
             now.is_some_and(|d| d.outcome == row.outcome && d.album_id.as_deref() == Some(album));
@@ -430,9 +443,17 @@ impl Runner {
         let Some(slot) = app.gate().album_slot(&[album]) else {
             return Ok(again);
         };
-        // The files as they are now, with no other writer on them.
-        let files_changed =
-            automation_rule::digests(conn, album)?.is_some_and(|now| now.files != inputs.files);
+        if stands_back(host) {
+            return Ok(again);
+        }
+        // The files as they are now, with no other writer on them. A folder
+        // that cannot be read has not changed: evaluated again, it is counted
+        // as tried.
+        let now = automation_rule::digests(conn, album)?;
+        if now.as_ref().is_some_and(|now| !now.files_readable()) {
+            return Ok(again);
+        }
+        let files_changed = now.is_some_and(|now| now.files != inputs.files);
         let held = app.held_albums();
         let now_iso = app.now_iso();
         let written = {
