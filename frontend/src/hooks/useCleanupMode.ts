@@ -9,10 +9,17 @@ import { useSettings } from "@/hooks/useJobs";
 import { putCleanupMode } from "@/lib/api";
 import type { CleanupMode } from "@/lib/types";
 
+export const MODE_LABEL: Record<CleanupMode, string> = {
+  assisted: "Assisted",
+  manual: "Manual",
+  intelligent: "Intelligent automation",
+};
+
 /** `assisted` until the settings say otherwise: the server refuses what Manual
  *  forbids, whatever is drawn. */
 export function useCleanupMode(): CleanupMode {
-  return useSettings().data?.cleanup_mode === "manual" ? "manual" : "assisted";
+  const stored = useSettings().data?.cleanup_mode;
+  return stored === "manual" || stored === "intelligent" ? stored : "assisted";
 }
 
 export function useSetCleanupMode() {

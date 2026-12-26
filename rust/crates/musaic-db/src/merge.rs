@@ -57,6 +57,7 @@ use std::fmt;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_iter};
 
+use crate::release_confirmations::ConfirmedBy;
 use crate::renames::{FILE_ROW_TABLES, FileRowsMoved, move_file_rows};
 use crate::{Error, Result};
 
@@ -437,6 +438,11 @@ pub fn merge_album_rows(conn: &Connection, req: &MergeRequest<'_>) -> Result<Mer
 ///   do not move;
 /// * `local_attempts`: the rows of every from-album and of the survivor are
 ///   deleted: an attempt for one disc says nothing about the set.
+/// * `release_confirmations`: the row of the release kept (below) moves to the
+///   survivor, a collector's before a rule's; the others are deleted.
+/// * `automation_decisions`: an undecided one of a from-album ends as `gone`
+///   and keeps no album; a decided one becomes the survivor's history
+///   ([`crate::automation_runs`]).
 /// * `check_runs.scope`: left alone, a record of what a past run covered.
 /// * `albums`: the from rows are deleted (their per-file rows and
 ///   blocklist rows are gone or copied by then; the cascades find nothing
@@ -622,18 +628,52 @@ pub fn merge_album_rows_tx(tx: &Transaction<'_>, req: &MergeRequest<'_>) -> Resu
         (Some(_), _) => (None, true),
     };
     // A release the collector chose wins over unchosen ones and stays chosen;
-    // two different choices cancel each other, and are reported.
-    let mut choices: Vec<&str> = members
-        .iter()
-        .filter(|m| m.chosen)
-        .filter_map(|m| m.release.as_deref())
-        .collect();
-    choices.sort_unstable();
-    choices.dedup();
+    // two different choices cancel each other, and are reported. A rule's
+    // confirmation counts only where the collector chose nothing.
+    let mut rows = Vec::with_capacity(members.len());
+    for m in &members {
+        rows.push(crate::release_confirmations::stored_row(tx, &m.id)?);
+    }
+    let choices_of = |by_rule: bool| {
+        let mut choices: Vec<&str> = members
+            .iter()
+            .zip(&rows)
+            .filter(|(m, row)| {
+                m.chosen
+                    && row
+                        .as_ref()
+                        .is_some_and(|r| r.confirmed_by == ConfirmedBy::Rule)
+                        == by_rule
+            })
+            .filter_map(|(m, _)| m.release.as_deref())
+            .collect();
+        choices.sort_unstable();
+        choices.dedup();
+        choices
+    };
+    let (collectors, rules) = (choices_of(false), choices_of(true));
+    let (choices, by) = if collectors.is_empty() {
+        (rules, ConfirmedBy::Rule)
+    } else {
+        (collectors, ConfirmedBy::Collector)
+    };
     let (release, release_cleared, chosen) = match choices.as_slice() {
         [] => (release, release_cleared, false),
         [one] => (Some(one.to_string()), false, true),
         _ => (None, true, false),
+    };
+    // The record kept is that of the release kept, the survivor's first.
+    let record = if chosen {
+        members
+            .iter()
+            .zip(&rows)
+            .filter(|(m, _)| m.release == release)
+            .filter_map(|(m, row)| Some((m.id != into_id, row.clone()?)))
+            .filter(|(_, row)| row.confirmed_by == by)
+            .min_by_key(|(other, _)| *other)
+            .map(|(_, row)| row)
+    } else {
+        None
     };
     let score = release_group.as_ref().and_then(|rg| {
         members
@@ -682,6 +722,14 @@ pub fn merge_album_rows_tx(tx: &Transaction<'_>, req: &MergeRequest<'_>) -> Resu
     let mut scan_albums = 0;
     for id in &ids {
         scan_albums += crate::scan_commits::move_to_survivor(tx, id, into_id)?;
+        crate::automation_runs::move_to_survivor(tx, id, into_id, req.now)?;
+    }
+    for m in &members {
+        crate::release_confirmations::delete(tx, &m.id)?;
+    }
+    if let Some(mut row) = record {
+        row.album_id = into_id.to_string();
+        crate::release_confirmations::put(tx, &row)?;
     }
     let check_inputs = tx.execute(
         &format!("DELETE FROM check_inputs WHERE album_id IN (?,{in_from})"),

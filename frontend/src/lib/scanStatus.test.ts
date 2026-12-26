@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import { shownStatus, type ScanFound, type ScanStatusInput } from "@/lib/scanStatus";
 import { IDLE_SCAN, type ScanActivity } from "@/lib/scanActivity";
+import { scanAutomation } from "@/test/automation";
 import { research } from "@/test/researchAfterScan";
 
 const record = (r: Partial<ScanActivity>): ScanActivity => ({ ...IDLE_SCAN, endedAt: 100, ...r });
@@ -340,5 +341,20 @@ describe("the sentence about research after the scan (spec 019)", () => {
     }
     expect(detail({ research: research({ state: "none" }) })).not.toMatch(/research/i);
     expect(detail({})).not.toMatch(/research/i);
+  });
+});
+
+describe("the sentence about the automation rule after the scan (spec 020)", () => {
+  const detail = (over: Partial<ScanFound>) =>
+    shownStatus(input({ found: found(over) })).detail ?? "";
+
+  it("says what the rule did in one sentence with true counts", () => {
+    expect(detail({ automation: scanAutomation({ confirmed: 1, notConfirmed: 2 }) })).toContain(
+      "The automation rule confirmed 1 album and left 2 unconfirmed.",
+    );
+  });
+
+  it("says nothing without a run", () => {
+    expect(detail({ automation: null })).not.toMatch(/automation/i);
   });
 });

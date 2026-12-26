@@ -1072,7 +1072,126 @@ export interface StagedCover {
 }
 
 /** How changes are proposed and approved (spec 014). */
-export type CleanupMode = "assisted" | "manual";
+export type CleanupMode = "assisted" | "manual" | "intelligent";
+
+// --- The automation rule (spec 020) ---
+
+export interface AutomationRule {
+  id: string;
+  version: number;
+  name: string;
+}
+
+export type AutomationLapse = "restored" | "library_changed" | "mode_changed" | "rule_changed";
+
+export interface AutomationStatus {
+  mode: CleanupMode;
+  rule: AutomationRule;
+  status: "off" | "unavailable" | "not_activated" | "active" | "paused" | "lapsed" | "unreadable";
+  lapsedReason?: AutomationLapse;
+  unavailableReason?: "identity_unclear";
+  activatedAt?: string;
+  researchAfterScan: boolean;
+}
+
+/** What activating would cover. The lists are keys the UI words. */
+export interface AutomationPreview {
+  rule: AutomationRule;
+  digest: string;
+  eligible: number;
+  excluded: {
+    confirmed: number;
+    rejected: number;
+    priorDecision: number;
+    openRequest: number;
+    missing: number;
+    held: number;
+  };
+  timing: string[];
+  effects: string[];
+  never: string[];
+  lookups: string[];
+  stops: string[];
+}
+
+export type AutomationRunState =
+  | "owed"
+  | "evaluating"
+  | "awaiting_approval"
+  | "running"
+  | "done"
+  | "skipped"
+  | "cancelled"
+  | "interrupted";
+
+/** Why an unfinished run is not moving. */
+export type AutomationWaiting =
+  | "paused"
+  | "unreadable"
+  | "no_library"
+  | "scan"
+  | "restore"
+  | "checks"
+  | "offline";
+
+export interface AutomationCounts {
+  confirmed: number;
+  wouldConfirm: number;
+  notUnique: number;
+  incomplete: number;
+  noFit: number;
+  excluded: number;
+  gone: number;
+  couldNotEvaluate: number;
+  changed: number;
+  pending: number;
+}
+
+export interface AutomationRun {
+  id: string;
+  kind: "scan" | "run_now";
+  scanId?: string;
+  /** `library`, `scan:<id>` or `albums`. */
+  scope?: string;
+  state: AutomationRunState;
+  reason?: "lapsed" | "scan_gone" | "no_albums" | "paused";
+  waiting?: AutomationWaiting;
+  counts: AutomationCounts;
+  createdAt: string;
+  endedAt?: string;
+}
+
+export interface AutomationRunAlbum {
+  /** Null once the album is removed. */
+  albumId: string | null;
+  title: string;
+  artist: string;
+  /** Null while not yet looked at. */
+  outcome: string | null;
+  reason?: string;
+  release?: { id: string; title: string; date: string; country: string; labels: string[] };
+  agreed?: string[];
+  compared?: { releases: number; tracks: number };
+  decidedAt?: string;
+}
+
+export type AutomationRunDetail = AutomationRun & {
+  albums: AutomationRunAlbum[];
+  /** Of the list, while it waits to be approved. */
+  digest?: string;
+};
+
+/** The rule's run of one scan. */
+export interface ScanAutomation {
+  runId: string;
+  state: AutomationRunState;
+  confirmed: number;
+  notConfirmed: number;
+  reason?: AutomationRun["reason"];
+  waiting?: AutomationWaiting;
+}
+
+export type RunNowScope = { scope: "library" } | { scan: string } | { albums: string[] };
 
 // --- Research without applying fixes (spec 015) ---
 
@@ -1315,6 +1434,7 @@ export interface ListedScanRecord extends ScanRecordInfo {
   /** False after a restore or a change of library folder. */
   current: boolean;
   research?: ScanResearch;
+  automation?: ScanAutomation | null;
 }
 
 /** What became of the research after a scan (spec 019). `none`: the scan found
@@ -1368,4 +1488,6 @@ export interface ScanSummaryResponse {
   latest: { id: string; committedAt: string } | null;
   /** Of `scan`. */
   research?: ScanResearch | null;
+  /** Of `scan`. */
+  automation?: ScanAutomation | null;
 }

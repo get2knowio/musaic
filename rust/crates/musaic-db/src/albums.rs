@@ -17,6 +17,7 @@ use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
 use crate::Result;
+use crate::automation_runs::{self, ScanRunOwed};
 use crate::scan_commits::{self, Kind, Origin};
 use crate::scan_dispatches::{self, Research};
 
@@ -367,6 +368,9 @@ pub struct Keeping<'a> {
     /// What a scan that found new albums records about research
     /// ([`crate::scan_dispatches`]); `None` records nothing.
     pub research: Option<&'a Research>,
+    /// What it records for the automation rule
+    /// ([`crate::automation_runs`]); `None` records nothing.
+    pub automation: Option<&'a ScanRunOwed>,
 }
 
 /// [`save_snapshot_adopting`] that leaves the rows of [`Keeping::keep`] as
@@ -548,6 +552,11 @@ pub fn save_snapshot_keeping(
         && !new.is_empty()
     {
         scan_dispatches::insert(&tx, &scan_id, research, now)?;
+    }
+    if let Some(rule) = keeping.automation
+        && !new.is_empty()
+    {
+        automation_runs::owe(&tx, &scan_id, rule, library_dir, &new, now)?;
     }
     result.scan_id = scan_id;
     result.counts = counts;

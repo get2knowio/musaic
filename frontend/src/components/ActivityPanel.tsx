@@ -22,6 +22,8 @@ import { useBulkDeleteJobs, useCancelResearchGroup, useQueueState } from "@/hook
 import { AlbumBatchesSection } from "@/components/AlbumBatches";
 import { AlbumSavesSection } from "@/components/AlbumSaves";
 import { ResultsList, RunOutcome } from "@/components/BulkQuickFixDialog";
+import AutomationRuns from "@/components/AutomationRuns";
+import AutomationRunNowDialog from "@/components/AutomationRunNowDialog";
 import { ResearchBatchEntry } from "@/components/ResearchBatch";
 import { useResearchBatches } from "@/hooks/useResearchBatches";
 import { useReviewSnapshot } from "@/hooks/useReviewSnapshot";
@@ -50,7 +52,9 @@ import {
 import { clearFinishedBulkRuns, stopBulkRun, type BulkRun } from "@/lib/bulkRuns";
 import { useCancelWaitingAfterScan } from "@/hooks/useResearchAfterScan";
 import { useScanRecords } from "@/hooks/useScanRecords";
+import { useAutomationStatus } from "@/hooks/useAutomation";
 import { scanResearchText } from "@/lib/afterScanWords";
+import { scanAutomationSentence } from "@/lib/automationWords";
 import { countsText, scanTime } from "@/lib/scanSummary";
 import { reviewUrl } from "@/lib/reviewLinks";
 import { cancelRunningScan, isScanActive } from "@/lib/scanActivity";
@@ -169,6 +173,7 @@ function ActivityBody({ onNavigate, markedJob }: { onNavigate: () => void; marke
       <AlbumSavesSection onNavigate={onNavigate} />
       <ScanCard summary={a.scan.summary} active={isScanActive(a.scan.data.phase)} phase={a.scan.data.phase} missing={a.scan.data.markedMissing} onNavigate={onNavigate} />
       <RecentScans onNavigate={onNavigate} />
+      <AutomationRuns onNavigate={onNavigate} />
       {a.bulk.length > 0 && <BulkSection runs={a.bulk} onNavigate={onNavigate} />}
       <Card id="checks" title="Background checks" summary={a.sweep.summary}>
         {a.sweep.summary.state === "completed" && (
@@ -399,6 +404,9 @@ function RecentScan({
   onNavigate: () => void;
 }) {
   const research = scanResearchText(r.research);
+  const rule = scanAutomationSentence(r.automation);
+  const active = useAutomationStatus().data?.status === "active";
+  const [running, setRunning] = useState(false);
   const batches = useResearchBatches().data;
   const batch = (Array.isArray(batches) ? batches : []).find((b) => b.batchId === r.research?.batchId);
   const waiting = batch?.counts.queued ?? 0;
@@ -430,7 +438,19 @@ function RecentScan({
           Review new
         </Link>
       )}
+      {rule && <span className="basis-full break-words">{rule}</span>}
       {research && <span className="basis-full break-words">{research}</span>}
+      {active && r.current && r.counts.new > 0 && (
+        <button type="button" className={QUIET_BUTTON} onClick={() => setRunning(true)}>
+          Run the rule on these…<span className="sr-only"> new albums of the scan of {scanTime(r.committedAt)}</span>
+        </button>
+      )}
+      <AutomationRunNowDialog
+        open={running}
+        scope={{ scan: r.id }}
+        count={r.counts.new}
+        onClose={() => setRunning(false)}
+      />
       {batch && (
         <button type="button" className={QUIET_BUTTON} onClick={(e) => show(e.currentTarget)}>
           Show the requests<span className="sr-only"> of the scan of {scanTime(r.committedAt)}</span>

@@ -17,6 +17,7 @@ pub mod agent;
 pub mod agent_hosts;
 pub mod agent_operations;
 pub mod albums;
+pub mod automation_runs;
 pub mod backup;
 pub mod check_inputs;
 pub mod delegated_work;
@@ -29,6 +30,7 @@ pub mod merge;
 #[doc(hidden)]
 pub mod migrate;
 mod python_chain;
+pub mod release_confirmations;
 pub mod renames;
 pub mod research_history;
 pub mod research_jobs;
@@ -54,7 +56,7 @@ pub use musaic_core::album_id;
 pub use python_chain::OLDEST_SCHEMA_VERSION;
 
 /// Schema version this build reads and writes.
-pub const SCHEMA_VERSION: i64 = 29;
+pub const SCHEMA_VERSION: i64 = 30;
 /// Last schema version written by the Python app.
 pub const PYTHON_SCHEMA_VERSION: i64 = 16;
 
@@ -207,6 +209,27 @@ pub fn checkpoint_on_close(
 /// (tests/write_locking.rs). Works on `&Connection` and `&mut Connection`.
 pub fn immediate(conn: &Connection) -> rusqlite::Result<rusqlite::Transaction<'_>> {
     rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+}
+
+/// Run `f` so that its writes land together or not at all: in its own
+/// immediate transaction, or in a savepoint of the one already open.
+pub(crate) fn atomically<T>(
+    conn: &Connection,
+    f: impl FnOnce(&Connection) -> Result<T>,
+) -> Result<T> {
+    if conn.is_autocommit() {
+        let tx = immediate(conn)?;
+        let out = f(&tx)?;
+        tx.commit()?;
+        return Ok(out);
+    }
+    conn.execute_batch("SAVEPOINT musaic_atomic")?;
+    let out = f(conn);
+    if out.is_err() {
+        conn.execute_batch("ROLLBACK TO musaic_atomic")?;
+    }
+    conn.execute_batch("RELEASE musaic_atomic")?;
+    out
 }
 
 pub struct Db {

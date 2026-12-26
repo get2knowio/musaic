@@ -60,8 +60,8 @@ pub use state::{
 pub use work::WorkSnapshot;
 
 use routes::{
-    agent, album_saves, analyze, batches, checks, editions, fixes, jobs, library, preview,
-    research, review, settings, system, tags,
+    agent, album_saves, analyze, automation, batches, checks, editions, fixes, jobs, library,
+    preview, research, review, settings, system, tags,
 };
 
 /// Python app routes registered as `501 Not Implemented` (method, path in the
@@ -156,7 +156,7 @@ pub const EXTRA_ROUTES: &[(&str, &str, &str)] = &[
     (
         "PUT",
         CLEANUP_MODE_ROUTE,
-        "choose Assisted or Manual (spec 014); not a route of the Python app",
+        "choose the cleanup mode (specs 014 and 020); not a route of the Python app",
     ),
     (
         "GET",
@@ -222,6 +222,61 @@ pub const EXTRA_ROUTES: &[(&str, &str, &str)] = &[
         "POST",
         routes::research::AFTER_SCAN_CANCEL_ROUTE,
         "cancel the requests made after a scan that still wait to be picked up (spec 019); not a route of the Python app",
+    ),
+    (
+        "GET",
+        routes::automation::STATUS_ROUTE,
+        "where the automation rule stands; writes nothing (spec 020); not a route of the Python app",
+    ),
+    (
+        "GET",
+        routes::automation::PREVIEW_ROUTE,
+        "what activating the automation rule would cover, without a lookup; writes nothing (spec 020); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::automation::ACTIVATE_ROUTE,
+        "agree to the automation rule as previewed (spec 020); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::automation::PAUSE_ROUTE,
+        "pause the automation rule (spec 020); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::automation::RESUME_ROUTE,
+        "resume a paused automation rule (spec 020); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::automation::DEACTIVATE_ROUTE,
+        "withdraw the consent to the automation rule (spec 020); not a route of the Python app",
+    ),
+    (
+        "GET",
+        routes::automation::RUNS_ROUTE,
+        "the automation rule's runs, newest first; writes nothing (spec 020); not a route of the Python app",
+    ),
+    (
+        "GET",
+        routes::automation::RUN_ROUTE,
+        "one run of the automation rule and what it decided; writes nothing (spec 020); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::automation::RUN_NOW_ROUTE,
+        "evaluate a scope the collector names; changes nothing until approved (spec 020); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::automation::APPROVE_ROUTE,
+        "approve an evaluated list (spec 020); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::automation::CANCEL_ROUTE,
+        "end a list the collector asked for (spec 020); not a route of the Python app",
     ),
     (
         "POST",
@@ -898,6 +953,23 @@ fn routes() -> (Router<AppState>, Vec<RouteRow>) {
             routes::research::AFTER_SCAN_CANCEL_ROUTE,
             post(research::after_scan_cancel_waiting),
         )
+        .route(routes::automation::STATUS_ROUTE, get(automation::status))
+        .route(routes::automation::PREVIEW_ROUTE, get(automation::preview))
+        .route(
+            routes::automation::ACTIVATE_ROUTE,
+            post(automation::activate),
+        )
+        .route(routes::automation::PAUSE_ROUTE, post(automation::pause))
+        .route(routes::automation::RESUME_ROUTE, post(automation::resume))
+        .route(
+            routes::automation::DEACTIVATE_ROUTE,
+            post(automation::deactivate),
+        )
+        .route(routes::automation::RUNS_ROUTE, get(automation::runs))
+        .route(routes::automation::RUN_ROUTE, get(automation::run))
+        .route(routes::automation::RUN_NOW_ROUTE, post(automation::run_now))
+        .route(routes::automation::APPROVE_ROUTE, post(automation::approve))
+        .route(routes::automation::CANCEL_ROUTE, post(automation::cancel))
         .route(
             RESEARCH_GROUP_CANCEL_ROUTE,
             post(jobs::cancel_research_group),

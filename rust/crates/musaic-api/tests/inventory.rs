@@ -230,6 +230,18 @@ fn the_extra_route_list_is_exactly_this() {
             "POST /api/research/after-scan/enable",
             "POST /api/research/after-scan/disable",
             "POST /api/research/after-scan/cancel-waiting",
+            // Deliberate addition (spec 020): the automation rule's consent.
+            "GET /api/automation",
+            "GET /api/automation/preview",
+            "POST /api/automation/activate",
+            "POST /api/automation/pause",
+            "POST /api/automation/resume",
+            "POST /api/automation/deactivate",
+            "GET /api/automation/runs",
+            "GET /api/automation/runs/{id}",
+            "POST /api/automation/run-now",
+            "POST /api/automation/runs/{id}/approve",
+            "POST /api/automation/runs/{id}/cancel",
             // Deliberate addition (spec 006, FR-036): Cancel on a research
             // request's card cancels the request behind it.
             "POST /api/ai/jobs/{job_id}/cancel",

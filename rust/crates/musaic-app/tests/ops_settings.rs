@@ -449,6 +449,25 @@ fn manual_survives_reopening_and_a_write_publishes_its_name_once() {
 }
 
 #[test]
+fn intelligent_is_stored_and_read_back() {
+    let (app, _s) = common::app();
+    let got = app
+        .ops()
+        .settings()
+        .set_cleanup_mode("intelligent")
+        .unwrap();
+    assert_eq!(got, CleanupMode::Intelligent);
+    assert_eq!(mode(&app), "intelligent");
+}
+
+#[test]
+fn assisted_is_the_default() {
+    let (app, _s) = common::app();
+    assert_eq!(CleanupMode::default(), CleanupMode::Assisted);
+    assert_eq!(mode(&app), "assisted");
+}
+
+#[test]
 fn other_modes_are_refused_and_a_stored_unknown_value_reads_as_assisted() {
     let (app, _s) = common::app();
     let seen = record_settings_events(&app);

@@ -35,6 +35,11 @@ import type {
   ScanStatusResponse,
   StagedCover,
   TracksResponse,
+  AutomationPreview,
+  AutomationRun,
+  AutomationRunDetail,
+  AutomationStatus,
+  RunNowScope,
 } from "./types";
 import type { ReviewSnapshot } from "./reviewSnapshot";
 import { errorDetailText } from "./errors";
@@ -1583,4 +1588,53 @@ export function getScanRecordAlbums(
 
 export function retryScanChecks(id: string): Promise<{ ran: string[]; checks: ScanChecksInfo }> {
   return request(`/api/scan/records/${encodeURIComponent(id)}/retry-checks`, { method: "POST" });
+}
+
+// --- The automation rule (spec 020) ---
+
+export function getAutomationStatus(signal?: AbortSignal): Promise<AutomationStatus> {
+  return request("/api/automation", { signal });
+}
+
+export function getAutomationPreview(signal?: AbortSignal): Promise<AutomationPreview> {
+  return request("/api/automation/preview", { signal });
+}
+
+export function activateAutomation(digest: string): Promise<AutomationStatus> {
+  return request("/api/automation/activate", { method: "POST", body: JSON.stringify({ digest }) });
+}
+
+export function pauseAutomation(): Promise<AutomationStatus> {
+  return request("/api/automation/pause", { method: "POST" });
+}
+
+export function resumeAutomation(): Promise<AutomationStatus> {
+  return request("/api/automation/resume", { method: "POST" });
+}
+
+export function deactivateAutomation(): Promise<AutomationStatus> {
+  return request("/api/automation/deactivate", { method: "POST" });
+}
+
+export function getAutomationRuns(signal?: AbortSignal): Promise<{ runs: AutomationRun[] }> {
+  return request("/api/automation/runs", { signal });
+}
+
+export function getAutomationRun(id: string, signal?: AbortSignal): Promise<AutomationRunDetail> {
+  return request(`/api/automation/runs/${encodeURIComponent(id)}`, { signal });
+}
+
+export function prepareRunNow(scope: RunNowScope): Promise<{ runId: string }> {
+  return request("/api/automation/run-now", { method: "POST", body: JSON.stringify(scope) });
+}
+
+export function approveRunNow(id: string, digest: string): Promise<AutomationRun> {
+  return request(`/api/automation/runs/${encodeURIComponent(id)}/approve`, {
+    method: "POST",
+    body: JSON.stringify({ digest }),
+  });
+}
+
+export function cancelRunNow(id: string): Promise<AutomationRun> {
+  return request(`/api/automation/runs/${encodeURIComponent(id)}/cancel`, { method: "POST" });
 }

@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use common::{connect, flac_bytes, fresh_db, recording_bus};
+use musaic_db::automation_runs::{self, RunState, ScanRunOwed, SkipReason as RunSkip};
 use musaic_db::scan_commits::{self, Origin};
 use musaic_db::scan_dispatches::{self, Dispatch, Research, SkipReason, State};
 use musaic_events::{Bus, Event};
@@ -44,6 +45,8 @@ struct World {
     /// What the app's hook would answer now.
     consent: Arc<Mutex<Research>>,
     asked: Arc<AtomicUsize>,
+    /// What the rule's hook would answer now.
+    rule: Arc<Mutex<Option<ScanRunOwed>>>,
 }
 
 impl World {
@@ -66,6 +69,7 @@ impl World {
             events,
             consent: Arc::new(Mutex::new(on("c1"))),
             asked: Arc::default(),
+            rule: Arc::default(),
         }
     }
 
@@ -79,6 +83,8 @@ impl World {
             asked.fetch_add(1, Ordering::SeqCst);
             consent.lock().unwrap().clone()
         }));
+        let rule = self.rule.clone();
+        svc.set_automation_owed(Arc::new(move |_| rule.lock().unwrap().clone()));
         svc
     }
 
@@ -345,4 +351,125 @@ fn what_is_owed_is_asked_once_just_before_the_save() {
         assert_eq!(w.row(), want);
         assert_eq!(w.asked.load(Ordering::SeqCst), 1);
     }
+}
+
+fn rule(paused: bool) -> Option<ScanRunOwed> {
+    Some(ScanRunOwed {
+        consent_id: "r1".into(),
+        rule_id: "rule@1".into(),
+        skipped: paused.then_some(RunSkip::Paused),
+    })
+}
+
+impl World {
+    fn set_rule(&self, rule: Option<ScanRunOwed>) {
+        *self.rule.lock().unwrap() = rule;
+    }
+
+    /// The newest record's run: state, reason and how many albums it lists
+    /// undecided.
+    fn run_of_newest(&self) -> Option<(RunState, Option<RunSkip>, usize)> {
+        let c = self.conn();
+        let record = scan_commits::list(&c).unwrap().remove(0);
+        let run = automation_runs::for_scan(&c, &record.id).unwrap()?;
+        let pending = automation_runs::decisions(&c, &run.id)
+            .unwrap()
+            .iter()
+            .filter(|d| d.outcome.is_none() && d.album_id.is_some())
+            .count();
+        Some((run.state, run.reason, pending))
+    }
+}
+
+#[test]
+fn an_active_rule_is_owed_a_run_in_the_snapshot_save() {
+    let w = World::new(3);
+    w.set_rule(rule(false));
+    w.scan();
+    assert_eq!(w.run_of_newest(), Some((RunState::Owed, None, 3)));
+    let c = w.conn();
+    let run = automation_runs::for_scan(&c, &scan_commits::list(&c).unwrap()[0].id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (run.consent_id.as_str(), run.rule_id.as_str()),
+        ("r1", "rule@1")
+    );
+    assert_eq!(run.library_path, w.lib.to_string_lossy());
+
+    // The run and its albums are written with the record, or nothing is.
+    build(&w.lib, 5);
+    c.execute_batch(
+        "CREATE TRIGGER stop BEFORE INSERT ON automation_decisions
+         BEGIN SELECT RAISE(ABORT, 'injected'); END",
+    )
+    .unwrap();
+    assert_eq!(w.run(&w.service(), Origin::Desktop, None), "error");
+    assert_eq!(
+        (w.count("scan_commits"), w.count("automation_runs")),
+        (1, 1)
+    );
+}
+
+#[test]
+fn a_scan_without_new_albums_owes_none() {
+    let w = World::new(2);
+    w.scan();
+    w.set_rule(rule(false));
+    w.scan();
+    assert_eq!(w.count("automation_runs"), 0);
+}
+
+#[test]
+fn an_aborted_scan_owes_none() {
+    let w = World::new(12);
+    w.scan();
+    build(&w.lib, 20);
+    w.set_rule(rule(false));
+    for i in 0..6 {
+        std::fs::remove_dir_all(w.lib.join(dir_name(i))).unwrap();
+    }
+    assert_eq!(w.run(&w.service(), Origin::Desktop, None), "aborted");
+    assert_eq!(w.count("automation_runs"), 0);
+}
+
+#[test]
+fn an_assistants_scan_owes_no_run() {
+    let w = World::new(1);
+    w.set_rule(rule(false));
+    assert_eq!(w.run(&w.service(), Origin::Assistant, None), "done");
+    assert_eq!(w.count("automation_runs"), 0);
+}
+
+#[test]
+fn an_inactive_or_lapsed_rule_owes_none() {
+    let w = World::new(2);
+    w.set_rule(None);
+    w.scan();
+    assert_eq!(w.count("automation_runs"), 0);
+    // No hook at all.
+    build(&w.lib, 5);
+    assert_eq!(w.run(&ScanService::new(), Origin::Desktop, None), "done");
+    assert_eq!(w.count("automation_runs"), 0);
+}
+
+#[test]
+fn a_scan_during_a_pause_is_recorded_as_skipped() {
+    let w = World::new(2);
+    w.set_rule(rule(true));
+    w.scan();
+    assert_eq!(
+        w.run_of_newest(),
+        Some((RunState::Skipped, Some(RunSkip::Paused), 0))
+    );
+}
+
+#[test]
+fn the_run_is_owed_whatever_research_says() {
+    let w = World::new(1);
+    w.set_rule(rule(false));
+    w.set(Research::Skipped(SkipReason::Off));
+    w.scan();
+    assert_eq!(w.row(), skipped(SkipReason::Off));
+    assert_eq!(w.run_of_newest(), Some((RunState::Owed, None, 1)));
 }

@@ -57,7 +57,7 @@ pub async fn put_ui_prefs(State(st): State<AppState>, body: Bytes) -> ApiResult 
     blocking(move || ok_value(render::ui_prefs(&st.ops().settings().set_ui_prefs(&prefs)?))).await?
 }
 
-/// `PUT /api/settings/cleanup-mode` with `{"mode": "assisted"|"manual"}`.
+/// `PUT /api/settings/cleanup-mode` with `{"mode": "assisted"|"manual"|"intelligent"}`.
 pub async fn put_cleanup_mode(State(st): State<AppState>, body: Bytes) -> ApiResult {
     let mut f = Fields::required(parse_json_body(&body)?)?;
     let mode = f.req_str("mode");

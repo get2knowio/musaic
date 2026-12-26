@@ -11,6 +11,7 @@
 
 use std::collections::BTreeSet;
 
+use musaic_db::automation_runs::{self, RunState};
 use musaic_db::scan_commits;
 pub use musaic_db::scan_commits::{Counts as ScanCounts, Kind as ScanKind, ScanRecord};
 use musaic_db::scan_dispatches;
@@ -21,8 +22,49 @@ use musaic_services::scan_checks::{self, Conditions};
 pub use musaic_services::scan_checks::{CheckReason, CheckState, IncompleteCheck, ScanChecks};
 use rusqlite::Connection;
 
+use super::automation::{RunReason, Waiting as RunWaiting, waiting};
 use super::error::OpError;
 use super::scan::Scan;
+use crate::App;
+
+/// The automation rule's run of one scan (spec 020).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScanAutomation {
+    pub run_id: String,
+    pub state: RunState,
+    pub confirmed: usize,
+    /// Decided, and not confirmed.
+    pub not_confirmed: usize,
+    /// Why it was skipped.
+    pub reason: Option<RunReason>,
+    /// What it waits for while unfinished.
+    pub waiting: Option<RunWaiting>,
+}
+
+fn automation_of(
+    app: &App,
+    conn: &Connection,
+    scan_id: &str,
+) -> Result<Option<ScanAutomation>, OpError> {
+    let Some(run) = automation_runs::for_scan(conn, scan_id)? else {
+        return Ok(None);
+    };
+    let c = automation_runs::counts(conn, &run.id)?;
+    Ok(Some(ScanAutomation {
+        waiting: waiting(app, conn, &run)?,
+        reason: run.reason,
+        run_id: run.id,
+        state: run.state,
+        confirmed: c.confirmed,
+        not_confirmed: c.not_unique
+            + c.incomplete
+            + c.no_fit
+            + c.excluded
+            + c.gone
+            + c.could_not_evaluate
+            + c.changed,
+    }))
+}
 
 /// The latest current record and how far the checks on its new albums are.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +77,8 @@ pub struct ScanSummary {
     /// What became of the research after `record`'s scan; `None` when it
     /// lists no new album or is older than the feature.
     pub research: Option<ScanResearch>,
+    /// The rule's run of `record`'s scan, if it was owed one.
+    pub automation: Option<ScanAutomation>,
 }
 
 /// One record of the list.
@@ -44,6 +88,8 @@ pub struct ListedScan {
     pub current: bool,
     /// As [`ScanSummary::research`].
     pub research: Option<ScanResearch>,
+    /// As [`ScanSummary::automation`].
+    pub automation: Option<ScanAutomation>,
 }
 
 /// A current record with the albums it lists, each list in library order. An
@@ -168,6 +214,7 @@ impl Scan<'_> {
         let (checks, _) = self.checks_of(&conn, &record)?;
         Ok(Some(ScanSummary {
             research: scan_dispatches::get(&conn, &record.id)?,
+            automation: automation_of(self.app, &conn, &record.id)?,
             record,
             latest,
             checks,
@@ -187,6 +234,7 @@ impl Scan<'_> {
                 };
                 Ok(ListedScan {
                     research: scan_dispatches::get(&conn, &record.id)?,
+                    automation: automation_of(self.app, &conn, &record.id)?,
                     record,
                     current,
                 })

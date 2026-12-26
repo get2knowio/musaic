@@ -116,21 +116,36 @@ pub fn set_chosen_mb_anchor(
     release_mbid: &str,
     now_iso: &str,
 ) -> Result<bool> {
-    Ok(conn.execute(
-        "UPDATE albums SET mb_release_group_mbid = ?1, mb_release_mbid = ?2, \
-         mb_match_score = 100, mb_last_checked_at = ?3, mb_anchor_chosen = 1 WHERE id = ?4",
-        params![release_group_mbid, release_mbid, now_iso, album_id],
-    )? > 0)
+    crate::atomically(conn, |conn| {
+        let written = conn.execute(
+            "UPDATE albums SET mb_release_group_mbid = ?1, mb_release_mbid = ?2, \
+             mb_match_score = 100, mb_last_checked_at = ?3, mb_anchor_chosen = 1 WHERE id = ?4",
+            params![release_group_mbid, release_mbid, now_iso, album_id],
+        )? > 0;
+        if written {
+            crate::release_confirmations::put_collector(
+                conn,
+                album_id,
+                Some(release_group_mbid),
+                release_mbid,
+                now_iso,
+            )?;
+        }
+        Ok(written)
+    })
 }
 
 /// `clear_album_mb_anchor`: resets every anchor column.
 pub fn clear_album_mb_anchor(conn: &Connection, album_id: &str) -> Result<bool> {
-    Ok(conn.execute(
-        "UPDATE albums SET mb_release_group_mbid = NULL, mb_release_mbid = NULL, \
-         mb_match_score = NULL, mb_last_checked_at = NULL, mb_anchor_chosen = 0 \
-         WHERE id = ?1",
-        [album_id],
-    )? > 0)
+    crate::atomically(conn, |conn| {
+        crate::release_confirmations::delete(conn, album_id)?;
+        Ok(conn.execute(
+            "UPDATE albums SET mb_release_group_mbid = NULL, mb_release_mbid = NULL, \
+             mb_match_score = NULL, mb_last_checked_at = NULL, mb_anchor_chosen = 0 \
+             WHERE id = ?1",
+            [album_id],
+        )? > 0)
+    })
 }
 
 /// `add_blocked_mb_release_group`: `INSERT OR IGNORE`; an empty id is a no-op.

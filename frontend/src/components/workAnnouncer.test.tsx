@@ -5,6 +5,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 
 import WorkAnnouncer from "@/components/WorkAnnouncer";
+import { counts, run } from "@/test/automation";
+import type { AutomationRun } from "@/lib/types";
 import { noteOwnCancel, resetOwnCancels } from "@/lib/ownCancels";
 import type { DelegatedWorkItem } from "@/lib/api";
 
@@ -98,6 +100,55 @@ describe("announcing research after a scan (spec 019)", () => {
     const node = said().firstChild;
     await v.status({ state: "paused", pausedReason: "assistants_changed", consentedAt: "x" });
     expect(said().firstChild).toBe(node);
+  });
+});
+
+describe("announcing the automation rule's runs (spec 020)", () => {
+  async function view(first: AutomationRun[]) {
+    const v = open([]);
+    const set = async (runs: AutomationRun[]) => {
+      await act(async () => {
+        v.qc.setQueryData(["automation-runs"], { runs });
+        await new Promise((done) => setTimeout(done, 5));
+      });
+    };
+    await act(() => new Promise<void>((done) => setTimeout(done, 20)));
+    await set(first);
+    return { ...v, set };
+  }
+  const heard = () => said().textContent;
+  const running = run({ state: "running", counts: counts({ pending: 2 }) });
+  const done = run({ counts: counts({ confirmed: 1, notUnique: 1 }) });
+
+  it("a finished run is announced once", async () => {
+    const v = await view([running]);
+    await v.set([done]);
+    await waitFor(() => expect(heard()).toBe("The automation rule finished: 1 album confirmed, 1 not confirmed."));
+    const node = said().firstChild;
+    await v.set([{ ...done }]);
+    expect(said().firstChild).toBe(node);
+  });
+
+  it("a refetch or a reload announces nothing again", async () => {
+    const v = await view([done]);
+    await v.set([{ ...done }]);
+    expect(heard()).toBe("");
+  });
+
+  it("says a pause once, with what was done", async () => {
+    const v = await view([running]);
+    const paused = run({ state: "running", waiting: "paused", counts: counts({ confirmed: 1, pending: 1 }) });
+    await v.set([paused]);
+    await waitFor(() => expect(heard()).toBe("The automation rule is paused: 1 album confirmed so far."));
+    const node = said().firstChild;
+    await v.set([{ ...paused }]);
+    expect(said().firstChild).toBe(node);
+  });
+
+  it("says a list is ready for approval", async () => {
+    const v = await view([]);
+    await v.set([run({ id: "n", kind: "run_now", state: "awaiting_approval", counts: counts({ wouldConfirm: 2 }) })]);
+    await waitFor(() => expect(heard()).toBe("Run now is ready to approve: 2 albums would be confirmed."));
   });
 });
 

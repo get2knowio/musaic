@@ -268,6 +268,9 @@ pub enum CleanupMode {
     Assisted,
     /// Nothing is ticked, and nothing acts on several albums at once.
     Manual,
+    /// As Assisted, and the collector may also activate the automation rule
+    /// (spec 020). Choosing it does nothing by itself.
+    Intelligent,
 }
 
 /// The settings row of the cleanup mode.
@@ -278,13 +281,18 @@ impl CleanupMode {
         match self {
             CleanupMode::Assisted => "assisted",
             CleanupMode::Manual => "manual",
+            CleanupMode::Intelligent => "intelligent",
         }
     }
 
     pub fn from_code(code: &str) -> Option<CleanupMode> {
-        [CleanupMode::Assisted, CleanupMode::Manual]
-            .into_iter()
-            .find(|m| m.code() == code)
+        [
+            CleanupMode::Assisted,
+            CleanupMode::Manual,
+            CleanupMode::Intelligent,
+        ]
+        .into_iter()
+        .find(|m| m.code() == code)
     }
 
     pub fn read(conn: &rusqlite::Connection) -> musaic_db::Result<CleanupMode> {
@@ -297,7 +305,7 @@ impl CleanupMode {
     /// out.
     pub fn allow_several_albums(conn: &rusqlite::Connection) -> Result<(), crate::OpError> {
         match CleanupMode::read(conn)? {
-            CleanupMode::Assisted => Ok(()),
+            CleanupMode::Assisted | CleanupMode::Intelligent => Ok(()),
             CleanupMode::Manual => Err(crate::OpError::Refused {
                 code: "manual_mode".into(),
                 message: "Manual mode: several albums are not changed at once.".into(),

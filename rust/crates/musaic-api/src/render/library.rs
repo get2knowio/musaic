@@ -8,7 +8,8 @@ use musaic_app::ops::library::{
 use musaic_app::ops::record::{AlbumRecord, TrackRecord};
 use musaic_app::ops::scan::{
     AlbumSource, CancelOutcome, CheckReason, CheckRetry, CheckState, ListedScan, RescanStarted,
-    ScanChecks, ScanDetail, ScanEvent, ScanKind, ScanRecord, ScanResearch, ScanState, ScanSummary,
+    ScanAutomation, ScanChecks, ScanDetail, ScanEvent, ScanKind, ScanRecord, ScanResearch,
+    ScanState, ScanSummary,
 };
 use musaic_services::Json;
 use musaic_services::scan::{ABORT_REASON, CANCEL_REASON};
@@ -338,6 +339,25 @@ fn scan_research(r: Option<&ScanResearch>) -> Json {
     Json::obj(out)
 }
 
+/// The automation rule's run of a scan (spec 020).
+fn scan_automation(a: Option<&ScanAutomation>) -> Json {
+    a.map_or(Json::Null, |a| {
+        let mut out = vec![
+            ("runId", Json::from(a.run_id.as_str())),
+            ("state", Json::from(a.state.as_str())),
+            ("confirmed", Json::from(a.confirmed)),
+            ("notConfirmed", Json::from(a.not_confirmed)),
+        ];
+        if let Some(reason) = a.reason {
+            out.push(("reason", Json::from(reason.as_str())));
+        }
+        if let Some(waiting) = a.waiting {
+            out.push(("waiting", Json::from(waiting.as_str())));
+        }
+        Json::obj(out)
+    })
+}
+
 /// `GET /api/scan/summary`.
 pub fn scan_summary(s: Option<&ScanSummary>) -> Json {
     Json::obj([
@@ -349,6 +369,10 @@ pub fn scan_summary(s: Option<&ScanSummary>) -> Json {
         (
             "research",
             s.map_or(Json::Null, |s| scan_research(s.research.as_ref())),
+        ),
+        (
+            "automation",
+            s.map_or(Json::Null, |s| scan_automation(s.automation.as_ref())),
         ),
         (
             "latest",
@@ -370,6 +394,7 @@ pub fn scan_records(records: &[ListedScan]) -> Json {
             let mut fields = record_fields(&l.record);
             fields.push(("current", Json::Bool(l.current)));
             fields.push(("research", scan_research(l.research.as_ref())));
+            fields.push(("automation", scan_automation(l.automation.as_ref())));
             Json::obj(fields)
         })
         .collect::<Vec<_>>();

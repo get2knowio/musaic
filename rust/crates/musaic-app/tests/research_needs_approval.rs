@@ -21,7 +21,8 @@ fn modes() -> Vec<CleanupMode> {
     loop {
         match all[all.len() - 1] {
             CleanupMode::Assisted => all.push(CleanupMode::Manual),
-            CleanupMode::Manual => return all,
+            CleanupMode::Manual => all.push(CleanupMode::Intelligent),
+            CleanupMode::Intelligent => return all,
         }
     }
 }

@@ -31,7 +31,7 @@ pub const AFTER_SCAN_ENABLE_ROUTE: &str = "/api/research/after-scan/enable";
 pub const AFTER_SCAN_DISABLE_ROUTE: &str = "/api/research/after-scan/disable";
 pub const AFTER_SCAN_CANCEL_ROUTE: &str = "/api/research/after-scan/cancel-waiting";
 
-fn wrong(ty: &str, loc: &[&str], message: &str) -> ApiError {
+pub(crate) fn wrong(ty: &str, loc: &[&str], message: &str) -> ApiError {
     let loc = std::iter::once("body")
         .chain(loc.iter().copied())
         .map(|s| json!(s))
@@ -40,7 +40,7 @@ fn wrong(ty: &str, loc: &[&str], message: &str) -> ApiError {
 }
 
 /// The object at `loc`, holding no key but `keys`.
-fn object<'a>(
+pub(crate) fn object<'a>(
     value: Option<&'a Value>,
     loc: &[&str],
     keys: &[&str],
@@ -66,7 +66,11 @@ fn object<'a>(
     }
 }
 
-fn text(map: &Map<String, Value>, loc: &[&str], key: &str) -> Result<Option<String>, ApiError> {
+pub(crate) fn text(
+    map: &Map<String, Value>,
+    loc: &[&str],
+    key: &str,
+) -> Result<Option<String>, ApiError> {
     match map.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) => Ok(Some(s.clone())),
@@ -78,7 +82,11 @@ fn text(map: &Map<String, Value>, loc: &[&str], key: &str) -> Result<Option<Stri
     }
 }
 
-fn required_text(map: &Map<String, Value>, loc: &[&str], key: &str) -> Result<String, ApiError> {
+pub(crate) fn required_text(
+    map: &Map<String, Value>,
+    loc: &[&str],
+    key: &str,
+) -> Result<String, ApiError> {
     text(map, loc, key)?.ok_or_else(|| {
         let mut loc = loc.to_vec();
         loc.push(key);
@@ -86,7 +94,7 @@ fn required_text(map: &Map<String, Value>, loc: &[&str], key: &str) -> Result<St
     })
 }
 
-fn texts(
+pub(crate) fn texts(
     map: &Map<String, Value>,
     loc: &[&str],
     key: &str,

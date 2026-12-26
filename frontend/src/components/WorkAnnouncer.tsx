@@ -6,11 +6,14 @@
 import { useState } from "react";
 import { useLocation } from "react-router-dom";
 
+import { useAutomationRuns } from "@/hooks/useAutomation";
 import { useDelegatedWork } from "@/hooks/useDelegatedWork";
 import { useResearchAfterScan } from "@/hooks/useResearchAfterScan";
 import { useScanRecords } from "@/hooks/useScanRecords";
 import { PAUSED_WORDS } from "@/lib/afterScanWords";
 import type { DelegatedWorkItem } from "@/lib/api";
+import { albumsText, notConfirmedOf, totalOf } from "@/lib/automationWords";
+import type { AutomationRun } from "@/lib/types";
 import { wasOwnCancel } from "@/lib/ownCancels";
 import { counted } from "@/lib/researchWords";
 
@@ -74,6 +77,32 @@ function useAfterScanNews(say: (text: string) => void) {
   }
 }
 
+/**
+ * What the automation rule says for itself (spec 020): a run that ends or is
+ * paused, and a list that waits for approval. The first read is only
+ * remembered, so a reload says nothing.
+ */
+function useAutomationNews(say: (text: string) => void) {
+  const data = useAutomationRuns().data;
+  const [seen, setSeen] = useState<{ data: unknown; states: Map<string, string> } | null>(null);
+  if (!data || !Array.isArray(data.runs) || data === seen?.data) return;
+  const key = (r: AutomationRun) => (r.waiting === "paused" ? "paused" : r.state);
+  setSeen({ data, states: new Map(data.runs.map((r) => [r.id, key(r)])) });
+  if (!seen) return;
+  for (const r of data.runs) {
+    const before = seen.states.get(r.id);
+    if (before === key(r)) continue;
+    const { confirmed, wouldConfirm, pending } = r.counts;
+    if (key(r) === "done" && totalOf(r.counts) > 0) {
+      say(`The automation rule finished: ${albumsText(confirmed)} confirmed, ${notConfirmedOf(r.counts)} not confirmed.`);
+    } else if (key(r) === "paused" && pending > 0) {
+      say(`The automation rule is paused: ${albumsText(confirmed)} confirmed so far.`);
+    } else if (key(r) === "awaiting_approval") {
+      say(`Run now is ready to approve: ${albumsText(wouldConfirm)} would be confirmed.`);
+    }
+  }
+}
+
 export default function WorkAnnouncer() {
   const { data } = useDelegatedWork();
   const { pathname } = useLocation();
@@ -82,6 +111,7 @@ export default function WorkAnnouncer() {
   // region, unchanged, would say nothing.
   const [said, setSaid] = useState({ n: 0, text: "" });
   useAfterScanNews((text) => setSaid((s) => ({ n: s.n + 1, text })));
+  useAutomationNews((text) => setSaid((s) => ({ n: s.n + 1, text })));
 
   if (Array.isArray(data) && data !== seen?.data) {
     setSeen({ data, states: new Map(data.map((i) => [i.workId, stateOf(i)])) });

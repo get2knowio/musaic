@@ -160,6 +160,7 @@ export function useScanStatus(input: {
           needReview,
           research,
           researchWaiting,
+          automation: summary.data?.automation,
         }
       : null;
   const shown = shownStatus({

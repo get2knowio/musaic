@@ -1456,3 +1456,202 @@ fn two_different_choices_clear_the_release_and_the_mark() {
     assert_eq!(r.release_group.as_deref(), Some("rg"));
     assert_eq!(choice_of(&t), ["NULL|0"]);
 }
+
+// ---------------- confirmations and decisions (spec 020) ----------------
+
+/// What a rule's write leaves on an album.
+fn ruled(t: &T, album: &str, release: &str) {
+    t.c()
+        .execute(
+            "UPDATE albums SET mb_release_group_mbid = 'rg', mb_release_mbid = ?2, \
+             mb_anchor_chosen = 1 WHERE id = ?1",
+            [album, release],
+        )
+        .unwrap();
+    t.c()
+        .execute(
+            "INSERT INTO release_confirmations (album_id, release_mbid, release_group_mbid, \
+             confirmed_by, rule_id, evidence_digest, decision_id, confirmed_at) \
+             VALUES (?1, ?2, 'rg', 'rule', 'rule@1', 'digest', 'decision', 't')",
+            [album, release],
+        )
+        .unwrap();
+}
+
+fn chose(t: &T, album: &str, release: &str) {
+    musaic_db::mb_anchor::set_chosen_mb_anchor(t.c(), album, "rg", release, "t").unwrap();
+}
+
+fn confirmations(t: &T) -> Vec<String> {
+    t.rows(
+        "SELECT album_id, release_mbid, confirmed_by FROM release_confirmations ORDER BY album_id",
+    )
+}
+
+fn merge(t: &T, from: &[&str]) -> MergeReport {
+    let from = ids(from);
+    let report = merge_album_rows(t.c(), &req(&from, "t")).unwrap();
+    t.assert_foreign_keys_hold();
+    report
+}
+
+#[test]
+fn a_merge_keeps_the_confirmation_of_the_release_it_keeps() {
+    for confirmed_by_rule in [false, true] {
+        let t = T::new();
+        t.album("t").album("x");
+        t.anchor("t", "rg", Some("rel"), 90);
+        if confirmed_by_rule {
+            ruled(&t, "x", "rel");
+        } else {
+            chose(&t, "x", "rel");
+        }
+        merge(&t, &["x"]);
+        let who = if confirmed_by_rule {
+            "rule"
+        } else {
+            "collector"
+        };
+        assert_eq!(confirmations(&t), [format!("'t'|'rel'|'{who}'")]);
+        assert_eq!(
+            t.rows("SELECT mb_release_mbid, mb_anchor_chosen FROM albums"),
+            ["'rel'|1"]
+        );
+    }
+}
+
+#[test]
+fn the_collectors_row_wins_over_a_rules_for_one_release() {
+    for collectors in ["t", "x"] {
+        let t = T::new();
+        t.album("t").album("x");
+        let rules = if collectors == "t" { "x" } else { "t" };
+        chose(&t, collectors, "rel");
+        ruled(&t, rules, "rel");
+        merge(&t, &["x"]);
+        assert_eq!(confirmations(&t), ["'t'|'rel'|'collector'"], "{collectors}");
+    }
+}
+
+#[test]
+fn the_collectors_choice_beats_a_rules_other_release() {
+    let t = T::new();
+    t.album("t").album("x").album("y");
+    ruled(&t, "t", "rel-rule");
+    chose(&t, "x", "rel-collector");
+    // A mark without a row is the collector's too.
+    t.c()
+        .execute(
+            "UPDATE albums SET mb_release_group_mbid = 'rg', mb_release_mbid = 'rel-collector', \
+             mb_anchor_chosen = 1 WHERE id = 'y'",
+            [],
+        )
+        .unwrap();
+    let report = merge(&t, &["x", "y"]);
+    assert!(!report.release_cleared);
+    assert_eq!(report.release.as_deref(), Some("rel-collector"));
+    assert_eq!(confirmations(&t), ["'t'|'rel-collector'|'collector'"]);
+}
+
+#[test]
+fn two_releases_the_collector_chose_leave_no_confirmation() {
+    let t = T::new();
+    t.album("t").album("x").album("y");
+    chose(&t, "t", "rel-a");
+    chose(&t, "x", "rel-b");
+    ruled(&t, "y", "rel-a");
+    let report = merge(&t, &["x", "y"]);
+    assert!(report.release_cleared);
+    assert!(confirmations(&t).is_empty());
+    assert_eq!(
+        t.rows("SELECT mb_release_mbid, mb_anchor_chosen FROM albums"),
+        ["NULL|0"]
+    );
+}
+
+#[test]
+fn two_discs_decided_in_one_run_become_one_decision() {
+    use musaic_db::automation_runs::{self as runs, Decision, Outcome, RunState};
+    let t = T::new();
+    t.album("t").album("x").album("y");
+    let run = |scope: &str| {
+        let id = runs::insert_run_now(t.c(), scope, "consent", "rule@1", LIB, NOW).unwrap();
+        runs::set_state(t.c(), &id, RunState::Running, None, NOW).unwrap();
+        id
+    };
+    let (first, second) = (run("library"), run("albums"));
+    let decide = |run: &str, album: &str, outcome| {
+        let d = Decision {
+            outcome,
+            reason: None,
+            release_mbid: None,
+            release_group_mbid: None,
+            evidence: None,
+            inputs_digest: None,
+        };
+        assert!(runs::decide(t.c(), run, album, &d, NOW).unwrap());
+    };
+    decide(&first, "t", Outcome::NotUnique);
+    decide(&first, "x", Outcome::Confirmed);
+    decide(&first, "y", Outcome::NoFit);
+    decide(&second, "y", Outcome::Incomplete);
+    merge(&t, &["x", "y"]);
+    let of = |run: &str| {
+        t.rows(&format!(
+            "SELECT album_id, outcome FROM automation_decisions WHERE run_id = '{run}'"
+        ))
+    };
+    assert_eq!(of(&first), ["'t'|'confirmed'"]);
+    assert_eq!(of(&second), ["'t'|'incomplete'"]);
+}
+
+/// Spec 020: the run listed the merged albums, not the survivor, so what it
+/// had not decided about them ends as `gone` and nothing is owed about the
+/// survivor on their account. What was decided stays as history.
+#[test]
+fn a_merged_albums_undecided_decisions_end_as_gone() {
+    use musaic_db::automation_runs::{self as runs, Decision, Outcome, RunState};
+    let t = T::new();
+    t.album("t").album("x").album("y").album("z");
+    let run = |scope: &str| {
+        let id = runs::insert_run_now(t.c(), scope, "consent", "rule@1", LIB, NOW).unwrap();
+        runs::set_state(t.c(), &id, RunState::Running, None, NOW).unwrap();
+        id
+    };
+    let named = |album: &str| (album.to_string(), format!("{album} title"), "A".to_string());
+    // The survivor is not listed by the first run and is by the second.
+    let (first, second) = (run("library"), run("albums"));
+    runs::add_albums(t.c(), &first, &[named("x"), named("y"), named("z")]).unwrap();
+    runs::add_albums(t.c(), &second, &[named("t"), named("x")]).unwrap();
+    let d = |outcome| Decision {
+        outcome,
+        reason: None,
+        release_mbid: None,
+        release_group_mbid: None,
+        evidence: None,
+        inputs_digest: None,
+    };
+    assert!(runs::decide(t.c(), &first, "y", &d(Outcome::WouldConfirm), NOW).unwrap());
+    assert!(runs::decide(t.c(), &first, "z", &d(Outcome::NoFit), NOW).unwrap());
+    merge(&t, &["x", "y", "z"]);
+    let of = |run: &str| {
+        t.rows(&format!(
+            "SELECT album_id, title, outcome, decided_at IS NOT NULL FROM automation_decisions \
+             WHERE run_id = '{run}' ORDER BY title"
+        ))
+    };
+    assert_eq!(
+        of(&first),
+        [
+            "NULL|'x title'|'gone'|1",
+            "NULL|'y title'|'gone'|1",
+            // Decided: it is the survivor's history now.
+            "'t'|'z title'|'no_fit'|1",
+        ]
+    );
+    // The survivor keeps its own place in the run, still to be decided.
+    assert_eq!(
+        of(&second),
+        ["'t'|'t title'|NULL|0", "NULL|'x title'|'gone'|1"]
+    );
+}

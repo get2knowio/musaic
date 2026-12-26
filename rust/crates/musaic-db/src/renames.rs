@@ -34,7 +34,7 @@ pub struct DirMigration {
 /// that refers to the album by id, in one transaction with foreign keys
 /// deferred to COMMIT.
 ///
-/// Tables holding an album id (schema v28). This is the one inventory: a
+/// Tables holding an album id (schema v30). This is the one inventory: a
 /// table added later that refers to albums by id belongs here, in
 /// [`ALBUM_ID_HOLDERS`], and in the merge column with a decision.
 ///
@@ -51,6 +51,8 @@ pub struct DirMigration {
 /// | agent_changes (v21) | no (plain column; the after-image's `albumId` too) | yes, both | repointed, both |
 /// | local_attempts (v26) | yes, ON UPDATE / DELETE CASCADE | by the cascade | deleted for every member and the survivor |
 /// | scan_commit_albums (v28) | yes, ON UPDATE / DELETE CASCADE | by the cascade | repointed, one row per scan ([`crate::scan_commits::move_to_survivor`]) |
+/// | release_confirmations (v30) | yes, ON UPDATE / DELETE CASCADE | by the cascade | the row of the release the merge keeps, the collector's before a rule's |
+/// | automation_decisions (v30) | yes, ON UPDATE CASCADE, DELETE SET NULL | by the cascade | repointed, one per run ([`crate::automation_runs`]) |
 /// | check_inputs (v19) | no | no: the new id has no inputs, so the sweep checks it again, and prunes the old id's rows | deleted for every member and the survivor |
 /// | check_runs.scope | no (JSON text of ids) | no: a historical record of what a run covered | no, for the same reason |
 ///
@@ -177,13 +179,15 @@ pub(crate) fn moved_research(conn: &Connection, old_id: &str, new_id: &str) -> R
 /// Every table besides `albums` that refers to an album by id. A row in one
 /// of them under an id no album has is left over from an album that was
 /// removed; moving another album onto that id would merge the two.
-pub const ALBUM_ID_HOLDERS: [&str; 12] = [
+pub const ALBUM_ID_HOLDERS: [&str; 14] = [
     "track_fingerprints",
     "track_tags",
     "album_blocked_mb_release_groups",
     "fingerprint_rejects",
     "local_attempts",
     "scan_commit_albums",
+    "release_confirmations",
+    "automation_decisions",
     "check_findings",
     "delegated_work",
     "research_history",

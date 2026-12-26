@@ -51,6 +51,8 @@ macro_rules! stored {
     };
 }
 
+pub(crate) use stored;
+
 stored!(State {
     Owed = "owed",
     Done = "done",

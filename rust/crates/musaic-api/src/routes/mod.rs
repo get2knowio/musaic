@@ -1,6 +1,7 @@
 pub mod agent;
 pub mod album_saves;
 pub mod analyze;
+pub mod automation;
 pub mod batches;
 pub mod checks;
 pub mod editions;

@@ -265,7 +265,7 @@ fn titles_differ(a: &Option<String>, b: &Option<String>) -> Option<bool> {
 }
 
 /// File minus track in ms, and whether that is outside the tolerance.
-fn duration_diff(file: Option<f64>, track: Option<i64>) -> Option<(i64, bool)> {
+pub(crate) fn duration_diff(file: Option<f64>, track: Option<i64>) -> Option<(i64, bool)> {
     let f = (file.filter(|d| *d > 0.0)? * 1000.0).round() as i64;
     let t = track.filter(|l| *l > 0)?;
     let diff = f - t;

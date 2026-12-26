@@ -1,6 +1,6 @@
 /** US2 and US3: exactly what choosing an edition would change. */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 
 import { change, HELD, held, json, open, plan, PREVIEW, serve, type Sent } from "@/test/editions";
 import type { PlanChange } from "@/lib/types";
@@ -190,5 +190,34 @@ describe("the preview of changes", () => {
     await waitFor(() => {
       for (const box of screen.getAllByRole("checkbox")) expect(box).toBeChecked();
     });
+  });
+
+  const ticksAcross = async (from: string, to: string) => {
+    let mode = from;
+    serve({
+      "GET /api/settings": () => ({ cleanup_mode: mode }),
+      [HELD]: held(),
+      [PREVIEW]: () => plan("r1", [MATCH, TITLE, COVER].map((c) => ({ ...c, ticked: true }))),
+    });
+    const view = open();
+    await choose();
+    const cover = await screen.findByRole("checkbox", { name: /artwork/i });
+    fireEvent.click(cover);
+    await waitFor(() => expect(cover).not.toBeChecked());
+    mode = to;
+    await view.qc.refetchQueries({ queryKey: ["settings"] });
+    await act(() => new Promise<void>((done) => setTimeout(done, 20)));
+    return screen.getByRole("status", { name: "Comparison status" });
+  };
+
+  it("Assisted to Intelligent automation keeps the ticks and says nothing", async () => {
+    const status = await ticksAcross("assisted", "intelligent");
+    expect(status).not.toHaveTextContent(/cleanup mode/i);
+    expect(screen.getByRole("checkbox", { name: /artwork/i })).not.toBeChecked();
+  });
+
+  it("Intelligent automation to Manual still clears them", async () => {
+    const status = await ticksAcross("intelligent", "manual");
+    await waitFor(() => expect(status).toHaveTextContent("Cleanup mode is now Manual. Your ticks were cleared."));
   });
 });

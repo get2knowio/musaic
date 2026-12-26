@@ -203,14 +203,17 @@ pub(crate) fn insert(tx: &Connection, new: &NewRecord<'_>) -> Result<(ScanId, Co
 
 /// Keep the library's newest record and the [`KEPT_LISTING_RECORDS`] newest
 /// whose scan listed an album, so the scan at every launch, which usually
-/// finds nothing, never pushes out one that found something.
+/// finds nothing, never pushes out one that found something. A record the
+/// rule has not finished with is kept too, however long it waits.
 fn trim(tx: &Connection, library_path: &str) -> Result<()> {
     tx.execute(
         "DELETE FROM scan_commits WHERE library_path = ?1 \
          AND seq <> (SELECT MAX(seq) FROM scan_commits WHERE library_path = ?1) \
          AND seq NOT IN (SELECT seq FROM scan_commits WHERE library_path = ?1 \
              AND new_count + changed_count + returned_count + missing_count > 0 \
-             ORDER BY seq DESC LIMIT ?2)",
+             ORDER BY seq DESC LIMIT ?2) \
+         AND id NOT IN (SELECT scan_id FROM automation_runs \
+             WHERE scan_id IS NOT NULL AND state IN ('owed','running'))",
         params![library_path, KEPT_LISTING_RECORDS as i64],
     )?;
     Ok(())
