@@ -16,6 +16,7 @@ import ScanStatus, { useScanStatus } from "@/components/ScanStatus";
 import { noteChecksFinished, noteScanEvent, resetScanActivity } from "@/lib/scanActivity";
 import { resetScanSession } from "@/lib/scanSession";
 import { installScanServer, scanPosts, starts, type ScanServer } from "@/test/scanServer";
+import { coverRun, scanCovers } from "@/test/covers";
 import type { ScanEvent, ScanRecordInfo, ScanSummaryResponse } from "@/lib/types";
 import type { ReviewSnapshot } from "@/lib/reviewSnapshot";
 import { albumRow, findingItem, snapshot } from "@/test/reviewSnapshot";
@@ -470,5 +471,19 @@ describe("ScanStatus with the scan's record", () => {
     await act(async () => release());
     await waitFor(() => expect(region()).toHaveTextContent("2 new albums · 1 needs review · 1 changed"));
     await waitFor(() => expect(announcer()).toHaveTextContent("1 needs review · 1 changed"));
+  });
+});
+
+describe("the covers list of a scan (spec 021)", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("is offered from the status and opens the list", async () => {
+    serveRecords(() => summaryOf({ coverRule: scanCovers() }));
+    const view = mountWithFinding();
+    await act(async () => void view.client.setQueryData(["cover-runs"], { runs: [coverRun()] }));
+    const button = await screen.findByRole("button", { name: "Review the covers list…" });
+    expect(region()).toHaveTextContent(/ready for a cover/);
+    fireEvent.click(button);
+    expect(await screen.findByRole("dialog")).toHaveTextContent("After a scan");
   });
 });

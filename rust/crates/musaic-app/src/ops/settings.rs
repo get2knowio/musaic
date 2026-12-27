@@ -79,6 +79,12 @@ impl Settings<'_> {
         })?;
         let _guard = self.app.gate().begin_work()?;
         let conn = self.conn()?;
+        // Choosing Manual lapses the cover rule's consent before the mode is
+        // stored, and again after it, for one given in between. Its lock is
+        // never held together with the automation rule's.
+        if mode == CleanupMode::Manual {
+            crate::covers::lapse_for_mode(self.app)?;
+        }
         // Leaving Intelligent automation lapses its consent before the mode
         // is stored, under the lock activation takes: a stop between the two
         // never leaves a consent that would count again later.
@@ -103,6 +109,7 @@ impl Settings<'_> {
             crate::automation::publish_change(self.app);
         }
         if mode == CleanupMode::Manual {
+            crate::covers::lapse_for_mode(self.app)?;
             self.app.0.batches.clear();
         }
         self.app.bus().publish(&Event::SettingsChanged {

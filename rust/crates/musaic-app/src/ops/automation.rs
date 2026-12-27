@@ -352,6 +352,7 @@ impl Automation<'_> {
         let held = crate::app::held(
             &musaic_services::multi_disc_convert::log_dir(app.config_dir()),
             &app.0.saves,
+            &app.0.cover_store,
             Some(&library),
         );
         let albums =
@@ -430,7 +431,10 @@ impl Automation<'_> {
         self.status()
     }
 
-    /// Change the consent under its lock, if it counts as `from` now.
+    /// Change the consent under its lock, if it counts as `from` now. While a
+    /// restore has the database that cannot be told, and the change does not
+    /// wait for it: the file alone decides, and whoever acts on the consent
+    /// compares it with the database again.
     fn change(
         &self,
         from: Consented,
@@ -439,9 +443,14 @@ impl Automation<'_> {
     ) -> Result<Status, OpError> {
         let app = self.app;
         {
+            // Taken before the consent lock, and never waited for.
+            let db = app.database_now();
             let _lock = app.0.automation.lock();
-            let (_, status) = effective(app, app.library_dir().as_deref())?;
-            if status != from || !change(app.config_dir()).map_err(internal)? {
+            let holds = match db {
+                Some(_) => effective(app, app.library_dir().as_deref())?.1 == from,
+                None => true,
+            };
+            if !holds || !change(app.config_dir()).map_err(internal)? {
                 return Err(refused(refusal.0, refusal.1));
             }
         }

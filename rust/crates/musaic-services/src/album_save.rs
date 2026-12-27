@@ -1280,25 +1280,45 @@ pub(crate) fn listed(dir: &Path, name: &str) -> String {
         .map_or_else(|| name.to_string(), |n| n.to_string_lossy().into_owned())
 }
 
-/// Scan the album's folder again and store what it holds. A folder that cannot
-/// be read now leaves the row as it is: only a scan says an album is Missing.
+/// [`refresh_album_row`] for the save in hand.
 pub(crate) fn refresh_row(
     env: &mut SaveEnv<'_>,
     album_id: &str,
     dir: &Path,
 ) -> Result<(), OpError> {
-    let Some(fresh) = musaic_scan::scan_album(dir, env.track_order) else {
+    let now = (env.now)();
+    refresh_album_row(
+        env.conn,
+        env.library_dir,
+        env.track_order,
+        &now,
+        album_id,
+        dir,
+    )
+}
+
+/// Scan the album's folder again and store what it holds. A folder that cannot
+/// be read now leaves the row as it is: only a scan says an album is Missing.
+pub(crate) fn refresh_album_row(
+    conn: &mut Connection,
+    library_dir: Option<&str>,
+    track_order: TrackOrder,
+    now: &str,
+    album_id: &str,
+    dir: &Path,
+) -> Result<(), OpError> {
+    let Some(fresh) = musaic_scan::scan_album(dir, track_order) else {
         musaic_log::warning(
             LOG,
             &format!("Album {album_id} could not be read again after a save"),
         );
         return Ok(());
     };
-    if let Some(lib) = env.library_dir.filter(|l| !l.is_empty()) {
+    if let Some(lib) = library_dir.filter(|l| !l.is_empty()) {
         let lib = musaic_scan::py_resolve(Path::new(lib))
             .to_string_lossy()
             .into_owned();
-        musaic_db::albums::upsert_album(env.conn, &lib, &(env.now)(), &fresh)?;
+        musaic_db::albums::upsert_album(conn, &lib, now, &fresh)?;
     }
     Ok(())
 }

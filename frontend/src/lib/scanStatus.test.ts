@@ -8,6 +8,7 @@ import { shownStatus, type ScanFound, type ScanStatusInput } from "@/lib/scanSta
 import { IDLE_SCAN, type ScanActivity } from "@/lib/scanActivity";
 import { scanAutomation } from "@/test/automation";
 import { research } from "@/test/researchAfterScan";
+import { scanCovers } from "@/test/covers";
 
 const record = (r: Partial<ScanActivity>): ScanActivity => ({ ...IDLE_SCAN, endedAt: 100, ...r });
 
@@ -356,5 +357,47 @@ describe("the sentence about the automation rule after the scan (spec 020)", () 
 
   it("says nothing without a run", () => {
     expect(detail({ automation: null })).not.toMatch(/automation/i);
+  });
+});
+
+describe("the cover rule in the scan's sentence", () => {
+  const found = (covers: ScanFound["covers"]): ScanFound => ({
+    scan: {
+      id: "s1",
+      committedAt: "2030-01-02T10:00:00Z",
+      firstScan: false,
+      albumCount: 6,
+      counts: { new: 6, changed: 0, missing: 0, returned: 0 },
+    },
+    latestId: "s1",
+    state: "final",
+    unfinished: [],
+    needReview: 5,
+    covers,
+  });
+  const shown = (covers: ScanFound["covers"]) => shownStatus(input({ found: found(covers), albumCount: 6 }));
+
+  it("says a list is ready, and offers it", () => {
+    const s = shown(scanCovers());
+    expect(s.detail).toContain(
+      "1 new album is ready for a cover and 5 were left out. Nothing is written until you approve the list.",
+    );
+    expect(s.coverList).toBe("c1");
+  });
+
+  it("says when none is eligible, and offers no list", () => {
+    const s = shown(scanCovers({ state: "done", eligible: 0, leftOut: 6 }));
+    expect(s.detail).toContain("No new album was ready for a cover; 6 were left out.");
+    expect(s.coverList).toBeNull();
+  });
+
+  it.each(["owed", "evaluating"] as const)("says a list is being prepared (%s)", (state) => {
+    const s = shown(scanCovers({ state, eligible: 0, leftOut: 0 }));
+    expect(s.detail).toContain("Preparing a list of the new albums that could get a cover.");
+    expect(s.coverList).toBeNull();
+  });
+
+  it("says nothing without a run", () => {
+    expect(shown(null).detail ?? "").not.toMatch(/cover/i);
   });
 });

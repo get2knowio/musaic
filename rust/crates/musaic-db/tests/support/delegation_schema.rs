@@ -185,3 +185,23 @@ pub const V30_OBJECTS: &[(&str, &str, &str)] = &[
         "automation_decisions",
     ),
 ];
+
+/// The v31 objects in `sqlite_master` order, after [`V30_OBJECTS`].
+#[allow(dead_code)]
+pub const V31_OBJECTS: &[(&str, &str, &str)] = &[
+    ("table", "cover_runs", "cover_runs"),
+    ("index", "sqlite_autoindex_cover_runs_1", "cover_runs"),
+    ("index", "sqlite_autoindex_cover_runs_2", "cover_runs"),
+    ("table", "cover_run_albums", "cover_run_albums"),
+    (
+        "index",
+        "sqlite_autoindex_cover_run_albums_1",
+        "cover_run_albums",
+    ),
+    (
+        "index",
+        "sqlite_autoindex_cover_run_albums_2",
+        "cover_run_albums",
+    ),
+    ("index", "cover_run_albums_album", "cover_run_albums"),
+];

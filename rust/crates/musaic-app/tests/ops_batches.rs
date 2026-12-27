@@ -1588,3 +1588,34 @@ fn stop_is_obeyed_while_a_run_waits_for_a_scan() {
         BTreeMap::from([(MemberOutcome::Saved, 1), (MemberOutcome::NotReached, 3)])
     );
 }
+
+#[test]
+fn a_reviewed_batch_is_the_same_in_every_state() {
+    let mut first = None;
+    for state in ["off", "active", "paused"] {
+        let w = world();
+        if state != "off" {
+            let ops = w.app.ops();
+            let rule = ops.cover_rule();
+            let digest = rule.preview().unwrap().digest;
+            when_free(|| rule.activate(&digest));
+            if state == "paused" {
+                rule.pause().unwrap();
+            }
+        }
+        let page = w.all();
+        let approved = w
+            .approve(&page.id, "batch-key-0001", &page.totals.digest)
+            .unwrap();
+        assert_eq!(w.ended(&approved.batch_id).run.state, BatchState::Finished);
+        let written: BTreeMap<String, Vec<u8>> = w
+            .files()
+            .into_iter()
+            .map(|(name, (bytes, _))| (name, bytes))
+            .collect();
+        match &first {
+            None => first = Some(written),
+            Some(off) => assert!(off == &written, "{state} wrote otherwise"),
+        }
+    }
+}

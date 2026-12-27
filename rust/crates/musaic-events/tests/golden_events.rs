@@ -188,6 +188,7 @@ const ADDED_KINDS: &[EventKind] = &[
     EventKind::AlbumBatchChanged,
     EventKind::ScanResearchChanged,
     EventKind::AutomationChanged,
+    EventKind::CoverRuleChanged,
 ];
 
 /// Deliberate addition (issue #187): the background check sweep's

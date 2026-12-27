@@ -161,6 +161,14 @@ impl AppStateBuilder {
     pub fn dispatch_hook(self, hook: musaic_app::app::DispatchHook) -> Self {
         self.with(|b| b.dispatch_hook(hook))
     }
+    /// [`AppBuilder::cover_hook`].
+    pub fn cover_hook(self, hook: musaic_app::app::CoverHook) -> Self {
+        self.with(|b| b.cover_hook(hook))
+    }
+    /// [`AppBuilder::free_space`].
+    pub fn free_space(self, probe: musaic_app::app::FreeSpace) -> Self {
+        self.with(|b| b.free_space(probe))
+    }
 
     /// [`AppBuilder::on_scan_album`].
     pub fn on_scan_album(self, hook: musaic_services::scan::AlbumHook) -> Self {

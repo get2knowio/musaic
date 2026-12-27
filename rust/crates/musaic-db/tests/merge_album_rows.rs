@@ -1655,3 +1655,58 @@ fn a_merged_albums_undecided_decisions_end_as_gone() {
         ["'t'|'t title'|NULL|0", "NULL|'x title'|'gone'|1"]
     );
 }
+
+/// Spec 021: a list waited for the merged albums, not for the survivor.
+#[test]
+fn a_merged_album_on_a_waiting_list_ends_as_gone() {
+    use musaic_db::cover_runs::{self as runs, RunState};
+    let t = T::new();
+    t.album("t").album("x").album("y");
+    let run = runs::insert_asked(t.c(), "library", "consent", LIB, NOW)
+        .unwrap()
+        .unwrap();
+    runs::set_state(t.c(), &run, RunState::Evaluating, None, NOW).unwrap();
+    runs::add_albums(t.c(), &run, &["t", "x"]).unwrap();
+    runs::set_state(t.c(), &run, RunState::AwaitingApproval, None, NOW).unwrap();
+    merge(&t, &["x", "y"]);
+    assert_eq!(
+        t.rows(&format!(
+            "SELECT album_id, outcome, decided_at IS NOT NULL FROM cover_run_albums \
+             WHERE run_id = '{run}' ORDER BY position"
+        )),
+        ["'t'|NULL|0", "NULL|'gone'|1"]
+    );
+}
+
+/// Two discs one run wrote: the survivor's row keeps its place and the other
+/// stays in the history with no album. The run's record names both.
+#[test]
+fn two_written_albums_of_one_run_keep_their_history() {
+    use musaic_db::cover_runs::{self as runs, Answer, Outcome, RunState};
+    let t = T::new();
+    t.album("t").album("x").album("y");
+    let run = runs::insert_asked(t.c(), "library", "consent", LIB, NOW)
+        .unwrap()
+        .unwrap();
+    runs::add_albums(t.c(), &run, &["y", "x"]).unwrap();
+    runs::set_state(t.c(), &run, RunState::Running, None, NOW).unwrap();
+    for album in ["x", "y"] {
+        let answer = Answer {
+            outcome: Outcome::Written,
+            reason: None,
+            release_mbid: None,
+            image_sha256: None,
+            facts: None,
+        };
+        assert!(runs::answer(t.c(), &run, album, &answer, NOW).unwrap());
+    }
+    merge(&t, &["x", "y"]);
+    assert_eq!(
+        t.rows(&format!(
+            "SELECT album_id, outcome FROM cover_run_albums \
+             WHERE run_id = '{run}' ORDER BY album_id IS NULL"
+        )),
+        ["'t'|'written'", "NULL|'written'"]
+    );
+    assert_eq!(runs::counts(t.c(), &run).unwrap().written, 2);
+}

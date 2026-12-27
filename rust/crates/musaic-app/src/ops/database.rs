@@ -64,6 +64,7 @@ impl Database<'_> {
         self.app.0.batches.clear();
         crate::research_after_scan::check(self.app);
         crate::automation::check(self.app);
+        crate::covers::check(self.app);
     }
 
     fn restore_with(

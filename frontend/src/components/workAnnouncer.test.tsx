@@ -6,6 +6,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import WorkAnnouncer from "@/components/WorkAnnouncer";
 import { counts, run } from "@/test/automation";
+import { coverCounts, coverRun, coverStatus } from "@/test/covers";
 import type { AutomationRun } from "@/lib/types";
 import { noteOwnCancel, resetOwnCancels } from "@/lib/ownCancels";
 import type { DelegatedWorkItem } from "@/lib/api";
@@ -219,5 +220,74 @@ describe("announcing changes of research", () => {
     noteOwnCancel("b");
     await view.read([item(1, { state: "cancelled", endReason: "cancelled", waitingForAgent: false })]);
     expect(said().textContent).toBe("");
+  });
+});
+
+describe("announcing the cover rule's runs (spec 021)", () => {
+  function view(state = "active") {
+    const v = open([]);
+    const set = async (key: string, data: unknown) => {
+      await act(async () => {
+        v.qc.setQueryData([key], data);
+        await new Promise((done) => setTimeout(done, 5));
+      });
+    };
+    const writing = coverRun({ state: "running", counts: coverCounts({ eligible: 2, written: 1 }) });
+    return {
+      ...v,
+      writing,
+      runs: (runs: unknown[]) => set("cover-runs", { runs }),
+      status: (s: string) => set("cover-rule", coverStatus({ state: s as never })),
+      start: async () => {
+        await act(() => new Promise<void>((done) => setTimeout(done, 20)));
+        await set("cover-rule", coverStatus({ state: state as never }));
+        await set("cover-runs", { runs: [writing] });
+      },
+    };
+  }
+  const heard = () => said().textContent;
+
+  it("says a finished run once, with its counts", async () => {
+    const v = view();
+    await v.start();
+    expect(heard()).toBe("");
+    const done = coverRun({ state: "done", counts: coverCounts({ written: 2, leftOut: 1 }) });
+    await v.runs([done]);
+    expect(heard()).toBe("The cover run finished: 2 albums written, 1 left out.");
+    const line = said().firstChild;
+    await v.runs([{ ...done }]);
+    expect(said().firstChild).toBe(line);
+    expect(document.activeElement).toBe(v.elsewhere);
+  });
+
+  it("says a pause once", async () => {
+    const v = view();
+    await v.start();
+    await v.status("paused");
+    expect(heard()).toBe("The cover run is paused: 1 album written so far.");
+    const line = said().firstChild;
+    await v.runs([{ ...v.writing }]);
+    expect(said().firstChild).toBe(line);
+  });
+
+  it("says an interrupted run", async () => {
+    const v = view();
+    await v.start();
+    await v.runs([coverRun({ state: "interrupted", counts: coverCounts({ written: 1, leftOut: 2 }) })]);
+    expect(heard()).toBe("The cover run was interrupted: 1 album written.");
+  });
+
+  it("says nothing on a reload: the first read is only remembered", async () => {
+    const v = view("paused");
+    await v.start();
+    expect(heard()).toBe("");
+  });
+
+  it("says a list that waits for approval", async () => {
+    const v = view();
+    await v.start();
+    await v.runs([v.writing, coverRun({ id: "c2", state: "evaluating", counts: coverCounts({ pending: 2 }) })]);
+    await v.runs([v.writing, coverRun({ id: "c2", counts: coverCounts({ eligible: 2 }) })]);
+    expect(heard()).toBe("A covers list is ready to approve: 2 albums.");
   });
 });

@@ -443,6 +443,9 @@ pub fn merge_album_rows(conn: &Connection, req: &MergeRequest<'_>) -> Result<Mer
 /// * `automation_decisions`: an undecided one of a from-album ends as `gone`
 ///   and keeps no album; a decided one becomes the survivor's history
 ///   ([`crate::automation_runs`]).
+/// * `cover_run_albums`: a from-album's row that was not written ends as `gone`
+///   and keeps no album; one that records a write becomes the survivor's
+///   history ([`crate::cover_runs`]).
 /// * `check_runs.scope`: left alone, a record of what a past run covered.
 /// * `albums`: the from rows are deleted (their per-file rows and
 ///   blocklist rows are gone or copied by then; the cascades find nothing
@@ -723,6 +726,7 @@ pub fn merge_album_rows_tx(tx: &Transaction<'_>, req: &MergeRequest<'_>) -> Resu
     for id in &ids {
         scan_albums += crate::scan_commits::move_to_survivor(tx, id, into_id)?;
         crate::automation_runs::move_to_survivor(tx, id, into_id, req.now)?;
+        crate::cover_runs::move_to_survivor(tx, id, into_id, req.now)?;
     }
     for m in &members {
         crate::release_confirmations::delete(tx, &m.id)?;

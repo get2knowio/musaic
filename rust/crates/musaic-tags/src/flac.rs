@@ -77,7 +77,7 @@ impl Picture {
         })
     }
 
-    fn write(&self) -> Vec<u8> {
+    pub(crate) fn write(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(32 + self.mime.len() + self.desc.len() + self.data.len());
         out.extend_from_slice(&self.kind.to_be_bytes());
         out.extend_from_slice(&(self.mime.len() as u32).to_be_bytes());
@@ -597,7 +597,7 @@ impl FlacFile {
 
 /// The empty temporary file the rewritten FLAC goes into.
 #[cfg(not(windows))]
-fn create_replacement(_original: &Path, tmp: &Path) -> io::Result<File> {
+pub(crate) fn create_replacement(_original: &Path, tmp: &Path) -> io::Result<File> {
     OpenOptions::new().write(true).create_new(true).open(tmp)
 }
 
@@ -605,7 +605,7 @@ fn create_replacement(_original: &Path, tmp: &Path) -> io::Result<File> {
 /// data streams, file attributes and NTFS extended attributes, which std has
 /// no other way to reach), emptied. Costs one extra copy of the audio.
 #[cfg(windows)]
-fn create_replacement(original: &Path, tmp: &Path) -> io::Result<File> {
+pub(crate) fn create_replacement(original: &Path, tmp: &Path) -> io::Result<File> {
     fs::copy(original, tmp)?;
     let out = OpenOptions::new().write(true).open(tmp)?;
     out.set_len(0)?;

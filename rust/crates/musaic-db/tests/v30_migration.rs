@@ -50,7 +50,8 @@ fn dump(c: &Connection) -> Vec<String> {
          AND name <> 'schema_version' ORDER BY name",
     ) {
         let t = t.trim_matches('\'');
-        if NEW_TABLES.contains(&t) {
+        // The v31 tables came later.
+        if NEW_TABLES.contains(&t) || t.starts_with("cover_run") {
             continue;
         }
         let mut r = rows(c, &format!("SELECT * FROM \"{t}\""));
@@ -87,9 +88,8 @@ fn upgraded() -> (tempfile::TempDir, Db) {
 #[test]
 fn a_v29_library_gains_the_automation_tables() {
     let (t, db) = upgraded();
-    assert_eq!(SCHEMA_VERSION, 30);
     let c = db.connection();
-    assert_eq!(version(c), 30);
+    assert_eq!(version(c), SCHEMA_VERSION);
     assert_eq!(new_tables(c), 3);
     assert_eq!(rows(c, "SELECT COUNT(*) FROM automation_runs"), ["0"]);
     assert_eq!(rows(c, "SELECT COUNT(*) FROM automation_decisions"), ["0"]);
@@ -150,7 +150,7 @@ fn nothing_else_changes_row_for_row() {
         dump(&c)
     };
     let (db, _) = Db::open(&path).unwrap();
-    assert_eq!(version(db.connection()), 30);
+    assert_eq!(version(db.connection()), SCHEMA_VERSION);
     assert_eq!(dump(db.connection()), before);
 }
 

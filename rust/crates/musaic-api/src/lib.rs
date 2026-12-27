@@ -60,8 +60,8 @@ pub use state::{
 pub use work::WorkSnapshot;
 
 use routes::{
-    agent, album_saves, analyze, automation, batches, checks, editions, fixes, jobs, library,
-    preview, research, review, settings, system, tags,
+    agent, album_saves, analyze, automation, batches, checks, cover_rule, editions, fixes, jobs,
+    library, preview, research, review, settings, system, tags,
 };
 
 /// Python app routes registered as `501 Not Implemented` (method, path in the
@@ -277,6 +277,86 @@ pub const EXTRA_ROUTES: &[(&str, &str, &str)] = &[
         "POST",
         routes::automation::CANCEL_ROUTE,
         "end a list the collector asked for (spec 020); not a route of the Python app",
+    ),
+    (
+        "GET",
+        routes::cover_rule::STATUS_ROUTE,
+        "where the cover rule stands; writes nothing (spec 021); not a route of the Python app",
+    ),
+    (
+        "GET",
+        routes::cover_rule::PREVIEW_ROUTE,
+        "what activating the cover rule would cover; writes nothing (spec 021); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::cover_rule::ACTIVATE_ROUTE,
+        "agree to the cover rule as previewed (spec 021); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::cover_rule::PAUSE_ROUTE,
+        "pause the cover rule (spec 021); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::cover_rule::RESUME_ROUTE,
+        "resume a paused cover rule (spec 021); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::cover_rule::DEACTIVATE_ROUTE,
+        "withdraw the consent to the cover rule (spec 021); not a route of the Python app",
+    ),
+    (
+        "GET",
+        routes::cover_rule::RUNS_ROUTE,
+        "the cover rule's lists and runs; writes nothing (spec 021); not a route of the Python app",
+    ),
+    (
+        "GET",
+        routes::cover_rule::RUN_ROUTE,
+        "one list or run of the cover rule; writes nothing (spec 021); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::cover_rule::PREPARE_ROUTE,
+        "have a list of covers prepared; writes no library file (spec 021); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::cover_rule::APPROVE_ROUTE,
+        "write what a shown list of covers holds (spec 021); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::cover_rule::CANCEL_ROUTE,
+        "end a list of covers that was not approved (spec 021); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::cover_rule::STOP_ROUTE,
+        "stop a cover run before its next album (spec 021); not a route of the Python app",
+    ),
+    (
+        "GET",
+        routes::cover_rule::IMAGE_ROUTE,
+        "the kept image of a listed album (spec 021); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::cover_rule::KEEP_ROUTE,
+        "keep a partly done album as it is; writes no file (spec 021); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::cover_rule::RESTORE_ROUTE,
+        "put a written album back where nothing changed it since (spec 021); not a route of the Python app",
+    ),
+    (
+        "POST",
+        routes::cover_rule::DISCARD_ROUTE,
+        "remove the recovery information of a cover run (spec 021); not a route of the Python app",
     ),
     (
         "POST",
@@ -970,6 +1050,31 @@ fn routes() -> (Router<AppState>, Vec<RouteRow>) {
         .route(routes::automation::RUN_NOW_ROUTE, post(automation::run_now))
         .route(routes::automation::APPROVE_ROUTE, post(automation::approve))
         .route(routes::automation::CANCEL_ROUTE, post(automation::cancel))
+        .route(routes::cover_rule::STATUS_ROUTE, get(cover_rule::status))
+        .route(routes::cover_rule::PREVIEW_ROUTE, get(cover_rule::preview))
+        .route(
+            routes::cover_rule::ACTIVATE_ROUTE,
+            post(cover_rule::activate),
+        )
+        .route(routes::cover_rule::PAUSE_ROUTE, post(cover_rule::pause))
+        .route(routes::cover_rule::RESUME_ROUTE, post(cover_rule::resume))
+        .route(
+            routes::cover_rule::DEACTIVATE_ROUTE,
+            post(cover_rule::deactivate),
+        )
+        .route(routes::cover_rule::RUNS_ROUTE, get(cover_rule::runs))
+        .route(routes::cover_rule::RUN_ROUTE, get(cover_rule::run))
+        .route(routes::cover_rule::PREPARE_ROUTE, post(cover_rule::prepare))
+        .route(routes::cover_rule::APPROVE_ROUTE, post(cover_rule::approve))
+        .route(routes::cover_rule::CANCEL_ROUTE, post(cover_rule::cancel))
+        .route(routes::cover_rule::STOP_ROUTE, post(cover_rule::stop))
+        .route(routes::cover_rule::IMAGE_ROUTE, get(cover_rule::image))
+        .route(routes::cover_rule::KEEP_ROUTE, post(cover_rule::keep))
+        .route(routes::cover_rule::RESTORE_ROUTE, post(cover_rule::restore))
+        .route(
+            routes::cover_rule::DISCARD_ROUTE,
+            post(cover_rule::discard_recovery),
+        )
         .route(
             RESEARCH_GROUP_CANCEL_ROUTE,
             post(jobs::cancel_research_group),

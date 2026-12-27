@@ -77,3 +77,14 @@ by the ignored generator `make_v29_automation_fixture` in
 `crates/musaic-db/tests/make_job_fixtures.rs` while the build's schema was v29.
 Frozen: the v30 upgrade tests copy it, and nothing may regenerate it now that
 the schema is past v29.
+
+`v30-rules.db` is a synthetic database at schema v30: six albums under the
+made-up library path (no match; a chosen release confirmed by the collector, by
+the release rule and with no recorded confirmer; an undecided one; a Missing
+one), four scan records with their dispatches, a run of the release rule in
+each state each kind of run takes, a decision of every outcome, a research
+request in each of the eight states and one pairing. Made from `v16-empty.db`
+by the ignored generator `make_v30_cover_fixture` in
+`crates/musaic-db/tests/make_job_fixtures.rs` while the build's schema was v30.
+Frozen: the v31 upgrade tests copy it, and nothing may regenerate it now that
+the schema is past v30.

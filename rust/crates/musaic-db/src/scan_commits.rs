@@ -213,7 +213,9 @@ fn trim(tx: &Connection, library_path: &str) -> Result<()> {
              AND new_count + changed_count + returned_count + missing_count > 0 \
              ORDER BY seq DESC LIMIT ?2) \
          AND id NOT IN (SELECT scan_id FROM automation_runs \
-             WHERE scan_id IS NOT NULL AND state IN ('owed','running'))",
+             WHERE scan_id IS NOT NULL AND state IN ('owed','running')) \
+         AND id NOT IN (SELECT scan_id FROM cover_runs \
+             WHERE scan_id IS NOT NULL AND state IN ('owed','evaluating'))",
         params![library_path, KEPT_LISTING_RECORDS as i64],
     )?;
     Ok(())

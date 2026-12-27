@@ -53,7 +53,8 @@ fn dump(c: &Connection) -> Vec<String> {
         c,
         "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' \
          AND name NOT IN ('schema_version', 'scan_dispatches', \
-         'release_confirmations', 'automation_runs', 'automation_decisions') ORDER BY name",
+         'release_confirmations', 'automation_runs', 'automation_decisions', \
+         'cover_runs', 'cover_run_albums') ORDER BY name",
     ) {
         let t = t.trim_matches('\'');
         let columns = rows(c, &format!("SELECT name FROM pragma_table_info('{t}')"))

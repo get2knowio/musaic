@@ -7,13 +7,14 @@ import { useState } from "react";
 import { useLocation } from "react-router-dom";
 
 import { useAutomationRuns } from "@/hooks/useAutomation";
+import { useCoverRuleStatus, useCoverRuns } from "@/hooks/useCoverRule";
 import { useDelegatedWork } from "@/hooks/useDelegatedWork";
 import { useResearchAfterScan } from "@/hooks/useResearchAfterScan";
 import { useScanRecords } from "@/hooks/useScanRecords";
 import { PAUSED_WORDS } from "@/lib/afterScanWords";
 import type { DelegatedWorkItem } from "@/lib/api";
 import { albumsText, notConfirmedOf, totalOf } from "@/lib/automationWords";
-import type { AutomationRun } from "@/lib/types";
+import type { AutomationRun, CoverRun } from "@/lib/types";
 import { wasOwnCancel } from "@/lib/ownCancels";
 import { counted } from "@/lib/researchWords";
 
@@ -103,6 +104,40 @@ function useAutomationNews(say: (text: string) => void) {
   }
 }
 
+/**
+ * What the cover rule says for itself (spec 021): a run that ends, pauses or is
+ * interrupted, and a list that waits for approval. The first read is only
+ * remembered, so a reload says nothing.
+ */
+function useCoverNews(say: (text: string) => void) {
+  const data = useCoverRuns().data;
+  const state = useCoverRuleStatus().data?.state;
+  const [seen, setSeen] = useState<{ data: unknown; rule: unknown; states: Map<string, string> } | null>(null);
+  if (!data || !Array.isArray(data.runs) || !state) return;
+  if (data === seen?.data && state === seen?.rule) return;
+  const key = (r: CoverRun) => (r.state === "running" && state === "paused" ? "paused" : r.state);
+  setSeen({ data, rule: state, states: new Map(data.runs.map((r) => [r.id, key(r)])) });
+  if (!seen) return;
+  for (const r of data.runs) {
+    const before = seen.states.get(r.id);
+    const now = key(r);
+    if (before === now) continue;
+    const { written, leftOut, partlyDone, eligible } = r.counts;
+    const wrote = `${albumsText(written)} written`;
+    const writing = before === "running" || before === "paused";
+    if (now === "done" && (writing || before === "awaiting_approval")) {
+      const rest = [leftOut ? `${leftOut} left out` : null, partlyDone ? `${partlyDone} partly done` : null];
+      say(`The cover run finished: ${[wrote, ...rest].filter(Boolean).join(", ")}.`);
+    } else if (now === "paused") {
+      say(`The cover run is paused: ${wrote} so far.`);
+    } else if (now === "interrupted" && writing) {
+      say(`The cover run was interrupted: ${wrote}.`);
+    } else if (now === "awaiting_approval") {
+      say(`A covers list is ready to approve: ${albumsText(eligible)}.`);
+    }
+  }
+}
+
 export default function WorkAnnouncer() {
   const { data } = useDelegatedWork();
   const { pathname } = useLocation();
@@ -112,6 +147,7 @@ export default function WorkAnnouncer() {
   const [said, setSaid] = useState({ n: 0, text: "" });
   useAfterScanNews((text) => setSaid((s) => ({ n: s.n + 1, text })));
   useAutomationNews((text) => setSaid((s) => ({ n: s.n + 1, text })));
+  useCoverNews((text) => setSaid((s) => ({ n: s.n + 1, text })));
 
   if (Array.isArray(data) && data !== seen?.data) {
     setSeen({ data, states: new Map(data.map((i) => [i.workId, stateOf(i)])) });

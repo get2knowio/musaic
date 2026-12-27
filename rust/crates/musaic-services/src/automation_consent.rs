@@ -88,83 +88,120 @@ pub enum Stored {
     Consent(Consent),
 }
 
-fn path(config_dir: &Path) -> PathBuf {
-    config_dir.join(FILE_NAME)
-}
+/// One rule's consent file. Each rule has its own; the cover rule's is
+/// [`crate::cover_consent`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct File(pub(crate) &'static str);
+
+const RELEASE: File = File(FILE_NAME);
 
 pub fn load(config_dir: &Path) -> Stored {
-    let bytes = match std::fs::read(path(config_dir)) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Stored::Absent,
-        Err(_) => return Stored::Unreadable,
-    };
-    match serde_json::from_slice::<Consent>(&bytes) {
-        Ok(consent) if consent.version == VERSION => Stored::Consent(consent),
-        _ => Stored::Unreadable,
-    }
+    RELEASE.load(config_dir)
 }
 
 /// Replace the file, whole or not at all.
 pub fn save(config_dir: &Path, consent: &Consent) -> io::Result<()> {
-    let bytes = serde_json::to_vec_pretty(consent).map_err(io::Error::other)?;
-    write_atomic(&path(config_dir), &bytes)
+    RELEASE.save(config_dir, consent)
 }
 
 /// Withdraw it: the file is removed. `true` when there was one.
 pub fn delete(config_dir: &Path) -> io::Result<bool> {
-    match std::fs::remove_file(path(config_dir)) {
-        Ok(()) => Ok(true),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
-    }
-}
-
-/// Change a readable consent; `change` says whether there is anything to
-/// write.
-fn change(config_dir: &Path, change: impl FnOnce(&mut Consent) -> bool) -> io::Result<bool> {
-    let Stored::Consent(mut consent) = load(config_dir) else {
-        return Ok(false);
-    };
-    if !change(&mut consent) {
-        return Ok(false);
-    }
-    save(config_dir, &consent)?;
-    Ok(true)
+    RELEASE.delete(config_dir)
 }
 
 /// Pause an active consent. `true` when it did.
 pub fn pause(config_dir: &Path) -> io::Result<bool> {
-    change(config_dir, |c| {
-        let was = c.state == State::Active;
-        if was {
-            c.state = State::Paused;
-        }
-        was
-    })
+    RELEASE.pause(config_dir)
 }
 
 /// Resume a paused consent; never a lapsed one. `true` when it did.
 pub fn resume(config_dir: &Path) -> io::Result<bool> {
-    change(config_dir, |c| {
-        let was = c.state == State::Paused;
-        if was {
-            c.state = State::Active;
-        }
-        was
-    })
+    RELEASE.resume(config_dir)
 }
 
 /// Record that a consent no longer holds. `true` when it did; one already
 /// lapsed keeps its first reason.
 pub fn lapse(config_dir: &Path, reason: LapsedReason) -> io::Result<bool> {
-    change(config_dir, |c| {
-        let was = c.state != State::Lapsed;
-        if was {
-            c.state = State::Lapsed;
-            c.lapsed_reason = Some(reason);
+    RELEASE.lapse(config_dir, reason)
+}
+
+impl File {
+    fn path(self, config_dir: &Path) -> PathBuf {
+        config_dir.join(self.0)
+    }
+
+    pub(crate) fn load(self, config_dir: &Path) -> Stored {
+        let bytes = match std::fs::read(self.path(config_dir)) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Stored::Absent,
+            Err(_) => return Stored::Unreadable,
+        };
+        match serde_json::from_slice::<Consent>(&bytes) {
+            Ok(consent) if consent.version == VERSION => Stored::Consent(consent),
+            _ => Stored::Unreadable,
         }
-        was
-    })
+    }
+
+    pub(crate) fn save(self, config_dir: &Path, consent: &Consent) -> io::Result<()> {
+        let bytes = serde_json::to_vec_pretty(consent).map_err(io::Error::other)?;
+        write_atomic(&self.path(config_dir), &bytes)
+    }
+
+    pub(crate) fn delete(self, config_dir: &Path) -> io::Result<bool> {
+        match std::fs::remove_file(self.path(config_dir)) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Change a readable consent; `change` says whether there is anything to
+    /// write.
+    fn change(
+        self,
+        config_dir: &Path,
+        change: impl FnOnce(&mut Consent) -> bool,
+    ) -> io::Result<bool> {
+        let Stored::Consent(mut consent) = self.load(config_dir) else {
+            return Ok(false);
+        };
+        if !change(&mut consent) {
+            return Ok(false);
+        }
+        self.save(config_dir, &consent)?;
+        Ok(true)
+    }
+
+    pub(crate) fn pause(self, config_dir: &Path) -> io::Result<bool> {
+        self.change(config_dir, |c| {
+            let was = c.state == State::Active;
+            if was {
+                c.state = State::Paused;
+            }
+            was
+        })
+    }
+
+    pub(crate) fn resume(self, config_dir: &Path) -> io::Result<bool> {
+        self.change(config_dir, |c| {
+            let was = c.state == State::Paused;
+            if was {
+                c.state = State::Active;
+            }
+            was
+        })
+    }
+
+    pub(crate) fn lapse(self, config_dir: &Path, reason: LapsedReason) -> io::Result<bool> {
+        self.change(config_dir, |c| {
+            let was = c.state != State::Lapsed;
+            if was {
+                c.state = State::Lapsed;
+                c.lapsed_reason = Some(reason);
+            }
+            was
+        })
+    }
 }
 
 /// What holds now, to compare a consent with.
@@ -174,7 +211,8 @@ pub struct Binding {
     pub epoch: String,
     /// The configured library folder.
     pub library_path: Option<String>,
-    /// The cleanup mode is Intelligent automation.
+    /// The cleanup mode allows the rule: Intelligent automation for the
+    /// release rule, any mode but Manual for the cover rule.
     pub intelligent: bool,
     /// The rule this build carries out.
     pub rule: RuleRef,

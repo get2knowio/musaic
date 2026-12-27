@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use musaic_app::App;
-use musaic_app::app::{DispatchPoint, DispatchTiming};
+use musaic_app::app::{AppBuilder, DispatchPoint, DispatchTiming};
 use musaic_app::ops::scan::{CheckState, ScanFollow};
 use musaic_checks::{Resolution, ResolutionSource};
 use musaic_commands::PermissionKind;
@@ -41,11 +41,16 @@ pub struct Catalog {
     pub answers: Mutex<HashMap<String, Response>>,
     pub failing: Mutex<Vec<String>>,
     pub sent: Mutex<Vec<String>>,
+    /// Images answered for URLs that hold the key (spec 021).
+    pub images: Mutex<HashMap<String, Vec<u8>>>,
+    /// URL parts that get no answer at all.
+    pub silent: Mutex<Vec<String>>,
 }
 
-/// A scan waits at its next album while this is set.
+/// A scan waits at its next album while the first is set; the second says one
+/// does.
 #[derive(Default)]
-pub struct ScanGate(pub AtomicBool);
+pub struct ScanGate(pub AtomicBool, pub AtomicBool);
 
 pub const ANSWERS: u8 = 0;
 pub const OFFLINE: u8 = 1;
@@ -56,6 +61,18 @@ impl Transport for Service {
         self.1.fetch_add(1, Ordering::SeqCst);
         let url = request.url();
         self.2.sent.lock().unwrap().push(url.clone());
+        if self
+            .2
+            .silent
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| url.contains(p))
+        {
+            return Err(TransportError::Dns {
+                host: request.host().to_string(),
+            });
+        }
         if self.0.load(Ordering::SeqCst) == ANSWERS {
             if self
                 .2
@@ -69,6 +86,21 @@ impl Transport for Service {
                     status: 503,
                     headers: Vec::new(),
                     body: Vec::new(),
+                });
+            }
+            if request.host().contains("coverart")
+                && let Some((_, png)) = self
+                    .2
+                    .images
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|(part, _)| url.contains(part.as_str()))
+            {
+                return Ok(Response {
+                    status: 200,
+                    headers: vec![("content-type".into(), "image/png".into())],
+                    body: png.clone(),
                 });
             }
             if let Some(found) = self.2.answers.lock().unwrap().get(&request.replay_key()) {
@@ -161,8 +193,17 @@ pub struct World {
     pub wakes: bool,
     pub online: bool,
     pub scan_gate: Arc<ScanGate>,
+    pub tweak: Tweak,
 }
 
+/// What a test adds to every app the world builds.
+pub type Tweak = Arc<dyn Fn(AppBuilder) -> AppBuilder + Send + Sync>;
+
+pub fn no_tweak() -> Tweak {
+    Arc::new(|builder| builder)
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn build(
     config: &Path,
     store: Arc<MemoryStore>,
@@ -171,8 +212,9 @@ pub fn build(
     wakes: bool,
     online: bool,
     gate: Arc<ScanGate>,
+    tweak: &Tweak,
 ) -> App {
-    App::builder(config)
+    let builder = App::builder(config)
         .secrets(Arc::new(MemoryStore::new()))
         .agent_secrets(store)
         .network(Network::Live(service))
@@ -192,11 +234,12 @@ pub fn build(
         .dispatch_hook(Arc::new(move |p| steps.reach(p)))
         .on_scan_album(Arc::new(move |_, _| {
             while gate.0.load(Ordering::SeqCst) {
+                gate.1.store(true, Ordering::SeqCst);
                 std::thread::sleep(Duration::from_millis(5));
             }
-        }))
-        .build()
-        .expect("app builds")
+            gate.1.store(false, Ordering::SeqCst);
+        }));
+    tweak(builder).build().expect("app builds")
 }
 
 pub fn until<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
@@ -241,6 +284,10 @@ pub fn files(dir: &Path) -> BTreeMap<PathBuf, (Vec<u8>, SystemTime)> {
 impl World {
     /// An empty library folder and an assistant; consent not yet given.
     pub fn off_with(wakes: bool) -> World {
+        World::off_tweaked(wakes, no_tweak())
+    }
+
+    pub fn off_tweaked(wakes: bool, tweak: Tweak) -> World {
         let tmp = tempfile::tempdir().unwrap();
         let config = tmp.path().join("config");
         let lib = tmp.path().join("library");
@@ -257,6 +304,7 @@ impl World {
             wakes,
             true,
             scan_gate.clone(),
+            &tweak,
         );
         app.ops()
             .library()
@@ -279,6 +327,7 @@ impl World {
             wakes,
             online: true,
             scan_gate,
+            tweak,
         }
     }
 
@@ -335,6 +384,7 @@ impl World {
             self.wakes,
             self.online,
             self.scan_gate.clone(),
+            &self.tweak,
         );
     }
 
@@ -415,6 +465,23 @@ impl World {
         until("the checks", || {
             let checks = self.app.ops().scan().summary().unwrap()?.checks;
             (checks.state == CheckState::Final).then_some(())
+        });
+    }
+
+    /// Wait until no check runs, and none is to come by itself: what the scan
+    /// started (fingerprints, the reruns they ask for, the sweep) is over.
+    pub fn quiet(&self) {
+        let runs = "SELECT ifnull(MAX(id), 0) FROM check_runs";
+        until("the checks to be over", || {
+            let before = self.count(runs);
+            // Each can start the next, so in this order.
+            let over = !self.app.scan().is_running()
+                && !self.app.pool().is_running()
+                && self.app.bus().wait_background_idle(Duration::from_secs(60))
+                && !self.app.sweeper().is_busy()
+                && self.app.bus().wait_background_idle(Duration::ZERO)
+                && !self.app.pool().is_running();
+            (over && self.count(runs) == before).then_some(())
         });
     }
 

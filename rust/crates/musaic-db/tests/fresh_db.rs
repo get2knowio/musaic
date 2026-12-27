@@ -218,6 +218,7 @@ fn fresh_database_equals_the_python_bootstrap_plus_the_migration_deltas() {
             + delegation_schema::V28_OBJECTS.len()
             + delegation_schema::V29_OBJECTS.len()
             + delegation_schema::V30_OBJECTS.len()
+            + delegation_schema::V31_OBJECTS.len()
     );
     for (o, t) in ours.iter().zip(&theirs) {
         assert_eq!(
@@ -252,7 +253,8 @@ fn fresh_database_equals_the_python_bootstrap_plus_the_migration_deltas() {
             .chain(delegation_schema::V26_OBJECTS)
             .chain(delegation_schema::V28_OBJECTS)
             .chain(delegation_schema::V29_OBJECTS)
-            .chain(delegation_schema::V30_OBJECTS),
+            .chain(delegation_schema::V30_OBJECTS)
+            .chain(delegation_schema::V31_OBJECTS),
     ) {
         assert_eq!((o.0.as_str(), o.1.as_str()), (*ty, *name));
         assert_eq!(o.2, *table);

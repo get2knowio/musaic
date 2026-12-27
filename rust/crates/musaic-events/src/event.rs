@@ -21,7 +21,8 @@
 //!        ├─ AlbumSaveChanged(save_id, album_id)         (not in the Python app)
 //!        ├─ AlbumBatchChanged(batch_id)                 (not in the Python app)
 //!        ├─ ScanResearchChanged(scan_id)                (not in the Python app)
-//!        └─ AutomationChanged(run_id)                   (not in the Python app)
+//!        ├─ AutomationChanged(run_id)                   (not in the Python app)
+//!        └─ CoverRuleChanged(run_id)                    (not in the Python app)
 //! ```
 //!
 //! `LibraryScanStopped` is new (deliberate change): a scan that ended
@@ -177,6 +178,10 @@ pub enum Event {
     AutomationChanged {
         run_id: String,
     },
+    /// A run of the cover rule moved on (spec 021): a report, the id only.
+    CoverRuleChanged {
+        run_id: String,
+    },
 }
 
 /// The concrete event class, without its data.
@@ -199,6 +204,7 @@ pub enum EventKind {
     AlbumBatchChanged,
     ScanResearchChanged,
     AutomationChanged,
+    CoverRuleChanged,
 }
 
 /// What a subscriber registers for: one concrete class, or one of the two
@@ -212,7 +218,7 @@ pub enum Topic {
 }
 
 impl EventKind {
-    pub const ALL: [EventKind; 17] = [
+    pub const ALL: [EventKind; 18] = [
         EventKind::AlbumTagsChanged,
         EventKind::AlbumCoverChanged,
         EventKind::AlbumRenamed,
@@ -230,6 +236,7 @@ impl EventKind {
         EventKind::AlbumBatchChanged,
         EventKind::ScanResearchChanged,
         EventKind::AutomationChanged,
+        EventKind::CoverRuleChanged,
     ];
 
     /// The Python class name: the SSE `event:` name.
@@ -252,6 +259,7 @@ impl EventKind {
             EventKind::AlbumBatchChanged => "AlbumBatchChanged",
             EventKind::ScanResearchChanged => "ScanResearchChanged",
             EventKind::AutomationChanged => "AutomationChanged",
+            EventKind::CoverRuleChanged => "CoverRuleChanged",
         }
     }
 
@@ -274,6 +282,7 @@ impl EventKind {
                 | EventKind::AlbumBatchChanged
                 | EventKind::ScanResearchChanged
                 | EventKind::AutomationChanged
+                | EventKind::CoverRuleChanged
         )
     }
 
@@ -309,6 +318,7 @@ impl EventKind {
             EventKind::AlbumBatchChanged => plain!(AlbumBatchChanged),
             EventKind::ScanResearchChanged => plain!(ScanResearchChanged),
             EventKind::AutomationChanged => plain!(AutomationChanged),
+            EventKind::CoverRuleChanged => plain!(CoverRuleChanged),
         }
     }
 }
@@ -406,6 +416,7 @@ impl Event {
             Event::AlbumBatchChanged { .. } => EventKind::AlbumBatchChanged,
             Event::ScanResearchChanged { .. } => EventKind::ScanResearchChanged,
             Event::AutomationChanged { .. } => EventKind::AutomationChanged,
+            Event::CoverRuleChanged { .. } => EventKind::CoverRuleChanged,
         }
     }
 
@@ -495,6 +506,7 @@ impl Event {
             Event::AlbumBatchChanged { batch_id } => vec![("batch_id", Str(batch_id))],
             Event::ScanResearchChanged { scan_id } => vec![("scan_id", Str(scan_id))],
             Event::AutomationChanged { run_id } => vec![("run_id", Str(run_id))],
+            Event::CoverRuleChanged { run_id } => vec![("run_id", Str(run_id))],
         }
     }
 
@@ -638,6 +650,9 @@ impl Event {
                 scan_id: s("scan_id", take("scan_id"))?,
             },
             EventKind::AutomationChanged => Event::AutomationChanged {
+                run_id: s("run_id", take("run_id"))?,
+            },
+            EventKind::CoverRuleChanged => Event::CoverRuleChanged {
                 run_id: s("run_id", take("run_id"))?,
             },
         };

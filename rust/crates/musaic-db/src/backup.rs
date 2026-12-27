@@ -431,6 +431,17 @@ pub fn restore_from(
     tag: &str,
     now: SystemTime,
 ) -> Result<(Db, RestoreInfo), Box<RestoreFailed>> {
+    restore_from_with(db, upload, tag, now, &|| {})
+}
+
+/// [`restore_from`], with a test's hook while no file is at the live path.
+fn restore_from_with(
+    db: Db,
+    upload: &Path,
+    tag: &str,
+    now: SystemTime,
+    no_file: &dyn Fn(),
+) -> Result<(Db, RestoreInfo), Box<RestoreFailed>> {
     let info = match validate_upload(upload) {
         Ok(i) => i,
         Err(error) => {
@@ -467,10 +478,16 @@ pub fn restore_from(
             }));
         }
     };
+    // From here until a database is at `live` again nobody else opens it, but
+    // for a thread that has to before it can close the connection it has.
+    let replacing = crate::file::replacing(&live);
     if let Err(error) = close_checkpointed(db) {
         let db = Db::open(&live).ok().map(|(d, _)| d);
         return Err(Box::new(RestoreFailed { error, db }));
     }
+    // Should one stay open all the same, the swap is tried: only Windows
+    // refuses it then.
+    replacing.drain(crate::file::DRAIN_BUDGET);
 
     let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
     let swap = (|| -> std::io::Result<()> {
@@ -479,17 +496,22 @@ pub fn restore_from(
         }
         for ext in ["", "-wal", "-shm"] {
             let src = PathBuf::from(format!("{}{ext}", live.display()));
-            if src.exists() {
-                let dst = PathBuf::from(format!("{}.bak-{tag}", src.display()));
-                rename_when_free(&src, &dst)?;
-                moved.push((src, dst));
+            let dst = PathBuf::from(format!("{}.bak-{tag}", src.display()));
+            // Not asked for first: a connection that closes late folds the WAL
+            // and removes it at any moment, and then there is none to move.
+            match rename_when_free(&src, &dst) {
+                Ok(()) => moved.push((src, dst)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
             }
         }
+        no_file();
         rename_when_free(&staged, &live)?;
         Ok(())
     })();
     if let Err(e) = swap {
-        put_back(&live, &moved);
+        // The restored file came last, so what is at `live` is still its own.
+        move_back(&moved);
         return Err(Box::new(RestoreFailed {
             error: RestoreError::Swap(e),
             db: Db::open(&live).ok().map(|(d, _)| d),
@@ -509,7 +531,8 @@ pub fn restore_from(
             },
         )),
         Err(e) => {
-            put_back(&live, &moved);
+            remove_restored(&live);
+            move_back(&moved);
             Err(Box::new(RestoreFailed {
                 error: RestoreError::OpenFailed(e),
                 db: Db::open(&live).ok().map(|(d, _)| d),
@@ -523,10 +546,9 @@ const SWAP_BUSY_BUDGET: Duration = Duration::from_secs(10);
 const SWAP_BUSY_STEP: Duration = Duration::from_millis(50);
 
 /// Windows refuses to rename a file while any handle to it is open, and the
-/// restore only holds back writers: a read that began before the restore
-/// (an HTTP GET, the background check sweep) or a scanner holding the file can
-/// still have a connection on it for a moment. Its end is what is waited
-/// for, so the rename is retried for a bounded time rather than failing a
+/// restore waits only so long for the app's own connections (`file.rs`), and
+/// not for others: a scanner can hold the file for a moment. Its end is what is
+/// waited for, so the rename is retried for a bounded time rather than failing a
 /// restore the user can do nothing about. Elsewhere a rename never fails
 /// that way and is tried once.
 fn rename_when_free(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -563,6 +585,191 @@ fn retry_while_busy<T>(
             }
             r => return r,
         }
+    }
+}
+
+#[cfg(test)]
+mod replacement_tests {
+    use super::*;
+    use crate::{file, open_connection};
+
+    const LONG: Duration = Duration::from_secs(30);
+
+    /// Ask for a connection while no file is there, and for nothing else until
+    /// it waits (or, were it not kept out, has its answer).
+    fn opened_in_between(path: &Path, upload: &Path, db: Db) -> (bool, crate::Result<i64>) {
+        std::thread::scope(|s| {
+            let asked = std::cell::RefCell::new(None);
+            let restored = restore_from_with(db, upload, "20300101-000000Z", UNIX_EPOCH, &|| {
+                let open = s.spawn(|| {
+                    let conn = open_connection(path)?;
+                    Ok(conn.query_row("SELECT COUNT(*) FROM albums", [], |r| r.get(0))?)
+                });
+                while file::waiting(path) == 0 && !open.is_finished() {
+                    std::thread::yield_now();
+                }
+                asked.replace(Some(open));
+            });
+            let answer = asked.take().unwrap().join().unwrap();
+            (restored.is_ok(), answer)
+        })
+    }
+
+    #[test]
+    fn an_open_during_the_replacement_waits_and_reads_the_restored_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.db");
+        let (db, _) = Db::open_or_create(&path).unwrap();
+        let copy = make_backup_in(&db, dir.path(), "20300101-000000Z").unwrap();
+        let (restored, answer) = opened_in_between(&path, &copy, db);
+        assert!(restored);
+        assert_eq!(answer.unwrap(), 0);
+        assert_eq!(file::waiting(&path), 0);
+    }
+
+    /// A thread with a connection asks for a second one once the restore has
+    /// begun. Both read the same database, and the file is moved only when both
+    /// are closed: a wait for each other would end the restore refused where a
+    /// file in use cannot be moved.
+    #[test]
+    fn a_restore_waits_for_a_thread_that_opens_a_second_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.db");
+        let (db, _) = Db::open_or_create(&path).unwrap();
+        let copy = make_backup_in(&db, dir.path(), "20300101-000000Z").unwrap();
+        db.connection()
+            .execute_batch("CREATE TABLE only_before (x)")
+            .unwrap();
+        let has_table = |conn: &Connection| -> bool {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'only_before')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        let closed = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let (opened, is_open) = std::sync::mpsc::channel();
+            let reader = s.spawn({
+                let (path, closed) = (&path, &closed);
+                move || {
+                    let first = open_connection(path).unwrap();
+                    opened.send(()).unwrap();
+                    // For the restore to reach its wait.
+                    std::thread::sleep(Duration::from_millis(300));
+                    let second = open_connection(path).unwrap();
+                    let same = has_table(&first) && has_table(&second);
+                    closed.store(true, std::sync::atomic::Ordering::SeqCst);
+                    drop((first, second));
+                    same
+                }
+            });
+            is_open.recv().unwrap();
+            let waited = std::cell::Cell::new(false);
+            let restored = restore_from_with(db, &copy, "20300101-000000Z", UNIX_EPOCH, &|| {
+                waited.set(closed.load(std::sync::atomic::Ordering::SeqCst));
+            });
+            assert!(reader.join().unwrap(), "the second read another database");
+            assert!(waited.get(), "the file was moved under a connection");
+            let db = restored.unwrap_or_else(|e| panic!("{:?}", e.error)).0;
+            assert!(!has_table(db.connection()));
+        });
+    }
+
+    /// Whatever stays open, the wait for it ends, and so does the wait of the
+    /// opens behind it.
+    #[test]
+    fn a_connection_that_stays_open_is_waited_for_only_so_long() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.db");
+        drop(Db::open_or_create(&path).unwrap());
+        std::thread::scope(|s| {
+            let (path, held) = (&path, open_connection(&path).unwrap());
+            s.spawn(move || {
+                let replacing = file::replacing(path);
+                assert!(!replacing.drain(Duration::from_millis(20)));
+            })
+            .join()
+            .unwrap();
+            s.spawn(move || open_connection(path).map(drop))
+                .join()
+                .unwrap()
+                .unwrap();
+            drop(held);
+            s.spawn(move || assert!(file::replacing(path).drain(Duration::ZERO)))
+                .join()
+                .unwrap();
+        });
+    }
+
+    /// The live file could not be moved, so nothing was: it is not taken for
+    /// the restored one and removed.
+    #[test]
+    fn a_restore_that_cannot_move_the_live_file_leaves_it_and_lets_opens_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.db");
+        let (db, _) = Db::open_or_create(&path).unwrap();
+        let copy = make_backup_in(&db, dir.path(), "20300101-000000Z").unwrap();
+        // Nothing can be moved to where a folder with something in it is.
+        std::fs::create_dir_all(dir.path().join("library.db.bak-20300102-000000Z/x")).unwrap();
+        db.connection()
+            .execute_batch("CREATE TABLE only_before (x)")
+            .unwrap();
+        let failed = restore_from(db, &copy, "20300102-000000Z", UNIX_EPOCH)
+            .err()
+            .expect("refused");
+        assert!(failed.db.is_some());
+        std::thread::scope(|s| {
+            let open = s.spawn(|| {
+                let conn = open_connection(&path).unwrap();
+                conn.execute_batch("SELECT x FROM only_before").unwrap();
+            });
+            open.join().unwrap();
+        });
+    }
+
+    // Held while it waits, a lock its thread has does not stop the restore.
+    #[test]
+    fn a_replacement_ends_whatever_a_waiting_thread_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.db");
+        drop(Db::open_or_create(&path).unwrap());
+        let lock = std::sync::Mutex::new(());
+        std::thread::scope(|s| {
+            let replacing = file::replacing(&path);
+            assert!(replacing.drain(LONG));
+            let waits = s.spawn(|| {
+                let _held = lock.lock().unwrap();
+                open_connection(&path).map(drop)
+            });
+            while file::waiting(&path) == 0 {
+                std::thread::yield_now();
+            }
+            // The thread of the restore opens as it likes.
+            open_connection(&path).unwrap();
+            Db::open(&path).unwrap();
+            assert!(!waits.is_finished());
+            drop(replacing);
+            waits.join().unwrap().unwrap();
+            drop(lock.lock().unwrap());
+        });
+    }
+
+    #[test]
+    fn a_replacement_waits_for_the_opens_under_way() {
+        let path = Path::new("/nowhere/library.db");
+        std::thread::scope(|s| {
+            let opening = file::opening(path);
+            let replaces = s.spawn(|| file::replacing(path).drain(LONG));
+            // Another open waits behind the replacement, not beside it.
+            let other = s.spawn(|| drop(file::opening(path)));
+            std::thread::yield_now();
+            assert!(!replaces.is_finished());
+            drop(opening);
+            assert!(replaces.join().unwrap());
+            other.join().unwrap();
+        });
     }
 }
 
@@ -632,15 +839,15 @@ fn close_checkpointed(db: Db) -> Result<(), RestoreError> {
     conn.close().map_err(|(_, e)| RestoreError::from(e))
 }
 
-/// Undo a partial swap: drop whatever is at `live` (and its WAL/SHM, which
-/// would belong to the restored file) and move the asides back.
-fn put_back(live: &Path, moved: &[(PathBuf, PathBuf)]) {
+/// Drop the restored file, once it is at `live`, and the WAL/SHM made for it.
+fn remove_restored(live: &Path) {
     for ext in ["", "-wal", "-shm"] {
-        let p = PathBuf::from(format!("{}{ext}", live.display()));
-        if !moved.iter().any(|(_, d)| d == &p) {
-            let _ = std::fs::remove_file(&p);
-        }
+        let _ = std::fs::remove_file(format!("{}{ext}", live.display()));
     }
+}
+
+/// Undo what was moved aside.
+fn move_back(moved: &[(PathBuf, PathBuf)]) {
     for (src, dst) in moved.iter().rev() {
         let _ = std::fs::rename(dst, src);
     }

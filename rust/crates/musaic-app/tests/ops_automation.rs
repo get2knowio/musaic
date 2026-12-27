@@ -544,6 +544,22 @@ fn resume_after_a_lapse_is_refused() {
     assert_eq!(w.activate().status, RuleStatus::Active);
 }
 
+// The database of a restore under way can say anything (here that the rule is
+// not available): pausing goes by the consent alone, at once.
+#[test]
+fn pausing_during_a_restore_goes_by_the_consent_alone() {
+    let w = World::active(1);
+    let replacing = w.app.0.db_gate.write().unwrap();
+    w.sql("UPDATE settings SET value = 'assisted' WHERE key = 'cleanup_mode'");
+    let rule = w.app.ops();
+    rule.automation().pause().unwrap();
+    assert_eq!(w.consent()["state"], "paused");
+    w.refused(rule.automation().pause(), "not_active");
+    rule.automation().deactivate().unwrap();
+    assert!(!w.file().exists());
+    drop(replacing);
+}
+
 #[test]
 fn deactivate_removes_consent() {
     let w = World::active(1);

@@ -182,6 +182,29 @@ fn encode(image_bytes: &[u8], quality: u8) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// [`normalize_to_jpeg`] that fails where that one gives the input back, and
+/// that holds the source to the review limits (size, truncation). For a write
+/// that must carry exactly the image that was verified (spec 021).
+pub fn to_jpeg_strict(image_bytes: &[u8], quality: u8) -> Result<Vec<u8>, String> {
+    if verify_image(image_bytes).is_none() {
+        return Err("not a readable picture of a supported size".to_owned());
+    }
+    encode(image_bytes, quality)
+}
+
+/// The body of the PICTURE block that holds `jpeg` as the front cover.
+pub fn front_picture_block(jpeg: Vec<u8>) -> Vec<u8> {
+    build_picture(jpeg, "image/jpeg").write()
+}
+
+/// Whether a JPEG of `len` bytes fits one PICTURE block.
+pub fn fits_picture_block(len: usize) -> bool {
+    // The block's fields beside the picture itself.
+    let fields = front_picture_block(Vec::new()).len();
+    len.checked_add(fields)
+        .is_some_and(|total| total <= crate::flac::MAX_BLOCK_SIZE)
+}
+
 /// `_build_picture(data, mime)`: a type-3 "Front Cover" picture whose width,
 /// height and depth come from the image header when it can be read (else 0).
 pub fn build_picture(data: Vec<u8>, mime: &str) -> Picture {

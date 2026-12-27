@@ -114,6 +114,7 @@ use std::time::{Duration, Instant};
 
 use musaic_core::Album;
 use musaic_db::automation_runs::ScanRunOwed;
+use musaic_db::cover_runs::CoverRunOwed;
 use musaic_db::scan_commits::Origin;
 use musaic_db::scan_dispatches::{Research, SkipReason};
 use musaic_events::{Bus, Event as BusEvent};
@@ -379,6 +380,7 @@ struct Shared {
     held: Mutex<Option<HeldHook>>,
     research: Mutex<Option<ResearchHook>>,
     automation: Mutex<Option<AutomationHook>>,
+    covers: Mutex<Option<CoversHook>>,
 }
 
 /// Albums and folders a scan leaves exactly as they are: those of a
@@ -484,6 +486,10 @@ pub type LogHook = Arc<dyn Fn(&str) + Send + Sync>;
 /// folder.
 pub type AutomationHook = Arc<dyn Fn(&str) -> Option<ScanRunOwed> + Send + Sync>;
 
+/// What [`ScanService::set_covers_owed`] asks, with the scan's library
+/// folder.
+pub type CoversHook = Arc<dyn Fn(&str) -> Option<CoverRunOwed> + Send + Sync>;
+
 /// What [`ScanService::set_research_owed`] asks, with the scan's library
 /// folder.
 pub type ResearchHook = Arc<dyn Fn(&str) -> Research + Send + Sync>;
@@ -557,6 +563,7 @@ impl ScanService {
                 held: Mutex::new(None),
                 research: Mutex::new(None),
                 automation: Mutex::new(None),
+                covers: Mutex::new(None),
             }),
         }
     }
@@ -579,6 +586,13 @@ impl ScanService {
     /// [`Self::set_research_owed`].
     pub fn set_automation_owed(&self, hook: AutomationHook) {
         *lock_hook(&self.shared.automation) = Some(hook);
+    }
+
+    /// Where a desktop scan learns whether the cover rule is owed a list for
+    /// what it is about to save (spec 021); asked like
+    /// [`Self::set_research_owed`].
+    pub fn set_covers_owed(&self, hook: CoversHook) {
+        *lock_hook(&self.shared.covers) = Some(hook);
     }
 
     /// `get_state()`.
@@ -1564,6 +1578,13 @@ fn scan_body(
             hook.and_then(|h| h(library_dir))
         }
     };
+    let covers = match deps.origin {
+        Origin::Assistant => None,
+        Origin::Desktop => {
+            let hook = lock_hook(&shared.covers).clone();
+            hook.and_then(|h| h(library_dir))
+        }
+    };
     let transitions = musaic_db::albums::save_snapshot_keeping(
         &mut conn,
         &resolved,
@@ -1577,6 +1598,7 @@ fn scan_body(
             origin: deps.origin,
             research: Some(&research),
             automation: automation.as_ref(),
+            covers: covers.as_ref(),
         },
     )
     .map_err(|e| e.to_string())?;

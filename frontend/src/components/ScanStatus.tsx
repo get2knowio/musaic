@@ -11,6 +11,8 @@ import { toast } from "sonner";
 
 import { useQueryClient } from "@tanstack/react-query";
 
+import CoverListDialog from "@/components/CoverListDialog";
+
 import { useChecks } from "@/hooks/useChecks";
 import { useCheckSweepStatus } from "@/hooks/useCheckSweepStatus";
 import { useResearchBatches } from "@/hooks/useResearchBatches";
@@ -161,6 +163,7 @@ export function useScanStatus(input: {
           research,
           researchWaiting,
           automation: summary.data?.automation,
+          covers: summary.data?.coverRule,
         }
       : null;
   const shown = shownStatus({
@@ -254,6 +257,8 @@ export default function ScanStatus({
   const announcement = useAnnouncement(shown);
 
   const [retrying, setRetrying] = useState(false);
+  // Kept while the dialog is open: the status may move on under it.
+  const [listed, setListed] = useState<string | null>(null);
   const retry = async (scanId: string) => {
     setRetrying(true);
     try {
@@ -334,6 +339,11 @@ export default function ScanStatus({
                 {shown.reviewNew ? "Review everything" : "Review findings"}
               </Link>
             )}
+            {shown.coverList && (
+              <button type="button" className={QUIET} onClick={() => setListed(shown.coverList!)}>
+                Review the covers list…
+              </button>
+            )}
             {shown.retry && (
               <button type="button" className={QUIET} disabled={retrying} onClick={() => void retry(shown.retry!)}>
                 Retry
@@ -365,6 +375,7 @@ export default function ScanStatus({
           </div>
         </div>
       )}
+      <CoverListDialog open={listed !== null} runId={listed} onClose={() => setListed(null)} />
     </>
   );
 }

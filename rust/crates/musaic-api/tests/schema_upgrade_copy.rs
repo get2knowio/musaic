@@ -648,4 +648,5 @@ fn a_v29_copy_restores_and_upgrades_again() {
         3
     );
     assert_eq!(count("SELECT COUNT(*) FROM automation_runs"), 0);
+    assert_eq!(count("SELECT COUNT(*) FROM cover_runs"), 0);
 }

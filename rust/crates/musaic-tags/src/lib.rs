@@ -9,9 +9,11 @@
 //! - [`apply`] - `apply_to_album_iter` and the file steps of
 //!   `services/apply.apply_album_changes_iter`.
 
+pub mod add_picture;
 pub mod apply;
 pub mod cover;
 pub mod flac;
+pub mod lead;
 pub mod preserve;
 pub mod sidecar;
 

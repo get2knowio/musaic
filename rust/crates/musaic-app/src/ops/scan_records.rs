@@ -23,6 +23,8 @@ pub use musaic_services::scan_checks::{CheckReason, CheckState, IncompleteCheck,
 use rusqlite::Connection;
 
 use super::automation::{RunReason, Waiting as RunWaiting, waiting};
+use super::cover_rule::of_scan as covers_of;
+pub use super::cover_rule::{RunState as CoverRunState, ScanCovers};
 use super::error::OpError;
 use super::scan::Scan;
 use crate::App;
@@ -79,6 +81,9 @@ pub struct ScanSummary {
     pub research: Option<ScanResearch>,
     /// The rule's run of `record`'s scan, if it was owed one.
     pub automation: Option<ScanAutomation>,
+    /// The cover rule's list of `record`'s scan, if it was owed one (spec
+    /// 021).
+    pub cover_rule: Option<ScanCovers>,
 }
 
 /// One record of the list.
@@ -90,6 +95,8 @@ pub struct ListedScan {
     pub research: Option<ScanResearch>,
     /// As [`ScanSummary::automation`].
     pub automation: Option<ScanAutomation>,
+    /// As [`ScanSummary::cover_rule`].
+    pub cover_rule: Option<ScanCovers>,
 }
 
 /// A current record with the albums it lists, each list in library order. An
@@ -215,6 +222,7 @@ impl Scan<'_> {
         Ok(Some(ScanSummary {
             research: scan_dispatches::get(&conn, &record.id)?,
             automation: automation_of(self.app, &conn, &record.id)?,
+            cover_rule: covers_of(self.app, &conn, &record.id)?,
             record,
             latest,
             checks,
@@ -235,6 +243,7 @@ impl Scan<'_> {
                 Ok(ListedScan {
                     research: scan_dispatches::get(&conn, &record.id)?,
                     automation: automation_of(self.app, &conn, &record.id)?,
+                    cover_rule: covers_of(self.app, &conn, &record.id)?,
                     record,
                     current,
                 })
