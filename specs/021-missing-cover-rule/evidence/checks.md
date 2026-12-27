@@ -487,3 +487,41 @@ after the fix and failed with the old sources put back. The unit test of what is
 Tests: services 445, app 790 (1 ignored), api 474 (7 ignored) with the 9 baseline failures
 and `unwritable_config_dir_exits_1` skipped. fmt, clippy `-D warnings` (services, app) and
 the catalog check clean. No frontend source changed. Nothing was run on Windows or macOS.
+
+## The hang in reads during a restore
+
+`reads_repeated_through_restores_are_all_answered` hung on Linux and Windows in CI. Its
+readers read until the restores are done, and a restore that failed panicked without
+telling them, so they went on for good and the message was never shown. No lock was held in
+a circle. What made a restore fail was in the product:
+
+- Elsewhere than on Windows, a connection opened before the restore could close while the
+  files were moved. The last one to close removes the WAL, which was there when asked for
+  and gone when moved: "Couldn't replace live DB: No such file or directory". Reproduced
+  with every core busy, once in 60 runs.
+- On Windows a file in use is not moved. A read that had a connection and asked for another
+  (the automation rule's status does) waited for the replacement, which waited for the
+  first connection, for 10 seconds, and was then refused. Not run on Windows: shown with a
+  rename made to refuse a file the process has open, 6 of 6 runs. Which of the two the
+  Windows job met is not known, as its message was lost.
+
+The replacement now first waits, at most 10 seconds and with the file still whole, for the
+connections of other threads to close, and a thread that has one may open another
+meanwhile. A WAL that is gone when it is to be moved is no error. The app never froze for
+good; a restore could be refused, with the database put back.
+
+Found on the way: when the live file itself could not be moved, putting things back removed
+it. Only the restored file is removed now, and only once it is there.
+
+Both tests of reads through restores now end their readers whatever happens and fail by a
+deadline of their own. Seen failing on the old code:
+`a_restore_waits_for_a_thread_that_opens_a_second_connection`,
+`a_restore_that_cannot_move_the_live_file_leaves_it_and_lets_opens_in` (db) and
+`a_restore_does_not_wait_for_a_read_that_waits_for_it` (app).
+`a_connection_that_stays_open_is_waited_for_only_so_long` was written with the wait.
+
+`reads_during_restore` and `open_during_restore` each passed 200 of 200 runs with every core
+busy, and the first 25 of 25 with the refusing rename. Tests: db 294 (8 ignored), services
+445, app 791 (1 ignored), api 474 (7 ignored) with the 9 baseline failures and
+`unwritable_config_dir_exits_1` skipped. fmt, clippy `-D warnings` (db, app) and the catalog
+check clean. Nothing was run on Windows or macOS.

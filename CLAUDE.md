@@ -264,11 +264,15 @@ the SSE relay). Callers never call those directly.
   and turned off in the same way (`App::database_now`).
 - Every connection to the library database is opened through `musaic_db::open_connection` or
   `Db::open`, never `Connection::open`: neither creates a file (only `Db::open_or_create`
-  does), and both wait while a restore replaces the file (`musaic-db/src/file.rs`). That wait
+  does), and both wait while a restore replaces the file (`musaic-db/src/file.rs`). The
+  replacement first waits, at most 10 seconds, for the open connections of other threads to
+  close, the file still whole; meanwhile a thread that has a connection may open another, so
+  the two never wait for each other. An open's wait
   comes last in every lock order and can be made with any lock held: the replacing thread
-  takes no lock while it lasts, and it ends before the restore does. `App::db_gate` is another
-  matter: a restore holds it until its follow-up is done, which takes the consent locks, so it
-  is never waited for with one of those held.
+  takes no lock while it lasts, and it ends before the restore does. A connection is not kept
+  over a wait for `App::db_gate`, which is another matter: a restore holds it until its
+  follow-up is done, which takes the consent locks, so it is never waited for with one of
+  those held either.
 - `ScanResearchChanged(scan_id)` is the same kind of report for the research after a scan
   (spec 019): no rerun subscriber, and the dispatcher does not subscribe to it. The
   dispatcher (`musaic-app/src/research_after_scan/dispatch.rs`) is woken by other events,

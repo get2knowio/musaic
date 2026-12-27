@@ -145,13 +145,14 @@ pub fn open_connection(path: impl AsRef<Path>) -> Result<Connection> {
     Ok(conn)
 }
 
-/// `Connection::open` without its flag to create a file that is not there.
+/// `Connection::open` without its flag to create a file that is not there,
+/// counted as open until it closes. The caller holds the [`file::Opening`].
 fn open_existing(path: &Path) -> Result<Connection> {
     use rusqlite::OpenFlags;
-    Ok(Connection::open_with_flags(
-        path,
-        OpenFlags::default() & !OpenFlags::SQLITE_OPEN_CREATE,
-    )?)
+    let conn =
+        Connection::open_with_flags(path, OpenFlags::default() & !OpenFlags::SQLITE_OPEN_CREATE)?;
+    file::count(&conn, path)?;
+    Ok(conn)
 }
 
 /// What [`checkpoint_on_close`] found.
@@ -331,6 +332,7 @@ impl Db {
             return Self::open_held(&path);
         }
         let mut conn = Connection::open(&path)?;
+        file::count(&conn, &path)?;
         configure_connection(&conn)?;
         migrate::create_fresh(&mut conn)?;
         configure_connection(&conn)?;
