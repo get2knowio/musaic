@@ -45,6 +45,9 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
 
 /// 409 detail when a restore is refused because work is running.
 pub const RESTORE_REFUSED: &str = "Cannot restore the database while a scan, check run, apply or other change to the library is in progress. Try again when it finishes.";
+/// 409 detail when a restore is refused because something still reads the
+/// database, which takes no guard. Nothing was changed.
+pub const DATABASE_IN_USE: &str = "The library is busy: something is still reading its database, so nothing was restored. Try again in a moment.";
 /// 409 detail when work is refused because a restore is running.
 pub const WORK_REFUSED: &str = "A database restore is in progress. Try again when it finishes.";
 
@@ -188,6 +191,10 @@ pub enum Busy {
     Restoring,
     /// A restore asked while work runs.
     WorkRunning,
+    /// A restore asked while a connection to the database stays open. Not the
+    /// gate's answer: the restore finds it out
+    /// ([`musaic_db::backup::RestoreError::InUse`]).
+    DatabaseInUse,
 }
 
 impl Busy {
@@ -195,6 +202,7 @@ impl Busy {
         match self {
             Busy::Restoring => WORK_REFUSED,
             Busy::WorkRunning => RESTORE_REFUSED,
+            Busy::DatabaseInUse => DATABASE_IN_USE,
         }
     }
 }

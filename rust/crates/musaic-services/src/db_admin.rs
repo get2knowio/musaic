@@ -19,7 +19,7 @@ use musaic_db::settings::get_int;
 use crate::check_sweep::CheckSweeper;
 use crate::error::OpError;
 use crate::fingerprint_pool::FingerprintPool;
-use crate::gate::DbGate;
+use crate::gate::{Busy, DbGate};
 
 /// A scratch directory next to the database (not the system temp dir, so a
 /// backup never leaves the config dir's volume and permissions). Removed
@@ -54,9 +54,13 @@ impl From<ScratchError> for OpError {
 }
 
 /// A refused restore, or a snapshot name that is not acceptable: understood and
-/// refused, with the restore's own sentence.
+/// refused, with the restore's own sentence. One refused because the database
+/// is in use is `Busy`: the same restore can be asked for again.
 impl From<RestoreError> for OpError {
     fn from(e: RestoreError) -> Self {
+        if matches!(e, RestoreError::InUse) {
+            return Busy::DatabaseInUse.into();
+        }
         OpError::Rejected {
             message: e.to_string(),
             details: None,
@@ -108,8 +112,10 @@ pub struct BackgroundWork<'a> {
 /// returns, then plans again on the restored database; then the test hook; then the file lock for writing, the
 /// database, the time, `swap` (restore from an upload or a snapshot), and
 /// on success `after` with the restored database while the lock is still
-/// held (the secret scrub, the resolver memo). A refused restore converts
-/// into the host's error type ([`RestoreError`], a 400 for HTTP).
+/// held (the secret scrub, the resolver memo). `swap` waits for the
+/// connections this does not close, those of short reads, and is refused if
+/// one stays open. A refused restore converts into the host's error type
+/// ([`RestoreError`], a 400 for HTTP, or a 409 while the database is in use).
 pub fn restore_with(
     background: BackgroundWork<'_>,
     on_restore: Option<&(dyn Fn() + Send + Sync)>,

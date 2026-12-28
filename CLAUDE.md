@@ -37,7 +37,7 @@ docs/                    design notes (desktop.md: the shell, packaging, quittin
 | `musaic-db` | Opens, creates and migrates the SQLite database (schema v31; a v16 file from the Python app is backed up, then migrated; a v17+ file is first copied to a snapshot at startup, `musaic-services/src/startup.rs`; v24 folds the old job table into the delegated-work store, keeping each old job as a `research_history` row; v25 marks a match the collector approved, `albums.mb_anchor_chosen`; v26 adds what each album's last lookup found (`local_attempts.rs`), a batch's origin and the digest a request was made from; v27 adds when a pairing last listened, `last_listened_at`; v28 adds what each committed scan found, `scan_commits.rs`, and which albums a check run could not look at; v29 adds where a scan was started from, what each scan with new albums still owes research or why nothing was sent, `scan_dispatches.rs`, a batch's scan and the digest a question was asked from; v30 adds who confirmed an album's release, `release_confirmations.rs`, and the automation rule's runs and each album's decision, `automation_runs.rs`; v31 adds the cover rule's runs and each listed album, `cover_runs.rs`); the albums "Research all" reads (`research_scope.rs`); all SQL for albums, findings, check inputs, fingerprints, tags, backups and snapshots, delegated work and its batches (`delegated_work.rs`, `work_batches`), the one consistent read behind Review (`review.rs`), and for folding the rows of a multi-disc set into one (`merge.rs`) |
 | `musaic-secrets` | API keys in the OS keyring (`keyring` crate), the one-time move of keys out of the settings table, the in-memory test store |
 | `musaic-scan` | Library scanner: finds album folders, parses `Artist - Album [FLAC]` names, reads FLAC metadata into album rows |
-| `musaic-tags` | FLAC mutation primitives: Vorbis comment writes, cover embed, `cover.jpg` sidecar, the per-file apply steps; adding a front picture to a track that has none without rewriting anything else (`add_picture.rs`) and the raw bytes before a track's audio (`lead.rs`) |
+| `musaic-tags` | FLAC mutation primitives: Vorbis comment writes, cover embed, `cover.jpg` sidecar, the per-file apply steps; adding a front picture to a track that has none without rewriting anything else (`add_picture.rs`) and the raw bytes before a track's audio (`lead.rs`); how a new file takes a track's place (`replace.rs`) |
 | `musaic-fsops` | File moves that are not tag writes: filename/directory templates, rename plans and their execution, trash, multi-disc set detection and the conversion plan (`multi_disc.rs`), the per-conversion record under `<config dir>/conversions/` (`conversion_log.rs`) |
 | `musaic-dsp` | Chromaprint fingerprints, duplicate-track clustering, ReplayGain (BS.1770) |
 | `musaic-bpm` | Tempo (BPM) detection |
@@ -276,9 +276,13 @@ the SSE relay). Callers never call those directly.
 - Every connection to the library database is opened through `musaic_db::open_connection` or
   `Db::open`, never `Connection::open`: neither creates a file (only `Db::open_or_create`
   does), and both wait while a restore replaces the file (`musaic-db/src/file.rs`). The
-  replacement first waits, at most 10 seconds, for the open connections of other threads to
+  replacement first waits, at most 10 seconds, for every other open connection to
   close, the file still whole; meanwhile a thread that has a connection may open another, so
-  the two never wait for each other. An open's wait
+  the two never wait for each other. If one is still open then, the restore is refused on
+  every platform (`RestoreError::InUse`, `Busy` with the reason `DatabaseInUse`) with nothing
+  changed: a connection whose close is under way while the files are swapped would remove the
+  restored database's WAL by its name. So no connection is held over a network request without
+  the work guard, unless a restore suspends its thread. An open's wait
   comes last in every lock order and can be made with any lock held: the replacing thread
   takes no lock while it lasts, and it ends before the restore does. A connection is not kept
   over a wait for `App::db_gate`, which is another matter: a restore holds it until its
@@ -664,4 +668,7 @@ See `SECURITY.md`.
 - Clippy with `-D warnings` and `cargo fmt` must be clean; CI checks both.
 - Keep comments about *why*; the code says what.
 - Cover images are normalised to JPEG before they are written.
+- A FLAC is never written in place: a save writes the whole new file beside it, syncs it,
+  renames it over the old one and syncs the folder (`musaic-tags/src/replace.rs`), so a crash
+  leaves the old file or the new one. A new way to change a FLAC goes through it.
 - MusicBrainz is paced (one request per second) by `musaic-net`; do not bypass the client.

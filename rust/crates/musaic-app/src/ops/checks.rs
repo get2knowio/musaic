@@ -34,8 +34,8 @@ pub use musaic_services::check_ops::{ConversionPreview, PlanPreview};
 pub use musaic_services::check_sweep::SweepState;
 use musaic_services::error::NoLibraryKind;
 use musaic_services::gate::WorkKind;
-use musaic_services::recording_canonical::duplicate_finding_canonical;
 pub use musaic_services::recording_canonical::{CanonicalRecording, Reason};
+use musaic_services::recording_canonical::{canonical_of, finding_recording};
 use rusqlite::Connection;
 
 use super::error::{OpError, Subject};
@@ -263,9 +263,10 @@ impl Checks<'_> {
     /// definitive ones only. A lookup that failed is an answer with a reason,
     /// not an error.
     pub fn duplicate_canonical(&self, finding_id: i64) -> Result<CanonicalRecording, OpError> {
-        let conn = self.conn()?;
+        // No connection is held over the request: a restore waits for it.
+        let mbid = finding_recording(&self.conn()?, finding_id)?;
         let mb = musaic_net::MusicBrainzClient::new(self.app.0.transport.clone());
-        duplicate_finding_canonical(&conn, finding_id, &mb, &self.app.0.recording_canonical)
+        canonical_of(mbid.as_deref(), &mb, &self.app.0.recording_canonical)
     }
 
     /// The background check sweep's progress now.

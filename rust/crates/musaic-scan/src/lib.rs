@@ -10,7 +10,7 @@ mod listing;
 mod scan;
 
 pub use dirparse::{DirectoryParse, parse_album_dir};
-pub use listing::{dir_names, list_flacs, listed_spelling, py_resolve};
+pub use listing::{dir_names, is_save_temp, list_flacs, listed_spelling, py_resolve};
 pub use scan::{
     Album, COVER_FILENAMES, TrackArtist, TrackOrder, parse_tracknum, scan_album, scan_library,
 };

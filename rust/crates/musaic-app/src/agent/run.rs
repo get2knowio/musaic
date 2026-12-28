@@ -67,7 +67,9 @@ pub(crate) fn apply_guard(app: &App) -> Result<musaic_services::gate::WorkGuard,
                 ToolErrorCode::Restoring,
                 "a restore is running; try again when it ends",
             ),
-            Busy::WorkRunning => ToolError::new(ToolErrorCode::Busy, "the app is busy"),
+            Busy::WorkRunning | Busy::DatabaseInUse => {
+                ToolError::new(ToolErrorCode::Busy, "the app is busy")
+            }
         })
 }
 

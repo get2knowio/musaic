@@ -499,7 +499,8 @@ pub enum EntryKind {
     Cover(Vec<u8>),
     /// The per-album track-tag sidecar.
     Sidecar,
-    /// Operating-system clutter (`.DS_Store`, `Thumbs.db`, AppleDouble).
+    /// Clutter: the operating system's (`.DS_Store`, `Thumbs.db`,
+    /// AppleDouble), or a copy a tag save cut short by a crash left behind.
     Junk,
     /// Any other file that is not a FLAC (a rip log, a cue sheet, a
     /// booklet).
@@ -1205,7 +1206,9 @@ pub fn entry_kind_of(name: &str) -> Option<EntryKind> {
     if name == SIDECAR_FILENAME {
         return Some(EntryKind::Sidecar);
     }
-    if name.starts_with("._") || [".ds_store", "thumbs.db", "desktop.ini"].contains(&lower.as_str())
+    if name.starts_with("._")
+        || [".ds_store", "thumbs.db", "desktop.ini"].contains(&lower.as_str())
+        || musaic_scan::is_save_temp(name)
     {
         return Some(EntryKind::Junk);
     }
@@ -3602,6 +3605,10 @@ mod tests {
         ] {
             assert!(!is_rename_temp(n), "{n}");
         }
+        // Left by a tag save, not by a rename: clutter, never moved along.
+        let left = ".01 - A.flac.musaic-tags.tmp";
+        assert!(!is_rename_temp(left));
+        assert_eq!(entry_kind_of(left), Some(EntryKind::Junk));
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join(".01 - A.flac.renaming.tmp"), b"x").unwrap();
         let m = gather_member("a", tmp.path(), None);

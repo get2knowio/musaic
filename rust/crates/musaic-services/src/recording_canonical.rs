@@ -201,18 +201,14 @@ fn internal(detail: impl std::fmt::Display) -> OpError {
     OpError::internal(detail)
 }
 
-/// `duplicate_finding_canonical(finding_id)` (health.py:224-265). Errors:
-/// 404 `Finding not found`; 500 (the host answers FastAPI's plain
-/// `Internal Server Error`, the detail is for the log) where the Python
-/// app's handler raised: a database error, a stored detail or MBID of a
-/// shape the Python app's code failed on. A malformed MusicBrainz answer is
-/// not one of them: it answers the `unreadable_answer` reason.
-pub fn duplicate_finding_canonical<T: Transport>(
-    conn: &Connection,
-    finding_id: i64,
-    mb: &MusicBrainzClient<T>,
-    cache: &RecordingCanonicalCache,
-) -> Result<CanonicalRecording, OpError> {
+/// The recording a duplicate-tracks finding names, `None` when it names none:
+/// the first half of [`duplicate_finding_canonical`], all it reads from the
+/// database, so that a caller can close its connection before
+/// [`canonical_of`] makes a request. Errors: 404 `Finding not found`; 500 (the
+/// host answers FastAPI's plain `Internal Server Error`, the detail is for the
+/// log) where the Python app's handler raised: a database error, a stored
+/// detail or MBID of a shape the Python app's code failed on.
+pub fn finding_recording(conn: &Connection, finding_id: i64) -> Result<Option<String>, OpError> {
     let finding = get_finding(conn, finding_id).map_err(|e| internal(e.to_string()))?;
     let Some(finding) = finding.filter(|f| f.check_id == CHECK_ID) else {
         return Err(OpError::NotFound {
@@ -232,7 +228,7 @@ pub fn duplicate_finding_canonical<T: Transport>(
         Some(Value::Object(o)) => match o.get("recording_mbid") {
             None | Some(Value::Null) => None,
             Some(Value::String(s)) if s.is_empty() => None,
-            Some(Value::String(s)) => Some(s.as_str()),
+            Some(Value::String(s)) => Some(s.clone()),
             // `if not mbid` passes falsy values; a truthy non-string is looked
             // up by its str() in the Python app (or fails as unhashable). Not
             // reproduced: no check writes one.
@@ -249,6 +245,28 @@ pub fn duplicate_finding_canonical<T: Transport>(
         Some(Value::Array(a)) if a.is_empty() => None,
         Some(other) => return Err(internal(format!("finding detail is {other}"))),
     };
+    Ok(mbid)
+}
+
+/// `duplicate_finding_canonical(finding_id)` (health.py:224-265): the errors of
+/// [`finding_recording`], and what [`canonical_of`] answers.
+pub fn duplicate_finding_canonical<T: Transport>(
+    conn: &Connection,
+    finding_id: i64,
+    mb: &MusicBrainzClient<T>,
+    cache: &RecordingCanonicalCache,
+) -> Result<CanonicalRecording, OpError> {
+    let mbid = finding_recording(conn, finding_id)?;
+    canonical_of(mbid.as_deref(), mb, cache)
+}
+
+/// What MusicBrainz calls the recording [`finding_recording`] answered. A
+/// malformed answer is no error: it is the `unreadable_answer` reason.
+pub fn canonical_of<T: Transport>(
+    mbid: Option<&str>,
+    mb: &MusicBrainzClient<T>,
+    cache: &RecordingCanonicalCache,
+) -> Result<CanonicalRecording, OpError> {
     let Some(mbid) = mbid else {
         let reason = Reason {
             code: NO_MBID_CODE,

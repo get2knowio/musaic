@@ -157,6 +157,13 @@ Security.
 
 ### Fixed
 
+- **A crash or power loss while tags or an embedded cover are saved can no longer damage a
+  music file.** A small change used to be written into the file itself; now every save writes
+  a complete new file, makes sure it is on the disk and only then puts it in the old one's
+  place. A save therefore needs free space for one more copy of the track while it runs, takes
+  as long as copying the track, and no longer works in a folder where files cannot be created.
+  If the track has other hard links, they keep the old tags and the save says so. A copy that
+  a crash leaves behind is removed by the next save in that folder.
 - Offline, **Tags don't match canonical** never ran and Review did not say so. It now checks
   the albums that have no MusicBrainz match, whose missing tags and sort names need no
   lookup, and Review says for how many others it has not run. Those keep their findings and
