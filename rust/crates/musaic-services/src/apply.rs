@@ -61,7 +61,7 @@
 //! - A rename moves the file's `track_fingerprints` row too
 //!   (`musaic_db::renames::rename_track_files`); the Python app moved only
 //!   `track_tags`.
-//! - A save whose new metadata does not fit rewrites the file
+//! - A save writes a new file and renames it over the old one
 //!   (`musaic_tags::preserve`); what it could not carry over (an extended
 //!   attribute, the owner, a hard link) is listed in `file_done.warnings`,
 //!   a key present only then. `apply_direct` adds a count of them to its

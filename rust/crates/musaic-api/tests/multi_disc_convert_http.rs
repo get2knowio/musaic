@@ -46,7 +46,7 @@ fn flac_bytes(tags: &[(&str, String)]) -> Vec<u8> {
     out.push(0x04);
     out.extend_from_slice(&(vc.len() as u32).to_be_bytes()[1..]);
     out.extend_from_slice(&vc);
-    // Padding, so a tag write fits in place.
+    // Padding, so a tag write keeps the file's size.
     out.push(0x81);
     out.extend_from_slice(&1024u32.to_be_bytes()[1..]);
     out.extend_from_slice(&[0; 1024]);
@@ -1175,8 +1175,7 @@ async fn real_failures_stop_cleanly_and_a_second_convert_finishes() {
     let (status, body) = w.post(id, p["digest"].as_str().unwrap()).await;
     assert_eq!(status, 200, "{body}");
     if body["ok"] == json!(true) {
-        // The tag writer replaced the file instead of writing it in place,
-        // which a read-only file allows: nothing more to see here.
+        // Root may write a read-only file: nothing more to see here.
         return;
     }
     let b2 = body["files"]

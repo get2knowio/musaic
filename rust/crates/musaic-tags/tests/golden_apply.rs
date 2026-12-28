@@ -829,18 +829,16 @@ fn case_sensitive_sidecar_uppercase_existing() {
     run_in(golden_case_sensitive(), "sidecar-uppercase-existing");
 }
 
-/// Crash-safety of the writer: a write that fits the old metadata
-/// region is done in place, like mutagen (same inode); one that changes the
-/// region's size goes through a fsynced temp file + rename (new inode, same
-/// permissions, no temp left behind) where mutagen shifts the audio inside
-/// the file. Either way the bytes equal the Python app's (golden scenarios
-/// `single-field` and `no-padding`).
+/// Crash-safety of the writer: a write goes through a synced temp file +
+/// rename (new inode, same permissions, no temp left behind), whether it fits
+/// the old metadata region (`single-field`) or not (`no-padding`), where
+/// mutagen writes inside the file. The bytes equal the Python app's.
 #[cfg(unix)]
 #[test]
-fn save_is_in_place_when_it_fits_and_replaces_otherwise() {
+fn a_save_replaces_the_file_whether_it_fits_or_not() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let g = golden();
-    for (id, expect_in_place) in [("single-field", true), ("no-padding", false)] {
+    for id in ["single-field", "no-padding"] {
         let sc = g["scenarios"]
             .as_array()
             .unwrap()
@@ -868,7 +866,6 @@ fn save_is_in_place_when_it_fits_and_replaces_otherwise() {
             .iter()
             .map(|n| fs::metadata(album.join(n)).unwrap().ino())
             .collect();
-        let mut modes = Vec::new();
         for n in &names {
             let mut f = FlacFile::open(&album.join(n)).unwrap();
             for p in sc["suggestions"].as_array().unwrap() {
@@ -882,12 +879,11 @@ fn save_is_in_place_when_it_fits_and_replaces_otherwise() {
             }
             let report = f.save().unwrap();
             assert!(report.warnings.is_empty(), "{id}: {n}: {report:?}");
-            modes.push(report.mode);
         }
         let golden_files = sc["rounds"][0]["files"].as_array().unwrap();
         for (n, ino) in names.iter().zip(&inodes) {
             let meta = fs::metadata(album.join(n)).unwrap();
-            assert_eq!(meta.ino() == *ino, expect_in_place, "{id}: {n}: inode");
+            assert_ne!(meta.ino(), *ino, "{id}: {n}: inode");
             assert_eq!(
                 meta.permissions().mode() & 0o777,
                 0o640,
@@ -903,12 +899,6 @@ fn save_is_in_place_when_it_fits_and_replaces_otherwise() {
                 "{id}: {n}"
             );
         }
-        let want = if expect_in_place {
-            musaic_tags::SaveMode::InPlace
-        } else {
-            musaic_tags::SaveMode::Replaced
-        };
-        assert!(modes.iter().all(|m| *m == want), "{id}: {modes:?}");
         assert!(
             !sorted_names(&album).iter().any(|n| n.ends_with(".tmp")),
             "{id}: temp file left behind"
@@ -920,11 +910,9 @@ fn save_is_in_place_when_it_fits_and_replaces_otherwise() {
 /// file for writing, so a read-only FLAC is refused whether or not the new
 /// metadata fits; the refusal is the same error (kind and OS error) in both
 /// cases, the Python app's (mutagen's `open(path, "rb+")`; services golden
-/// `one-file-fails` / `one-file-fails-grows`). Directory permissions, for
-/// the record: a writable file in a read-only directory is saved in place
-/// when the metadata fits (bytes equal the Python app's), and refused untouched
-/// when it does not (the temp file the writer needs cannot be created; mutagen
-/// would have shifted the audio in place and succeeded).
+/// `one-file-fails` / `one-file-fails-grows`). A writable file in a read-only
+/// directory is refused untouched as well: the temp file the writer needs
+/// cannot be created there (mutagen writes inside the file and succeeds).
 #[cfg(unix)]
 #[test]
 fn read_only_file_and_directory_combinations() {
@@ -985,31 +973,11 @@ fn read_only_file_and_directory_combinations() {
         let res = f.save();
         set_mode(&album, 0o755);
         set_mode(&path, 0o644);
-        let fits = id == "single-field";
-        match res {
-            Ok(report) => {
-                assert!(!file_ro && fits, "{label}: saved");
-                assert_eq!(report.mode, musaic_tags::SaveMode::InPlace, "{label}");
-                let gf = sc["rounds"][0]["files"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|x| path.file_name().unwrap().to_str() == x["name"].as_str())
-                    .unwrap();
-                assert_eq!(
-                    sha(&fs::read(&path).unwrap()),
-                    gf["sha256"].as_str().unwrap(),
-                    "{label}: bytes"
-                );
-            }
-            Err(e) => {
-                assert!(file_ro || !fits, "{label}: refused: {e}");
-                assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{label}: {e}");
-                assert_eq!(fs::read(&path).unwrap(), before, "{label}: untouched");
-                assert_eq!(fs::metadata(&path).unwrap().ino(), ino, "{label}: inode");
-                errors.push((label.clone(), e.kind(), e.raw_os_error()));
-            }
-        }
+        let e = res.expect_err(&label);
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{label}: {e}");
+        assert_eq!(fs::read(&path).unwrap(), before, "{label}: untouched");
+        assert_eq!(fs::metadata(&path).unwrap().ino(), ino, "{label}: inode");
+        errors.push((label.clone(), e.kind(), e.raw_os_error()));
         assert!(
             !sorted_names(&album).iter().any(|n| n.ends_with(".tmp")),
             "{label}: temp file left behind"

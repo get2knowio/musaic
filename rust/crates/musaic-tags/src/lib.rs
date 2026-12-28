@@ -6,6 +6,7 @@
 //! - [`cover`] - `normalize_to_jpeg` and `_build_picture`;
 //! - [`sidecar`] - `save_cover_to_album_dir`;
 //! - [`preserve`] - what a rewritten FLAC keeps of the file it replaces;
+//! - [`replace`] - how the new file takes the old one's place;
 //! - [`apply`] - `apply_to_album_iter` and the file steps of
 //!   `services/apply.apply_album_changes_iter`.
 
@@ -15,6 +16,8 @@ pub mod cover;
 pub mod flac;
 pub mod lead;
 pub mod preserve;
+#[doc(hidden)]
+pub mod replace;
 pub mod sidecar;
 
 pub use apply::{
@@ -26,7 +29,7 @@ pub use apply::{
     removable_track_fields, removal_aliases,
 };
 pub use cover::{build_picture, normalize_to_jpeg};
-pub use flac::{FlacFile, Picture, SaveMode, SaveReport, VorbisComment};
+pub use flac::{FlacFile, Picture, SaveReport, VorbisComment};
 pub use sidecar::{
     is_cover_sidecar_name, restore_cover_sidecars, save_cover_to_album_dir, write_cover_file,
 };

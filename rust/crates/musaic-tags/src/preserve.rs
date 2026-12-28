@@ -1,8 +1,8 @@
 //! Carrying a file's metadata over to the file that replaces it.
 //!
-//! When new metadata does not fit the old metadata region, [`crate::flac`]
-//! writes the whole file to a temporary sibling and renames it over the
-//! original (crash-safe: a crash leaves either the old or the new file).
+//! A save ([`crate::flac`]) writes the whole file to a temporary sibling and
+//! renames it over the original (crash-safe: a crash leaves either the old or
+//! the new file).
 //! The replacement is a new file, so everything the filesystem keeps about
 //! the old one, rather than in it, has to be copied explicitly before the
 //! rename. The policy, per kind:
@@ -32,12 +32,11 @@
 //!   attributes (some network shares, FAT) cannot list any on the original,
 //!   so there is nothing to keep and nothing to report.
 //! - **Modification time is not preserved**: the content changed, and the
-//!   library scan detects tag edits by modification time, as it does for a
-//!   save that is written in place.
-//! - **Hard links are broken, never shifted in place**: rewriting the shared
-//!   file in place (moving the audio) is not crash-safe and can destroy the
-//!   audio of every name at once; breaking the link loses nothing (the other
-//!   names keep the old, intact file) and is reported.
+//!   library scan detects tag edits by modification time.
+//! - **Hard links are broken, never written through**: writing the shared
+//!   file in place is not crash-safe and can damage it under every name at
+//!   once; breaking the link loses nothing (the other names keep the old,
+//!   intact file) and is reported.
 //!
 //! Not covered: macOS ACLs and BSD file flags (no safe API in std; ACLs
 //! inherited from the folder are applied to the new file by the OS anyway),
@@ -86,9 +85,8 @@ fn hard_links(meta: &Metadata, warnings: &mut Vec<String>) {
             ("s", "show")
         };
         warnings.push(format!(
-            "This file had {others} other hard link{s}. The new tags did not fit, so the \
-             file was rewritten as a new file under this name only; the other link{s} \
-             still {show} the old tags."
+            "This file had {others} other hard link{s}. It was rewritten as a new file \
+             under this name only; the other link{s} still {show} the old tags."
         ));
     }
 }

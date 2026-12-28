@@ -19,7 +19,7 @@ use musaic_tags::{
 
 /// Minimal FLAC (STREAMINFO + VORBIS_COMMENT + 1 KiB PADDING, no audio
 /// frames): the recipe of the fsops golden generator's `flac_bytes` plus
-/// padding, so a same-length tag edit is written in place.
+/// padding.
 fn flac_bytes(tags: &[(&str, &str)]) -> Vec<u8> {
     let mut si = Vec::new();
     si.extend_from_slice(&[0x10, 0, 0x10, 0, 0, 0, 0, 0, 0, 0]);
@@ -70,6 +70,11 @@ fn rename_failures(events: &[Event]) -> Vec<RenameFailure> {
 }
 
 fn renumber(album: &Path) -> Vec<Event> {
+    renumber_then(album, &|_| ())
+}
+
+/// [`renumber`], with `seen` called at each event.
+fn renumber_then(album: &Path, seen: &dyn Fn(&Event)) -> Vec<Event> {
     let mut events = Vec::new();
     apply_to_album_iter(
         album,
@@ -81,7 +86,10 @@ fn renumber(album: &Path) -> Vec<Event> {
         &Default::default(),
         None,
         false,
-        &mut |e| events.push(e),
+        &mut |e| {
+            seen(&e);
+            events.push(e);
+        },
     )
     .unwrap();
     events
@@ -193,8 +201,8 @@ fn rename_onto_existing_file_logs_rollback() {
 // the Python app: musaic/tags.py:290
 // `log.exception("rename batch failed; attempting rollback")`.
 // Deliberate difference: ERROR with ": <error>" appended instead of a
-// Python traceback. Driven by a read-only album dir: the tag write is in
-// place, the staging rename is refused. The new TRACKNUMBER stays written
+// Python traceback. Driven by an album dir that turns read-only once the
+// tags are written: the staging rename is refused. The new TRACKNUMBER stays written
 // (rolling a tag write back could fail the same way); deliberate change:
 // the `done` event names the file that kept its old name, where the
 // Python app only logged the batch failure.
@@ -204,14 +212,18 @@ fn failed_rename_batch_logs_error() {
     let album = tmp.path().join("album");
     std::fs::create_dir(&album).unwrap();
     std::fs::write(album.join("01 a.flac"), flac_bytes(&[("TRACKNUMBER", "1")])).unwrap();
-    std::fs::set_permissions(&album, std::fs::Permissions::from_mode(0o555)).unwrap();
-    let (events, lines) = capture(|| renumber(&album));
+    let read_only = |e: &Event| {
+        if matches!(e, Event::FileDone(_)) {
+            std::fs::set_permissions(&album, std::fs::Permissions::from_mode(0o555)).unwrap();
+        }
+    };
+    let (events, lines) = capture(|| renumber_then(&album, &read_only));
     std::fs::set_permissions(&album, std::fs::Permissions::from_mode(0o755)).unwrap();
     let saved = events.iter().any(|e| match e {
         Event::FileDone(c) => c.error.is_none(),
         _ => false,
     });
-    assert!(saved, "the in-place tag write must succeed: {events:?}");
+    assert!(saved, "the tag write must succeed: {events:?}");
     only(
         &lines,
         Level::Error,

@@ -43,6 +43,21 @@ pub fn list_flacs(album_dir: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// Whether `name` is the temporary one a tag save gives its new file
+/// (`musaic-tags`): `.<name>.flac.musaic-tags.tmp`, or 64 hex digits for the
+/// name where it was too long. Found while no save runs, it was left by a
+/// crash. The suffix is not `.flac`, so nothing lists it as a track.
+pub fn is_save_temp(name: &str) -> bool {
+    let Some(stem) = name
+        .strip_prefix('.')
+        .and_then(|n| n.strip_suffix(".musaic-tags.tmp"))
+    else {
+        return false;
+    };
+    has_flac_suffix(stem)
+        || (stem.len() == 64 && stem.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
+
 /// The names `dir` lists, in the order the listing returns them. `Err` when
 /// the directory, or an entry while listing it, cannot be read.
 pub fn dir_names(dir: &Path) -> std::io::Result<Vec<OsString>> {
@@ -162,6 +177,31 @@ fn resolve_abs(abs: &Path, hops: u32) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_names_a_tag_save_gives_are_its_leftovers() {
+        let digest = "0a".repeat(32);
+        for n in [
+            ".01 - A.flac.musaic-tags.tmp".to_string(),
+            ".A.FLAC.musaic-tags.tmp".into(),
+            format!(".{digest}.musaic-tags.tmp"),
+        ] {
+            assert!(is_save_temp(&n), "{n}");
+        }
+        for n in [
+            "01 - A.flac.musaic-tags.tmp".to_string(),
+            ".01 - A.flac.musaic-cover.tmp".into(),
+            ".01 - A.flac.musaic-tags.tmp.bak".into(),
+            ".notes.txt.musaic-tags.tmp".into(),
+            "..flac.musaic-tags.tmp".into(),
+            ".musaic-tags.tmp".into(),
+            format!(".{}.musaic-tags.tmp", &digest[1..]),
+            format!(".{}.musaic-tags.tmp", digest.to_uppercase()),
+            "01 - A.flac".into(),
+        ] {
+            assert!(!is_save_temp(&n), "{n}");
+        }
+    }
 
     /// The exact name wins; otherwise the one same-file entry; two
     /// same-file entries (hard links) or no handle say nothing.
