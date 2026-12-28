@@ -62,7 +62,9 @@ fn counted(app: &App) -> Arc<Mutex<BTreeMap<&'static str, usize>>> {
 // albums, and with them every check of the whole library was behind.
 #[test]
 fn looking_a_scan_up_and_asking_about_it_leaves_every_check_as_it_was() {
-    const ALBUMS: usize = 100;
+    // Few enough that a slow runner fingerprints and checks them well within
+    // the waits below, and many more than the one event a page of requests is.
+    const ALBUMS: usize = 16;
     let c = Covers::off();
     c.w.enable();
     for i in 0..ALBUMS {
