@@ -461,13 +461,19 @@ impl CoverRule<'_> {
     /// keeps; writes nothing to the library or the catalog.
     pub fn assess(&self, album_id: &str) -> Result<Assessment, OpError> {
         let app = self.app;
-        let conn = self.conn()?;
         let library = resolved(&self.library()?);
         let held = covers::held_with_batches(app);
-        let checks = covers::prepare::unfinished(app, &conn, &library)?;
+        // No connection is held over the request, or the wait for one of the
+        // dispatcher's: a restore waits for it.
+        let (checks, album) = {
+            let conn = self.conn()?;
+            let checks = covers::prepare::unfinished(app, &conn, &library)?;
+            let album = musaic_db::release_confirmations::evaluated_facts(&conn, album_id)?;
+            (checks, album)
+        };
         let _images = app.0.cover_preparer.fetching();
-        let (found, _) =
-            covers::prepare::assess(app, &conn, album_id, &app.0.transport, &held, &checks)?;
+        let transport = &app.0.transport;
+        let (found, _) = covers::prepare::assess(app, album, album_id, transport, &held, &checks);
         Ok(found)
     }
 

@@ -779,6 +779,13 @@ async fn restore_refused_while_a_check_runs() {
     configure(&app, &sb).await;
     let scan = common::scan(&app).await;
     assert!(scan.text().contains("event: done"));
+    // What the scan started in the background takes the work guard too: only
+    // once that is over is a held guard the check run's.
+    assert!(st.bus().wait_background_idle(Duration::from_secs(30)));
+    eventually("the scan's follow-up is over", || {
+        st.gate().snapshot() == (0, false)
+    })
+    .await;
     let lock = rusqlite::Connection::open(st.db_path()).unwrap();
     lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
     let app2 = app.clone();

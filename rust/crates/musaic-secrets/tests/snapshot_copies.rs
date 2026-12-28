@@ -185,8 +185,15 @@ fn first_launch_moves_the_key_and_cleans_old_snapshots() {
 /// verified, then it replaces the aside and the WAL / shm asides go.
 #[test]
 fn restore_aside_with_its_wal_is_scrubbed() {
+    // The second is what another restore in the same second sets aside.
+    for tag in ["20260101-000000Z", "20260101-000000Z.1"] {
+        an_aside_with_its_wal_is_scrubbed(tag);
+    }
+}
+
+fn an_aside_with_its_wal_is_scrubbed(tag: &str) {
     let (_t, dir, db) = config();
-    let aside = dir.join("library.db.bak-20260101-000000Z");
+    let aside = dir.join(format!("library.db.bak-{tag}"));
     {
         let c = db.connection();
         c.execute(&format!("VACUUM INTO '{}'", aside.display()), [])
@@ -211,12 +218,12 @@ fn restore_aside_with_its_wal_is_scrubbed() {
     std::fs::copy(&work, &aside).unwrap();
     std::fs::copy(
         dir.join("work-src.db-wal"),
-        dir.join("library.db-wal.bak-20260101-000000Z"),
+        dir.join(format!("library.db-wal.bak-{tag}")),
     )
     .unwrap();
     std::fs::copy(
         dir.join("work-src.db-shm"),
-        dir.join("library.db-shm.bak-20260101-000000Z"),
+        dir.join(format!("library.db-shm.bak-{tag}")),
     )
     .unwrap();
     drop(w);
@@ -224,7 +231,7 @@ fn restore_aside_with_its_wal_is_scrubbed() {
         let _ = std::fs::remove_file(format!("{}{ext}", work.display()));
     }
     assert!(file_contains(
-        &dir.join("library.db-wal.bak-20260101-000000Z"),
+        &dir.join(format!("library.db-wal.bak-{tag}")),
         KEY
     ));
 
@@ -233,8 +240,8 @@ fn restore_aside_with_its_wal_is_scrubbed() {
     assert!(r.copies_left.is_empty(), "{:?}", r.copies_left);
     drop(db);
     assert!(files_containing(&dir, KEY).is_empty());
-    assert!(!dir.join("library.db-wal.bak-20260101-000000Z").exists());
-    assert!(!dir.join("library.db-shm.bak-20260101-000000Z").exists());
+    assert!(!dir.join(format!("library.db-wal.bak-{tag}")).exists());
+    assert!(!dir.join(format!("library.db-shm.bak-{tag}")).exists());
     assert_eq!(
         row(&aside, "theme").as_deref(),
         Some("dark"),

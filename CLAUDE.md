@@ -265,9 +265,13 @@ the SSE relay). Callers never call those directly.
 - Every connection to the library database is opened through `musaic_db::open_connection` or
   `Db::open`, never `Connection::open`: neither creates a file (only `Db::open_or_create`
   does), and both wait while a restore replaces the file (`musaic-db/src/file.rs`). The
-  replacement first waits, at most 10 seconds, for the open connections of other threads to
+  replacement first waits, at most 10 seconds, for every other open connection to
   close, the file still whole; meanwhile a thread that has a connection may open another, so
-  the two never wait for each other. An open's wait
+  the two never wait for each other. If one is still open then, the restore is refused on
+  every platform (`RestoreError::InUse`, `Busy` with the reason `DatabaseInUse`) with nothing
+  changed: a connection whose close is under way while the files are swapped would remove the
+  restored database's WAL by its name. So no connection is held over a network request without
+  the work guard, unless a restore suspends its thread. An open's wait
   comes last in every lock order and can be made with any lock held: the replacing thread
   takes no lock while it lasts, and it ends before the restore does. A connection is not kept
   over a wait for `App::db_gate`, which is another matter: a restore holds it until its

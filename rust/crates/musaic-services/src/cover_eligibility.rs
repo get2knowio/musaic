@@ -18,7 +18,7 @@ use std::time::SystemTime;
 use musaic_checks::inputs::plan_stale;
 use musaic_checks::{CheckEnv, CheckError, Granularity};
 use musaic_db::cover_runs::Reason;
-use musaic_db::release_confirmations::evaluated_facts;
+use musaic_db::release_confirmations::{EvaluatedFacts, evaluated_facts};
 use musaic_tags::cover::front_picture_block;
 use musaic_tags::lead::{LayoutError, MAX_LEAD_TO_ADD_TO, read_lead_from};
 use rusqlite::Connection;
@@ -118,49 +118,63 @@ pub fn assess(
     album_id: &str,
     env: &EligibilityEnv<'_>,
 ) -> Result<Assessment, musaic_db::Error> {
-    let Some(album) = evaluated_facts(conn, album_id)? else {
-        return Ok(Assessment::Left(Reason::Missing));
+    Ok(assess_facts(
+        evaluated_facts(conn, album_id)?,
+        album_id,
+        env,
+    ))
+}
+
+/// [`assess`] from what the database holds of the album (`None`: no such
+/// album), for a caller that keeps no connection open over the image's request.
+pub fn assess_facts(
+    album: Option<EvaluatedFacts>,
+    album_id: &str,
+    env: &EligibilityEnv<'_>,
+) -> Assessment {
+    let Some(album) = album else {
+        return Assessment::Left(Reason::Missing);
     };
     if album.missing_since.is_some_and(|m| !m.is_empty()) {
-        return Ok(Assessment::Left(Reason::Missing));
+        return Assessment::Left(Reason::Missing);
     }
     if !album.chosen {
-        return Ok(Assessment::Left(Reason::NotConfirmed));
+        return Assessment::Left(Reason::NotConfirmed);
     }
     let Some(release_id) = album.release_mbid.filter(|id| is_release_id(id)) else {
-        return Ok(Assessment::Left(Reason::NoReleaseId));
+        return Assessment::Left(Reason::NoReleaseId);
     };
     let Some(folder) = album.path.map(PathBuf::from) else {
-        return Ok(Assessment::Left(Reason::Unreadable));
+        return Assessment::Left(Reason::Unreadable);
     };
     if env.held.ids.contains(album_id) || env.held.paths.contains(&*folder.to_string_lossy()) {
-        return Ok(Assessment::Left(Reason::Held));
+        return Assessment::Left(Reason::Held);
     }
     if !(env.checks_finished)(album_id) {
-        return Ok(Assessment::Left(Reason::ChecksUnfinished));
+        return Assessment::Left(Reason::ChecksUnfinished);
     }
     let tracks = match read_tracks(&folder, env.open_for_write) {
         Ok(tracks) => tracks,
-        Err(reason) => return Ok(Assessment::Left(reason)),
+        Err(reason) => return Assessment::Left(reason),
     };
     let image = match env.images.fetch(env.covers, &release_id) {
         Ok(image) => image,
-        Err(ImageError::Unavailable) => return Ok(Assessment::Left(Reason::ImageUnavailable)),
+        Err(ImageError::Unavailable) => return Assessment::Left(Reason::ImageUnavailable),
         Err(ImageError::Invalid | ImageError::Changed) => {
-            return Ok(Assessment::Left(Reason::ImageInvalid));
+            return Assessment::Left(Reason::ImageInvalid);
         }
-        Err(ImageError::NoAnswer) => return Ok(Assessment::NoAnswer),
-        Err(ImageError::Io(_)) => return Ok(Assessment::Left(Reason::Io)),
+        Err(ImageError::NoAnswer) => return Assessment::NoAnswer,
+        Err(ImageError::Io(_)) => return Assessment::Left(Reason::Io),
     };
     let facts = facts(tracks, image.bytes);
     if let Some(reason) = short_of_space(&folder, &facts, env.config_dir, env.space) {
-        return Ok(Assessment::Left(reason));
+        return Assessment::Left(reason);
     }
-    Ok(Assessment::Qualifies(Box::new(Qualified {
+    Assessment::Qualifies(Box::new(Qualified {
         release_id,
         image,
         facts,
-    })))
+    }))
 }
 
 /// What a list showed of one album.

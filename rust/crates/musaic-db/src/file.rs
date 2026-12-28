@@ -4,16 +4,20 @@
 //! in between would find no file, or the old one's WAL being moved away. A
 //! connection still open on the old file is in the way as well: Windows does
 //! not move a file with a handle on it, and elsewhere the last connection to
-//! close removes the WAL by its name, while that is being moved or, worse, once
-//! the name is the restored database's. Not every user of the database holds
+//! close removes the WAL and its index by their names. SQLite looks whether the
+//! file was moved only before it folds the WAL, so a close under way while the
+//! files are replaced removes the restored database's WAL, and what was
+//! committed to it. Not every user of the database holds
 //! the app's locks over it (reads do not), so it is settled here, where every
 //! connection is made, in two steps:
 //!
 //! 1. The file is still whole, and the replacement waits for the connections
 //!    others have to close. A new open waits, except one by a thread that has a
 //!    connection already: it could not close that one before it has its answer.
-//! 2. Once they are closed, or [`DRAIN_BUDGET`] is over, the file is replaced,
-//!    and every open but the replacing thread's own waits.
+//! 2. Once they are closed, the file is replaced, and every open but the
+//!    replacing thread's own waits. If one is still open when [`DRAIN_BUDGET`]
+//!    is over, there is no second step: the restore is refused, with nothing
+//!    changed, on every platform.
 //!
 //! Nothing waits here for good, whatever locks its thread holds: the first step
 //! is bounded, an open under way takes no lock of the app's, and the thread that
@@ -34,7 +38,8 @@ pub(crate) const DRAIN_BUDGET: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Step {
-    /// Waiting for connections to close; the file is whole.
+    /// Waiting for connections to close; the file is whole, and stays so if
+    /// they do not.
     Draining,
     /// There may be no file.
     Moving,
@@ -182,32 +187,27 @@ pub(crate) fn replacing(path: &Path) -> Replacing {
 }
 
 impl Replacing {
-    /// Wait for the connections of other threads to close, at most `budget`,
-    /// and then keep every open out. Whether they all closed.
-    pub(crate) fn drain(&self, budget: Duration) -> bool {
-        let me = me();
+    /// Wait until no more than `own` connections are open, the caller's, at
+    /// most `budget`, and then keep every open out. When it answers `false`
+    /// one is still open (or being opened) and the file must not be touched.
+    pub(crate) fn drain(&self, own: usize, budget: Duration) -> bool {
         let deadline = Instant::now() + budget;
         let mut files = files();
-        let drained = loop {
+        loop {
             let file = entry(&mut files, &self.0);
-            if file.opening == 0 && file.connections.iter().all(|t| *t == me) {
-                break true;
+            if file.opening == 0 && file.connections.len() <= own {
+                file.replacing = Some((me(), Step::Moving));
+                return true;
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                break false;
+                return false;
             }
             files = CHANGED
                 .wait_timeout(files, left)
                 .unwrap_or_else(|p| p.into_inner())
                 .0;
-        };
-        entry(&mut files, &self.0).replacing = Some((me, Step::Moving));
-        // Those let in before this end by themselves.
-        while entry(&mut files, &self.0).opening > 0 {
-            files = wait(files);
         }
-        drained
     }
 }
 

@@ -17,6 +17,7 @@ use musaic_db::automation_runs::{self, RunState as RuleRunState};
 use musaic_db::cover_runs::{
     self as db, AlbumRow, Answer, Outcome, Reason, Run, RunKind, RunState, SkipReason,
 };
+use musaic_db::release_confirmations::{EvaluatedFacts, evaluated_facts};
 use musaic_db::scan_commits;
 use musaic_net::{CoverError, CoverImage};
 use musaic_services::album_save::FullCovers;
@@ -58,15 +59,16 @@ impl FullCovers for Noting {
 }
 
 /// Whether `album_id` qualifies now, or why not; and, with no answer, whether
-/// the archive itself failed the request.
+/// the archive itself failed the request. `album` is what the database holds of
+/// it.
 pub(crate) fn assess(
     app: &App,
-    conn: &Connection,
+    album: Option<EvaluatedFacts>,
     album_id: &str,
     transport: &SharedTransport,
     held: &HeldAlbums,
     checks: &Unfinished,
-) -> Result<(Assessment, bool), musaic_db::Error> {
+) -> (Assessment, bool) {
     let finished = |id: &str| checks.finished(id);
     let images = ImageStore::new(app.config_dir());
     let covers = Noting {
@@ -84,8 +86,8 @@ pub(crate) fn assess(
         space: &*app.0.free_space,
         open_for_write: &cover_eligibility::open_for_write,
     };
-    let found = cover_eligibility::assess(conn, album_id, &env)?;
-    Ok((found, covers.answered.get()))
+    let found = cover_eligibility::assess_facts(album, album_id, &env);
+    (found, covers.answered.get())
 }
 
 /// The albums the health checks have not finished with, now.
@@ -325,7 +327,8 @@ impl Preparer {
         }
         let held = super::held_with_batches(app);
         let _images = self.fetching();
-        let (found, answered) = assess(app, conn, album, host.transport, &held, &checks)?;
+        let facts = evaluated_facts(conn, album)?;
+        let (found, answered) = assess(app, facts, album, host.transport, &held, &checks);
         if (host.interrupted)() {
             return Ok(Pass::Stopped);
         }
