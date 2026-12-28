@@ -12,7 +12,8 @@
 //! planned (rule 6): their findings and rows stay as they are.
 //!
 //! **When.** The sweep is a bus subscriber (`_check_sweep_wake` in
-//! musaic-events' catalog, rule 1): every event wakes it, and
+//! musaic-events' catalog, rule 1): every event that can change an input of a
+//! check wakes it, and
 //! [`CheckSweeper::start`] wakes it once at startup. Wakes are coalesced: a
 //! pass starts once [`SweepDeps::settle`] has passed without another one, so
 //! a burst of events (a scan, the fingerprint pool) is one pass. A
@@ -48,7 +49,8 @@
 //! never writes tags or files: no fix runs here. Its runs are made with
 //! `in_post_scan_rerun` set, so events they publish (an anchor stored) do not
 //! start the bus-driven reruns; they wake the sweep, which reruns what they
-//! made stale.
+//! made stale. That ends: a match just stored or renewed is fresh, so the
+//! next pass writes none, and a write that changed nothing publishes nothing.
 //!
 //! **Stopping.** The sweep takes no work guard: it never makes a restore wait
 //! with a 409 or a quit ask for confirmation. A restore calls

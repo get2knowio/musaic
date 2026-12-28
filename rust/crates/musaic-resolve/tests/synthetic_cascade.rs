@@ -698,6 +698,34 @@ fn on(i: usize, score: f64, groups: Vec<Value>) -> Value {
     )])
 }
 
+/// A match found by audio that replaces a rejected one is announced, also when
+/// the release listing, whose backfill would announce it, does not answer.
+#[test]
+fn a_vote_that_replaces_a_rejected_match_is_announced() {
+    let world = World::new()
+        .stored(RG_OTHER, Some(REL_OTHER), 100, FRESH)
+        .block(RG_OTHER);
+    world
+        .album
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .mb_release_group_mbid = Some(RG_OTHER.to_owned());
+    let net = vote_net();
+    serve_prints(
+        &net,
+        (0..5)
+            .map(|i| on(i, 0.95, vec![album_ac_group()]))
+            .collect(),
+    );
+    let prints = SynthPrints::new(&net, &album_prints());
+    let resolved = resolve_once(&world, &net, &prints);
+    assert_eq!(world.writes(), [(RG_ALBUM.to_owned(), None, 100)]);
+    let sources: Vec<&str> = resolved.events.iter().map(|e| e.source.as_str()).collect();
+    assert_eq!(sources, ["fingerprint+mb"]);
+}
+
 fn empty_answer() -> Value {
     ac_body(vec![])
 }

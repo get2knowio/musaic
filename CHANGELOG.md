@@ -161,6 +161,10 @@ Security.
   the albums that have no MusicBrainz match, whose missing tags and sort names need no
   lookup, and Review says for how many others it has not run. Those keep their findings and
   are checked once Musaic is online again.
+- Asking for research no longer sets every health check back for the albums asked about, and
+  offline no longer counts them as not checked. A cover request that failed or was discarded,
+  and a lookup that only confirmed the match an album had, are now followed by the checks they
+  concern within seconds instead of up to an hour.
 - The Library search no longer loses letters typed faster than a large collection could be
   filtered: the field keeps what you typed and the list follows.
 - A full rescan of a library folder that went away could mark every album Missing; such a

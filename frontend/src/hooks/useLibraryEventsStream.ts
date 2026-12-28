@@ -132,6 +132,9 @@
  *                                       and removals. ["cover-rule-preview"]
  *                                       and ["cover-list"] are refreshed by
  *                                       none: they are about to be agreed to.
+ *   AlbumMatchRefreshed(album_id)     → nothing: a lookup confirmed the match
+ *                                       the album has. The checks it makes
+ *                                       run again publish their own.
  *   AlbumSaveChanged(save, album)     → ["album-saves"] only (a report:
  *                                       the save's writes publish their own)
  *   AlbumBatchChanged(batch)          → ["album-batches"] only (a report,

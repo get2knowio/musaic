@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use musaic_db::Db;
 use musaic_db::local_attempts::{self, Attempt, FailReason, Outcome};
-use musaic_events::Bus;
+use musaic_events::{Bus, Event, Subscriber, Topic};
 use musaic_net::{Request, Response, Transport, TransportError};
 use musaic_resolve::db_store::DbStore;
 use musaic_resolve::{Env, Resolver};
@@ -436,4 +436,69 @@ fn an_album_not_in_the_cache_records_nothing() {
         local_attempts::of_albums(&w.conn(), None).unwrap(),
         Vec::<Attempt>::new()
     );
+}
+
+/// Every event the lookup of `a` publishes.
+fn published(w: &World) -> Vec<Event> {
+    let seen: Arc<Mutex<Vec<Event>>> = Arc::default();
+    let held = seen.clone();
+    w.parts.bus.register(
+        Topic::Event,
+        Subscriber::from_fn(move |ev| {
+            held.lock().unwrap().push(ev.clone());
+            Ok(())
+        })
+        .name("test"),
+    );
+    w.lookup("a");
+    std::mem::take(&mut *seen.lock().unwrap())
+}
+
+/// The match row as a check's recorded inputs cover it.
+fn match_row(w: &World) -> Option<musaic_db::mb_anchor::MbAnchorRow> {
+    musaic_db::mb_anchor::get_album_mb_anchor(&w.conn(), "a").unwrap()
+}
+
+fn matched(w: &World, release: u32, checked: &str) {
+    w.sql(&format!(
+        "UPDATE albums SET mb_release_group_mbid = '{RG}', mb_match_score = 95,
+             mb_release_mbid = '22222222-2222-4222-8222-22222222222{release}',
+             mb_last_checked_at = '{checked}'"
+    ));
+}
+
+#[test]
+fn a_lookup_that_writes_the_match_says_what_it_wrote() {
+    let anchored = Event::AlbumMbAnchorSet {
+        album_id: "a".into(),
+        source: "musicbrainz".into(),
+    };
+    let refreshed = Event::AlbumMatchRefreshed {
+        album_id: "a".into(),
+    };
+    let (old, new) = ("2001-01-01T00:00:00Z", "2026-11-30T00:00:00Z");
+
+    let w = World::new(Mode::One);
+    assert_eq!(published(&w), std::slice::from_ref(&anchored), "none held");
+
+    // The same release, its time renewed.
+    let w = World::new(Mode::One);
+    matched(&w, 1, old);
+    let before = match_row(&w);
+    assert_eq!(published(&w), [refreshed]);
+    assert_ne!(match_row(&w), before);
+
+    let w = World::new(Mode::One);
+    matched(&w, 2, old);
+    assert_eq!(published(&w), [anchored], "another release");
+
+    // Nothing written: a match read lately, no answer, nothing found.
+    for (mode, checked) in [(Mode::One, new), (Mode::Offline, old), (Mode::Down, old)] {
+        let w = World::new(mode);
+        matched(&w, 1, checked);
+        let before = match_row(&w);
+        assert_eq!(published(&w), []);
+        assert_eq!(match_row(&w), before);
+    }
+    assert_eq!(published(&World::new(Mode::Nothing)), []);
 }

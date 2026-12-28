@@ -29,6 +29,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use musaic_db::local_attempts::{self, Attempt, FailReason, Outcome};
+use musaic_db::mb_anchor::MbAnchorRow;
 use musaic_events::{Bus, Event};
 use musaic_net::{
     AcoustIdClient, ClientError, CoverArtClient, FrontCover, MusicBrainzClient, Transport,
@@ -516,7 +517,9 @@ impl<T: Transport + Clone> ResolveParts<T> {
     /// only re-stamps the time and score of the same match: nothing a
     /// subscriber caches depends on those, and a background sweep
     /// refreshing many anchors would otherwise make the UI reload the
-    /// album list over and over.
+    /// album list over and over. Such a refresh is an `AlbumMatchRefreshed`:
+    /// the checks' recorded inputs cover those columns, so the check sweep
+    /// has to look again.
     pub fn resolve_checked(
         &self,
         conn: &Connection,
@@ -525,13 +528,12 @@ impl<T: Transport + Clone> ResolveParts<T> {
         hint: &str,
         force: bool,
     ) -> Result<CheckedResolution, String> {
-        let identity = |id: &str| {
-            musaic_db::mb_anchor::get_album_mb_anchor(conn, id)
+        let stored = || {
+            musaic_db::mb_anchor::get_album_mb_anchor(conn, album_id)
                 .ok()
                 .flatten()
-                .map(|a| (a.release_group_mbid, a.release_mbid))
         };
-        let before = identity(album_id);
+        let before = stored();
         let now_iso = (self.now_iso)();
         let mb = NetMusicBrainz::new(self.transport.clone());
         let albums = DbAlbums { conn, library_dir };
@@ -584,7 +586,15 @@ impl<T: Transport + Clone> ResolveParts<T> {
             self.resolver.invalidate(Some(album_id));
         }
         for ev in &resolved.events {
-            if ev.album_id == album_id && identity(album_id) == before {
+            let after = stored();
+            let release =
+                |a: &Option<MbAnchorRow>| a.clone().map(|a| (a.release_group_mbid, a.release_mbid));
+            if release(&after) == release(&before) {
+                if after != before {
+                    self.bus.publish(&Event::AlbumMatchRefreshed {
+                        album_id: ev.album_id.clone(),
+                    });
+                }
                 continue;
             }
             self.bus.publish(&Event::AlbumMbAnchorSet {

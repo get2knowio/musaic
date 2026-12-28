@@ -8,8 +8,8 @@
 //! `SKIPPED_WHEN_NULL`), its fingerprint rows (implementation, time computed, AcoustID
 //! recording and score; read from `idx_track_fingerprints_inputs`, not the
 //! fingerprint text), its blocked MusicBrainz release groups and its
-//! research (requests and old job history records: no-cover-art reads
-//! recent cover research). Files are
+//! research as no-cover-art reads it (ended cover requests and old job
+//! history records). Files are
 //! represented by what the scan stores about them (the row's track lists,
 //! cover columns and directory mtime), so a change on disk counts once a
 //! scan has seen it: scans observe. A check's digest for an album is the
@@ -165,17 +165,22 @@ pub fn album_digests(
         "blocked",
         &mut hashers,
     )?;
-    // Research (schema v24): what a check can read of a request is its kind,
-    // state, result and creation time (no-cover-art's window and rule). Not
-    // `revision` or `updated_at`: every lease renewal and progress report
-    // bumps them, and an assistant renews once a minute, so folding them in
-    // would make every check of every album being researched stale again and
-    // again. An old job's history record is never updated but for its album
-    // id, so its id, type, status and acted-on time cover it.
+    // Research (schema v24): exactly the requests a check can read, which are
+    // those of no-cover-art's rule (keep the two in step): an ended request
+    // for a cover, by its state, result and creation time. A request that is
+    // asked, claimed or worked on, or is about something else, changes no
+    // check's answer; folding it in would run every check of the album, and
+    // every check of the whole library, again at each step of an assistant.
+    // Not `revision` or `updated_at`, which each lease renewal bumps. An old
+    // job's history record is never updated but for its album id, so its id,
+    // type, status and acted-on time cover it.
     fold_child_rows(
         conn,
         "SELECT album_id, id, kind, state, result_id, legacy_job_id, created_at \
-         FROM delegated_work ORDER BY album_id, id",
+         FROM delegated_work \
+         WHERE kind = 'cover.research' AND legacy_job_id IS NULL \
+           AND state IN ('failed', 'applied', 'discarded') \
+         ORDER BY album_id, id",
         "request",
         &mut hashers,
     )?;

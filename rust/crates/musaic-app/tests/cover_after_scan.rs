@@ -12,9 +12,11 @@ mod world;
 use std::sync::atomic::Ordering;
 
 use cover::{Covers, Flac, folder};
+use musaic_app::app::DispatchPoint;
 use musaic_app::ops::cover_rule::{RuleState, RunState, Status};
 use musaic_app::ops::{Details, OpError};
 use musaic_db::cover_runs::{self, SkipReason};
+use musaic_events::Event;
 use world::{BROKEN, OFFLINE, until};
 
 fn tries(c: &Covers, run: &str) -> u32 {
@@ -169,7 +171,7 @@ fn a_running_scan_and_an_absent_folder_are_waited_for() {
 fn a_list_being_prepared_at_a_restart_is_interrupted() {
     let mut c = Covers::on();
     c.w.steps
-        .then(|point| !matches!(point, musaic_app::app::DispatchPoint::CoverLookup(_)));
+        .then(|point| !matches!(point, DispatchPoint::CoverLookup(_)));
     let scan = c.scan_of(&["Night Drive"]);
     let id = until("the scan's run", || c.run_of(&scan).map(|r| r.id));
     until("the list to be under way", || {
@@ -380,6 +382,45 @@ fn research_does_not_wait_for_the_list() {
     );
     c.w.service.2.silent.lock().unwrap().clear();
     c.listed(&scan);
+}
+
+// A lookup of another album has stored its match and not said so yet: for a
+// moment a check of the whole library is behind and the sweep idle.
+#[test]
+fn a_write_announced_a_moment_later_leaves_no_album_out() {
+    let c = Covers::on();
+    c.add("Undecided");
+    c.add("Night Drive");
+    c.image("Night Drive");
+    let (app, w) = (c.w.app.clone(), &c.w);
+    let scan = w.scan_then(|w| {
+        c.choose("Night Drive");
+        w.checked();
+        w.quiet();
+        let other = c.id("Undecided");
+        let mut looks = 0;
+        w.steps.then(move |point| {
+            if matches!(point, DispatchPoint::CoverLookup(id) if *id != other) {
+                looks += 1;
+                if looks == 1 {
+                    musaic_db::open_connection(app.db_path())
+                        .unwrap()
+                        .execute(
+                            "UPDATE albums SET mb_match_score = 95 WHERE id = ?1",
+                            [&other],
+                        )
+                        .unwrap();
+                } else if looks == 2 {
+                    app.bus().publish(&Event::AlbumMatchRefreshed {
+                        album_id: other.clone(),
+                    });
+                }
+            }
+            true
+        });
+    });
+    let run = c.listed(&scan);
+    assert_eq!(c.outcome(&run, "Night Drive").0, Some("eligible"));
 }
 
 #[test]

@@ -164,7 +164,7 @@ impl Covers {
             .insert(release_of(title), png(shade));
     }
 
-    /// The collector chose a release for the album.
+    /// The collector chose a release for the album, announced as a save does.
     pub fn choose(&self, title: &str) {
         self.w.sql(&format!(
             "UPDATE albums SET mb_release_mbid = '{}', mb_release_group_mbid = '{}',
@@ -173,6 +173,13 @@ impl Covers {
             release_of(&format!("group of {title}")),
             folder(title),
         ));
+        self.w
+            .app
+            .bus()
+            .publish(&musaic_events::Event::AlbumMbAnchorSet {
+                album_id: self.id(title),
+                source: "save".into(),
+            });
     }
 
     pub fn id(&self, title: &str) -> String {

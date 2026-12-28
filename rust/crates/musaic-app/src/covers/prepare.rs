@@ -8,7 +8,7 @@
 //! catalog.
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
@@ -100,15 +100,16 @@ pub(crate) fn unfinished(
 
 #[derive(Default)]
 struct State {
-    /// By run and album: when a failed request may be tried again.
+    /// By run and album: when it may be looked at again.
     not_before: HashMap<(String, String), Instant>,
     /// The network did not answer: nothing is tried before this.
     offline_until: Option<Instant>,
     /// What the checks had not finished with, and when that was read: reading
     /// it goes over the whole library.
     checks: Option<(Instant, std::sync::Arc<Unfinished>)>,
-    /// By run and album: the sweep was asked to check it again.
-    swept: HashSet<(String, String)>,
+    /// By run and album: when a check was first read to be behind with the
+    /// sweep idle.
+    behind: HashMap<(String, String), Instant>,
 }
 
 #[derive(Default)]
@@ -290,15 +291,44 @@ impl Preparer {
         Ok(Pass::Waits(wait.unwrap_or(timing.recheck)))
     }
 
-    fn checks(&self, host: &Host<'_>) -> Result<std::sync::Arc<Unfinished>, OpError> {
-        if let Some((at, held)) = &self.state().checks
-            && at.elapsed() < host.timing.recheck
+    /// What the checks have not finished with, and when that was read.
+    fn checks(&self, host: &Host<'_>) -> Result<(Instant, std::sync::Arc<Unfinished>), OpError> {
+        if let Some(held) = &self.state().checks
+            && held.0.elapsed() < host.timing.recheck
         {
             return Ok(held.clone());
         }
+        let at = Instant::now();
         let read = std::sync::Arc::new(unfinished(host.app, host.conn, host.resolved)?);
-        self.state().checks = Some((Instant::now(), read.clone()));
-        Ok(read)
+        self.state().checks = Some((at, read.clone()));
+        Ok((at, read))
+    }
+
+    /// When to look at the album again, if the checks may still finish with
+    /// it. What makes one stale wakes the sweep, but only once it is written,
+    /// so an idle sweep has the last word when the album is still behind a
+    /// while later: then the check could not look at it.
+    fn checks_to_come(
+        &self,
+        host: &Host<'_>,
+        key: &(String, String),
+        read_at: Instant,
+        checks: &Unfinished,
+    ) -> Option<Instant> {
+        let recheck = host.timing.recheck;
+        let idle = !host.app.sweeper().is_busy();
+        let mut state = self.state();
+        if checks.finished(&key.1) {
+            state.behind.remove(key);
+            return None;
+        }
+        if !idle {
+            state.behind.remove(key);
+            state.checks = None;
+            return Some(Instant::now() + recheck);
+        }
+        let first = *state.behind.entry(key.clone()).or_insert(read_at);
+        (read_at < first + recheck).then(|| read_at + recheck)
     }
 
     /// Look at one album and record what comes of it.
@@ -307,21 +337,11 @@ impl Preparer {
         if !(host.reach)(DispatchPoint::CoverLookup(album.to_owned())) {
             return Ok(Pass::Stopped);
         }
-        let checks = self.checks(host)?;
-        if !checks.finished(album) {
-            // What a lookup stored can leave a check behind with nothing to
-            // wake the sweep: ask it once, and wait while it is at work.
-            let first = self
-                .state()
-                .swept
-                .insert((run.id.clone(), album.to_owned()));
-            if first {
-                app.sweeper().wake();
-            }
-            if app.sweeper().is_busy() {
-                self.state().checks = None;
-                return Ok(Pass::Waits(timing.recheck));
-            }
+        let (read_at, checks) = self.checks(host)?;
+        let key = (run.id.clone(), album.to_owned());
+        if let Some(at) = self.checks_to_come(host, &key, read_at, &checks) {
+            self.state().not_before.insert(key, at);
+            return Ok(Pass::Progressed);
         }
         let held = super::held_with_batches(app);
         let _images = self.fetching();
@@ -356,9 +376,7 @@ impl Preparer {
                 let tries = db::count_try(conn, &run.id, album)?;
                 if tries < TRIES {
                     let at = Instant::now() + timing.retry * 4u32.pow(tries.saturating_sub(1));
-                    self.state()
-                        .not_before
-                        .insert((run.id.clone(), album.to_owned()), at);
+                    self.state().not_before.insert(key, at);
                     return Ok(Pass::Progressed);
                 }
                 left(Reason::ImageUnavailable)

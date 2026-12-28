@@ -46,6 +46,9 @@ retrying it.",
 ///   included). A request linked to an old job is judged only by its
 ///   history record: it has no `work_results` row, so this rule would read
 ///   every applied old cover job as "no candidate".
+///
+/// `inputs.rs` folds the requests this reads into an album's digest: a change
+/// of what is read here changes its query too.
 const SQL: &str = "SELECT id, dir_name, dir_artist, dir_album FROM albums
      WHERE library_path = ?1
        AND missing_since IS NULL
