@@ -190,6 +190,15 @@ pub fn get_run(conn: &Connection, run_id: i64) -> Result<Option<RunRow>> {
         .optional()?)
 }
 
+/// The id of the newest run, ended or not; 0 before the first.
+pub fn newest_run_id(conn: &Connection) -> Result<i64> {
+    Ok(
+        conn.query_row("SELECT COALESCE(MAX(id), 0) FROM check_runs", [], |r| {
+            r.get(0)
+        })?,
+    )
+}
+
 /// The latest run (highest id) per check id.
 pub fn last_runs(conn: &Connection) -> Result<Vec<RunRow>> {
     let mut stmt = conn.prepare(&format!(

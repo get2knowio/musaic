@@ -10,8 +10,8 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use musaic_db::automation_runs::{self, RunState as RuleRunState};
 use musaic_db::cover_runs::{
@@ -98,18 +98,90 @@ pub(crate) fn unfinished(
         .map_err(|e| OpError::internal(e.to_string()))
 }
 
+/// The checks at rest: how often the sweep was asked for a pass, and the newest
+/// check run. The same value later says that nothing went on in between.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Rest {
+    wakes: u64,
+    last_run: i64,
+}
+
+/// `Some` when nothing is under way that can still make a check look at an
+/// album. Asked in the order in which each can start the next: what holds the
+/// work gate (a scan starts the fingerprint pool before it lets go; a writer
+/// announces what it wrote), the pool (it announces an album's rows after the
+/// last of them), the background subscribers an event started (the reruns,
+/// which take the gate only once they run), and the sweep, which every one of
+/// them wakes.
+fn at_rest(app: &App, conn: &Connection) -> Result<Option<Rest>, OpError> {
+    if app.sweep_should_wait()
+        || app.pool().is_running()
+        || !app.bus().wait_background_idle(Duration::ZERO)
+    {
+        return Ok(None);
+    }
+    let Some(wakes) = app.sweeper().at_rest() else {
+        return Ok(None);
+    };
+    let last_run = musaic_db::findings::newest_run_id(conn)?;
+    Ok(Some(Rest { wakes, last_run }))
+}
+
+/// One read of what the checks had not finished with.
+#[derive(Clone)]
+struct Read {
+    started: Instant,
+    ended: Instant,
+    /// The checks were at rest before the read and still after it.
+    rest: Option<Rest>,
+    checks: Arc<Unfinished>,
+}
+
+/// The reads that decide whether a check could not look at an album or has
+/// still to.
+#[derive(Default)]
+struct Reads {
+    last: Option<Read>,
+    /// The first read made at the rest `last` was made at.
+    first: Option<Read>,
+}
+
+impl Reads {
+    fn add(&mut self, read: Read) {
+        if read.rest.is_none() || self.first.as_ref().is_none_or(|f| f.rest != read.rest) {
+            self.first = read.rest.is_some().then(|| read.clone());
+        }
+        self.last = Some(read);
+    }
+
+    /// Whether a check that is behind on `album_id` stays so: nothing is under
+    /// way `now`, and nothing was since a read at least `apart` before the
+    /// last one, with the album behind in both. A write is committed a moment
+    /// before it is announced, which one read cannot tell from a check that
+    /// could not look.
+    fn stays_behind(&mut self, album_id: &str, now: Option<Rest>, apart: Duration) -> bool {
+        if now.is_none() {
+            self.first = None;
+        }
+        let (Some(first), Some(last)) = (&self.first, &self.last) else {
+            return false;
+        };
+        now == first.rest
+            && now == last.rest
+            && first.ended + apart <= last.started
+            && !first.checks.finished(album_id)
+            && !last.checks.finished(album_id)
+    }
+}
+
 #[derive(Default)]
 struct State {
     /// By run and album: when it may be looked at again.
     not_before: HashMap<(String, String), Instant>,
     /// The network did not answer: nothing is tried before this.
     offline_until: Option<Instant>,
-    /// What the checks had not finished with, and when that was read: reading
-    /// it goes over the whole library.
-    checks: Option<(Instant, std::sync::Arc<Unfinished>)>,
-    /// By run and album: when a check was first read to be behind with the
-    /// sweep idle.
-    behind: HashMap<(String, String), Instant>,
+    /// What the checks had not finished with.
+    checks: Reads,
 }
 
 #[derive(Default)]
@@ -291,44 +363,26 @@ impl Preparer {
         Ok(Pass::Waits(wait.unwrap_or(timing.recheck)))
     }
 
-    /// What the checks have not finished with, and when that was read.
-    fn checks(&self, host: &Host<'_>) -> Result<(Instant, std::sync::Arc<Unfinished>), OpError> {
-        if let Some(held) = &self.state().checks
-            && held.0.elapsed() < host.timing.recheck
+    /// What the checks have not finished with. Reading it goes over the whole
+    /// library, so one read answers for the albums looked at soon after it.
+    fn checks(&self, host: &Host<'_>) -> Result<Arc<Unfinished>, OpError> {
+        if let Some(held) = &self.state().checks.last
+            && held.ended.elapsed() < host.timing.recheck
         {
-            return Ok(held.clone());
+            return Ok(held.checks.clone());
         }
-        let at = Instant::now();
-        let read = std::sync::Arc::new(unfinished(host.app, host.conn, host.resolved)?);
-        self.state().checks = Some((at, read.clone()));
-        Ok((at, read))
-    }
-
-    /// When to look at the album again, if the checks may still finish with
-    /// it. What makes one stale wakes the sweep, but only once it is written,
-    /// so an idle sweep has the last word when the album is still behind a
-    /// while later: then the check could not look at it.
-    fn checks_to_come(
-        &self,
-        host: &Host<'_>,
-        key: &(String, String),
-        read_at: Instant,
-        checks: &Unfinished,
-    ) -> Option<Instant> {
-        let recheck = host.timing.recheck;
-        let idle = !host.app.sweeper().is_busy();
-        let mut state = self.state();
-        if checks.finished(&key.1) {
-            state.behind.remove(key);
-            return None;
-        }
-        if !idle {
-            state.behind.remove(key);
-            state.checks = None;
-            return Some(Instant::now() + recheck);
-        }
-        let first = *state.behind.entry(key.clone()).or_insert(read_at);
-        (read_at < first + recheck).then(|| read_at + recheck)
+        let before = at_rest(host.app, host.conn)?;
+        let started = Instant::now();
+        let checks = Arc::new(unfinished(host.app, host.conn, host.resolved)?);
+        let ended = Instant::now();
+        let after = at_rest(host.app, host.conn)?;
+        self.state().checks.add(Read {
+            started,
+            ended,
+            rest: before.filter(|rest| after == Some(*rest)),
+            checks: checks.clone(),
+        });
+        Ok(checks)
     }
 
     /// Look at one album and record what comes of it.
@@ -337,11 +391,19 @@ impl Preparer {
         if !(host.reach)(DispatchPoint::CoverLookup(album.to_owned())) {
             return Ok(Pass::Stopped);
         }
-        let (read_at, checks) = self.checks(host)?;
+        let checks = self.checks(host)?;
         let key = (run.id.clone(), album.to_owned());
-        if let Some(at) = self.checks_to_come(host, &key, read_at, &checks) {
-            self.state().not_before.insert(key, at);
-            return Ok(Pass::Progressed);
+        // What is left out stays out of this list, so an album is only when
+        // no check is still to look at it.
+        if !checks.finished(album) {
+            let now = at_rest(app, conn)?;
+            let mut state = self.state();
+            if !state.checks.stays_behind(album, now, timing.recheck) {
+                state
+                    .not_before
+                    .insert(key, Instant::now() + timing.recheck);
+                return Ok(Pass::Progressed);
+            }
         }
         let held = super::held_with_batches(app);
         let _images = self.fetching();
@@ -400,5 +462,92 @@ fn left(reason: Reason) -> Answer<'static> {
         release_mbid: None,
         image_sha256: None,
         facts: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const APART: Duration = Duration::from_secs(2);
+
+    fn rest(wakes: u64, last_run: i64) -> Option<Rest> {
+        Some(Rest { wakes, last_run })
+    }
+
+    /// A read that took no time: its second, its rest and the album it found
+    /// behind.
+    type At = (u64, Option<Rest>, &'static str);
+
+    fn reads(of: &[At]) -> Reads {
+        let start = Instant::now();
+        let mut reads = Reads::default();
+        for (second, rest, behind) in of {
+            let at = start + Duration::from_secs(*second);
+            reads.add(Read {
+                started: at,
+                ended: at,
+                rest: *rest,
+                checks: Arc::new(Unfinished::of([behind.to_string()])),
+            });
+        }
+        reads
+    }
+
+    #[test]
+    fn an_album_stays_behind_only_after_two_reads_apart_at_one_rest() {
+        let still = rest(4, 9);
+        let cases: [(&str, &[At], Option<Rest>, bool); 9] = [
+            ("nothing read", &[], still, false),
+            ("one read", &[(0, still, "a")], still, false),
+            (
+                "too soon",
+                &[(0, still, "a"), (1, still, "a")],
+                still,
+                false,
+            ),
+            ("twice", &[(0, still, "a"), (2, still, "a")], still, true),
+            (
+                "woken between",
+                &[(0, still, "a"), (2, rest(5, 9), "a")],
+                rest(5, 9),
+                false,
+            ),
+            (
+                "a run between",
+                &[(0, still, "a"), (2, rest(4, 10), "a")],
+                rest(4, 10),
+                false,
+            ),
+            (
+                "busy between, and rest since for a moment only",
+                &[(0, still, "a"), (1, None, "a"), (2, still, "a")],
+                still,
+                false,
+            ),
+            (
+                "behind only since",
+                &[(0, still, "b"), (2, still, "a")],
+                still,
+                false,
+            ),
+            (
+                "something since the last read",
+                &[(0, still, "a"), (2, still, "a")],
+                rest(4, 10),
+                false,
+            ),
+        ];
+        for (what, of, now, stays) in cases {
+            assert_eq!(reads(of).stays_behind("a", now, APART), stays, "{what}");
+        }
+    }
+
+    #[test]
+    fn work_seen_between_two_reads_starts_over() {
+        let still = rest(4, 9);
+        let mut reads = reads(&[(0, still, "a"), (2, still, "a")]);
+        assert!(!reads.stays_behind("a", None, APART));
+        assert!(!reads.stays_behind("a", still, APART));
     }
 }

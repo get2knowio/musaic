@@ -393,6 +393,14 @@ pub struct Unfinished {
 }
 
 impl Unfinished {
+    /// Unfinished with these albums alone.
+    pub fn of(albums: impl IntoIterator<Item = String>) -> Unfinished {
+        Unfinished {
+            all: false,
+            albums: albums.into_iter().collect(),
+        }
+    }
+
     pub fn finished(&self, album_id: &str) -> bool {
         !self.all && !self.albums.contains(album_id)
     }

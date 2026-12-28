@@ -255,7 +255,11 @@ the SSE relay). Callers never call those directly.
 - `CoverRuleChanged(run_id)` is the same kind of report for the cover rule (spec 021): no
   rerun subscriber. A list is owed by the snapshot save or asked for, is prepared one album
   at a time on the research dispatcher's thread, and waits; the consent alone writes no
-  library file. Only an approval of the shown list (by its digest) starts a run, on a thread
+  library file. An album is left out of its list for good as `checks_unfinished` only once
+  nothing can still bring a check to it: two reads, one `recheck` apart, find it behind while
+  the work gate, the fingerprint pool, the bus's background subscribers and the sweep are at
+  rest, with no sweep wake and no check run since (`covers/prepare.rs` `at_rest`, `Reads`). A
+  write that is never announced therefore costs an album its place, in a test too. Only an approval of the shown list (by its digest) starts a run, on a thread
   of its own, which takes the work guard per album and writes an album only if nothing the
   list showed has changed. Each written or restored album publishes `AlbumTagsChanged` and
   `AlbumCoverChanged` under `in_bulk_run`; a run publishes one `BulkBatchCompleted` for what

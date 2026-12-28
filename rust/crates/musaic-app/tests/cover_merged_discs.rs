@@ -63,6 +63,7 @@ fn choose(c: &Covers) {
         cover::release_of(ONE),
         cover::release_of("the group"),
     ));
+    c.announce_choices();
 }
 
 fn settled<T>(mut ask: impl FnMut() -> Result<T, OpError>) -> Result<T, OpError> {
