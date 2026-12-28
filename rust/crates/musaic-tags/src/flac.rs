@@ -16,10 +16,13 @@
 //! - an ID3v2 tag in front of `fLaC` is kept (`save(deleteid3=False)`).
 //!
 //! Audio frames are never parsed or rewritten; they are copied byte for byte.
+//! The file is never written in place: a save replaces it ([`crate::replace`]).
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+
+use crate::replace::{Disk, RealDisk, SaveTemp, Seen, put_in_place};
 
 /// Largest body a metadata block header can describe (24-bit length).
 pub const MAX_BLOCK_SIZE: usize = (1 << 24) - 1;
@@ -247,25 +250,13 @@ impl Block {
     }
 }
 
-/// How [`FlacFile::save`] wrote the file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SaveMode {
-    /// The metadata region kept its size and was overwritten in place (what
-    /// mutagen does in this case too).
-    InPlace,
-    /// The metadata region changed size: the whole file was written to a
-    /// temporary sibling, fsynced and renamed over the original.
-    Replaced,
-}
-
 /// What [`FlacFile::save`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SaveReport {
-    pub mode: SaveMode,
     /// One sentence per thing the filesystem kept about the old file that
     /// the rewritten file could not keep (an extended attribute, the owner,
-    /// a hard link; see [`crate::preserve`]). Always empty for
-    /// [`SaveMode::InPlace`]. Also logged as WARNING on `musaic.tags`.
+    /// a hard link; see [`crate::preserve`]). Also logged as WARNING on
+    /// `musaic.tags`.
     pub warnings: Vec<String>,
 }
 
@@ -491,70 +482,58 @@ impl FlacFile {
     /// Write the metadata back (`audio.save()`), leaving the audio frames and
     /// any ID3v2 prefix untouched.
     ///
-    /// When the rendered metadata has exactly the old region's size it is
-    /// overwritten in place, as mutagen does. Otherwise mutagen shifts the
-    /// audio inside the same file (not crash-safe); here the complete new
-    /// file is written to `.<name>.musaic-tags.tmp` next to it, given what
+    /// The bytes are mutagen's, but the file is never written in place, also
+    /// where the new metadata has exactly the old region's size: the complete
+    /// new file is written to `.<name>.musaic-tags.tmp` next to it, given what
     /// the filesystem keeps about the original (permissions, extended
-    /// attributes, owner, creation date: [`crate::preserve`]), fsynced and
-    /// renamed over the original, so a crash leaves either the old or the
-    /// new file. What could not be carried over is returned as warnings in
-    /// the [`SaveReport`]. A symlink is followed: the file it points to is
-    /// replaced and the link kept.
+    /// attributes, owner, creation date: [`crate::preserve`]), synced and
+    /// renamed over the original, so a crash or a power loss leaves either
+    /// the old or the new file ([`crate::replace`]). What could not be carried
+    /// over is returned as warnings in the [`SaveReport`]. A symlink is
+    /// followed: the file it points to is replaced and the link kept. The
+    /// volume needs room for one more copy of the file while this runs;
+    /// without it the save fails and the original is as it was.
     ///
-    /// Either way the file itself is first opened for writing, the open the
-    /// in-place path needs anyway: a file that
-    /// cannot be opened for writing (read-only mode, ACL, immutable flag) is
-    /// refused with that open's error (`PermissionDenied`, the same OS error
-    /// as the Python app's `open(path, "rb+")` in mutagen), and nothing is
-    /// written. Without it a read-only file in a writable directory would be
-    /// replaced, because a rename needs only directory permission.
-    ///
-    /// Directory permission matters only for the replace path: a writable
-    /// file in a read-only directory is still saved in place when the
-    /// metadata fits, and refused (the temp file cannot be created; the
-    /// original is untouched) when it does not. The Python app (mutagen shifts
-    /// the audio inside the open file) saves that second case; it is a
-    /// consequence of the temp-file write, not of the read-only probe.
+    /// The file itself is first opened for writing: one that cannot be
+    /// (read-only mode, ACL, immutable flag) is refused with that open's error
+    /// (`PermissionDenied`, the same OS error as the Python app's
+    /// `open(path, "rb+")` in mutagen), and nothing is written. Without it a
+    /// read-only file in a writable directory would be replaced, because a
+    /// rename needs only directory permission. A writable file in a read-only
+    /// directory is refused too, as the new file cannot be created there; the
+    /// Python app, which writes inside the open file, saves it.
     pub fn save(&mut self) -> io::Result<SaveReport> {
-        let mut writable = OpenOptions::new().write(true).open(&self.path)?;
-        let file_len = writable.metadata()?.len();
+        self.save_on(&mut RealDisk)
+    }
+
+    /// [`FlacFile::save`] with the disk given, for the tests of what a crash
+    /// leaves.
+    #[doc(hidden)]
+    pub fn save_on(&mut self, disk: &mut dyn Disk) -> io::Result<SaveReport> {
+        let file_len = OpenOptions::new()
+            .write(true)
+            .open(&self.path)?
+            .metadata()?
+            .len();
         let available = self.audio_offset - self.header;
         let content_size = file_len
             .checked_sub(self.audio_offset)
             .ok_or_else(|| invalid("file shrank since it was read"))?;
         let data = self.render_blocks(available, content_size)?;
-        let report = if data.len() as u64 == available {
-            let f = &mut writable;
-            f.seek(SeekFrom::Start(self.header - 4))?;
-            f.write_all(b"fLaC")?;
-            f.write_all(&data)?;
-            f.flush()?;
-            SaveReport {
-                mode: SaveMode::InPlace,
-                warnings: Vec::new(),
-            }
-        } else {
-            drop(writable);
-            let warnings = self.replace_whole_file(&data)?;
-            for w in &warnings {
-                musaic_log::warning("musaic.tags", &format!("{}: {w}", self.path.display()));
-            }
-            SaveReport {
-                mode: SaveMode::Replaced,
-                warnings,
-            }
-        };
+        let warnings = self.replace_whole_file(&data, disk)?;
+        for w in &warnings {
+            musaic_log::warning("musaic.tags", &format!("{}: {w}", self.path.display()));
+        }
         // Reload the layout the file now has, so a second save behaves like
         // mutagen's (which re-reads header and audio offset from disk).
         self.audio_offset = self.header + data.len() as u64;
         self.blocks.retain(|b| b.code() != PADDING);
         self.blocks.push(Block::Padding);
         self.tags = self.blocks.iter().position(|b| b.code() == VORBIS_COMMENT);
-        Ok(report)
+        Ok(SaveReport { warnings })
     }
 
-    fn replace_whole_file(&self, data: &[u8]) -> io::Result<Vec<String>> {
+    fn replace_whole_file(&self, data: &[u8], disk: &mut dyn Disk) -> io::Result<Vec<String>> {
         // Replace the file a symlink points to, not the link: renaming over
         // the link would turn it into a regular file and leave the target
         // with the old tags.
@@ -563,36 +542,68 @@ impl FlacFile {
         } else {
             self.path.clone()
         };
-        let name = target
-            .file_name()
-            .ok_or_else(|| invalid("path has no file name"))?;
-        let tmp = target.with_file_name(format!(".{}.musaic-tags.tmp", name.to_string_lossy()));
-        // A temp file left by a crash may carry attributes of its own.
-        let _ = fs::remove_file(&tmp);
-        let result = (|| -> io::Result<Vec<String>> {
-            let mut src = File::open(&target)?;
-            let meta = src.metadata()?;
-            let mut out = create_replacement(&target, &tmp)?;
-            let mut prefix = vec![0u8; (self.header - 4) as usize];
-            src.read_exact(&mut prefix)?;
-            out.write_all(&prefix)?;
+        let tmp = SaveTemp::claim(&target)?;
+        let seen = Seen::of(&target)?;
+        let mut src = File::open(&target)?;
+        let meta = src.metadata()?;
+        let start = self.header - 4;
+        let mut out;
+        if data.len() as u64 == self.audio_offset - self.header {
+            // The audio stays at its offset, so the file is copied whole and
+            // the metadata written over the copy: a filesystem that can share
+            // blocks between files (APFS, Btrfs, XFS, ReFS) then copies none.
+            out = whole_copy(&target, &mut src, &tmp.path)?;
+            disk.wrote()?;
+            out.seek(SeekFrom::Start(start))?;
             out.write_all(b"fLaC")?;
             out.write_all(data)?;
+        } else {
+            out = create_replacement(&target, &tmp.path)?;
+            io::copy(&mut (&mut src).take(start), &mut out)?;
+            out.write_all(b"fLaC")?;
+            out.write_all(data)?;
+            disk.wrote()?;
             src.seek(SeekFrom::Start(self.audio_offset))?;
             io::copy(&mut src, &mut out)?;
-            let warnings = crate::preserve::carry_over(&src, &meta, &out)?;
-            // After the attributes, so the rename never publishes a file
-            // whose data or attributes are still only in the cache.
-            out.sync_all()?;
-            drop(out);
-            fs::rename(&tmp, &target)?;
-            Ok(warnings)
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&tmp);
         }
-        result
+        let warnings = crate::preserve::carry_over(&src, &meta, &out)?;
+        // After the attributes, so the rename never publishes a file whose
+        // data or attributes are still only in the cache.
+        disk.sync_file(&out)?;
+        // Windows will not replace a file that is held open.
+        drop((src, out));
+        if !put_in_place(disk, &tmp.path, &target, seen)? {
+            return Err(io::Error::other(
+                "the file changed while it was being saved; nothing was written",
+            ));
+        }
+        Ok(warnings)
     }
+}
+
+/// A copy of `original` (open as `src`, at its start) at `tmp`, open for
+/// writing. `std::fs::copy` clones on APFS and ReFS, and on Windows carries
+/// what [`create_replacement`] says.
+#[cfg(any(target_os = "macos", windows))]
+fn whole_copy(original: &Path, src: &mut File, tmp: &Path) -> io::Result<File> {
+    let copied = fs::copy(original, tmp).and_then(|_| OpenOptions::new().write(true).open(tmp));
+    if cfg!(windows) || copied.is_ok() {
+        return copied;
+    }
+    // The copy has the original's mode, which may let only others write.
+    let _ = fs::remove_file(tmp);
+    plain_copy(original, src, tmp)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn whole_copy(original: &Path, src: &mut File, tmp: &Path) -> io::Result<File> {
+    plain_copy(original, src, tmp)
+}
+
+fn plain_copy(original: &Path, src: &mut File, tmp: &Path) -> io::Result<File> {
+    let mut out = create_replacement(original, tmp)?;
+    io::copy(src, &mut out)?;
+    Ok(out)
 }
 
 /// The empty temporary file the rewritten FLAC goes into.

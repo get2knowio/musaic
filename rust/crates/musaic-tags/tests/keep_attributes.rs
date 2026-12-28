@@ -1,12 +1,12 @@
-//! A save whose new metadata does not fit the old region rewrites the file
-//! (temp sibling, fsync, rename). What the filesystem keeps about the old
-//! file must survive that, or be reported (see `musaic_tags::preserve`):
+//! A save rewrites the file (temp sibling, fsync, rename), whether the new
+//! metadata fits the old region or not. What the filesystem keeps about the
+//! old file must survive that, or be reported (see `musaic_tags::preserve`):
 //!
 //! * extended attributes and odd permission bits are carried over;
 //! * the creation date is carried over (macOS), the modification time is
 //!   the time of the save;
 //! * the group (and, as root, the owner) is carried over;
-//! * a hard link is broken, never shifted in place, and that is reported;
+//! * a hard link is broken, never written through, and that is reported;
 //! * a symlink keeps pointing at the rewritten file;
 //! * a temp file left by an earlier crash lends none of its attributes.
 //!
@@ -21,7 +21,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use musaic_tags::{Event, FlacFile, SaveMode, SaveReport};
+use musaic_tags::{Event, FlacFile, SaveReport};
 
 const ALBUM: &str = "Aurora Fields - First Light [FLAC]";
 const TRACK: &str = "01 - Dawn Chorus.flac";
@@ -35,7 +35,7 @@ fn fixture() -> (tempfile::TempDir, PathBuf) {
     (tmp, path)
 }
 
-/// A comment far larger than any padding: the save must rewrite the file.
+/// A comment far larger than any padding.
 fn big_comment() -> String {
     "Recorded in an invented hall. ".repeat(1000)
 }
@@ -43,12 +43,17 @@ fn big_comment() -> String {
 fn grow(path: &Path) -> SaveReport {
     let mut f = FlacFile::open(path).unwrap();
     f.tags_mut().set("comment", &big_comment());
+    f.save().unwrap()
+}
+
+/// Set the genre to one of the same length: the metadata keeps its size.
+fn keep_size(path: &Path) -> SaveReport {
+    let len = fs::metadata(path).unwrap().len();
+    let mut f = FlacFile::open(path).unwrap();
+    let old = f.tags().and_then(|t| t.first("genre")).unwrap().len();
+    f.tags_mut().set("genre", &"g".repeat(old));
     let report = f.save().unwrap();
-    assert_eq!(
-        report.mode,
-        SaveMode::Replaced,
-        "the save must rewrite the file"
-    );
+    assert_eq!(fs::metadata(path).unwrap().len(), len);
     report
 }
 
@@ -101,8 +106,7 @@ fn set_xattrs(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-fn extended_attributes_and_permissions_survive_a_rewrite() {
+fn extended_attributes_and_permissions_survive_a_rewrite(save: fn(&Path) -> SaveReport) {
     let (_tmp, path) = fixture();
     let xattrs_ok = match set_xattrs(&path) {
         Ok(()) => true,
@@ -120,7 +124,7 @@ fn extended_attributes_and_permissions_survive_a_rewrite() {
     }
     let ino = fs::metadata(&path).unwrap().ino();
 
-    let report = grow(&path);
+    let report = save(&path);
 
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
     let meta = fs::metadata(&path).unwrap();
@@ -128,7 +132,6 @@ fn extended_attributes_and_permissions_survive_a_rewrite() {
     if mode_ok {
         assert_eq!(meta.permissions().mode() & 0o7777, 0o623, "permissions");
     }
-    assert_eq!(comment(&path), Some(big_comment()));
     if xattrs_ok {
         for (name, value) in sample_xattrs() {
             assert_eq!(
@@ -143,8 +146,7 @@ fn extended_attributes_and_permissions_survive_a_rewrite() {
 
 /// The creation date ("Date Created" in Finder) is the original's; the
 /// modification time is the save's, so the library scan sees the edit.
-#[test]
-fn creation_date_is_kept_and_modification_time_is_the_saves() {
+fn creation_date_is_kept_and_modification_time_is_the_saves(save: fn(&Path) -> SaveReport) {
     let (_tmp, path) = fixture();
     let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000); // 2001
     let times = fs::FileTimes::new().set_modified(old);
@@ -161,7 +163,7 @@ fn creation_date_is_kept_and_modification_time_is_the_saves() {
         .unwrap();
     let before_save = SystemTime::now() - Duration::from_secs(5);
 
-    let report = grow(&path);
+    let report = save(&path);
 
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
     let meta = fs::metadata(&path).unwrap();
@@ -175,8 +177,7 @@ fn creation_date_is_kept_and_modification_time_is_the_saves() {
 
 /// The group is kept when the user may set it (a group they belong to
 /// other than the one a new file gets); as root, the owner too.
-#[test]
-fn owner_and_group_survive_a_rewrite() {
+fn owner_and_group_survive_a_rewrite(save: fn(&Path) -> SaveReport) {
     let (tmp, path) = fixture();
     let id = |arg: &str| -> Vec<u32> {
         let out = std::process::Command::new("id").arg(arg).output().unwrap();
@@ -206,7 +207,7 @@ fn owner_and_group_survive_a_rewrite() {
     }
     let want = fs::metadata(&path).unwrap();
 
-    let report = grow(&path);
+    let report = save(&path);
 
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
     let meta = fs::metadata(&path).unwrap();
@@ -215,8 +216,7 @@ fn owner_and_group_survive_a_rewrite() {
 }
 
 /// Breaking the link loses nothing: the other name keeps the complete old
-/// file. Shifting the audio in place to keep the link could destroy both on
-/// a crash. The break is reported, never silent.
+/// file. Writing through to keep the link could damage both on a crash. The break is reported, never silent.
 #[test]
 fn a_hard_link_is_broken_and_reported() {
     let (tmp, path) = fixture();
@@ -242,6 +242,20 @@ fn a_hard_link_is_broken_and_reported() {
         "the other name is intact"
     );
     assert_eq!(fs::metadata(&path).unwrap().nlink(), 1);
+}
+
+#[test]
+fn a_save_that_grows_the_metadata_keeps_the_attributes() {
+    extended_attributes_and_permissions_survive_a_rewrite(grow);
+    creation_date_is_kept_and_modification_time_is_the_saves(grow);
+    owner_and_group_survive_a_rewrite(grow);
+}
+
+#[test]
+fn a_save_that_fits_keeps_the_attributes() {
+    extended_attributes_and_permissions_survive_a_rewrite(keep_size);
+    creation_date_is_kept_and_modification_time_is_the_saves(keep_size);
+    owner_and_group_survive_a_rewrite(keep_size);
 }
 
 /// The warning reaches the per-file apply event.

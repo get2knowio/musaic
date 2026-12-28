@@ -9,7 +9,6 @@
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use sha2::{Digest, Sha256};
 
@@ -17,6 +16,7 @@ use crate::cover::{fits_picture_block, front_picture_block};
 use crate::flac::create_replacement;
 use crate::lead::{LayoutError, Lead, MAX_LEAD_TO_ADD_TO, PADDING, PICTURE, read_lead_from};
 use crate::preserve;
+use crate::replace::{self, RealDisk, Seen, hex, put_in_place};
 
 #[derive(Debug, thiserror::Error)]
 pub enum AddError {
@@ -45,42 +45,11 @@ impl From<LayoutError> for AddError {
     }
 }
 
-/// The longest file name every supported filesystem takes, in bytes.
-const MAX_NAME: usize = 255;
-
 /// Where the new file is written before it takes `path`'s name. A track whose
 /// name leaves no room for the addition gets a digest of it instead: found out
 /// at its turn, that would leave the album partly done.
 pub fn temporary(path: &Path) -> PathBuf {
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let whole = format!(".{name}.musaic-cover.tmp");
-    path.with_file_name(if whole.len() <= MAX_NAME {
-        whole
-    } else {
-        format!(".{}.musaic-cover.tmp", hex(&Sha256::digest(&name)))
-    })
-}
-
-/// What tells the file replaced is still the one copied.
-#[derive(Debug)]
-struct Seen {
-    file: same_file::Handle,
-    len: u64,
-    modified: SystemTime,
-}
-
-impl Seen {
-    fn of(path: &Path) -> io::Result<Seen> {
-        let meta = fs::symlink_metadata(path)?;
-        Ok(Seen {
-            file: same_file::Handle::from_path(path)?,
-            len: meta.len(),
-            modified: meta.modified()?,
-        })
-    }
+    replace::temporary(path, "musaic-cover")
 }
 
 /// The new file, written and synced beside the old one. Dropped without
@@ -111,10 +80,6 @@ impl Drop for Staged {
         // Gone already after a commit.
         let _ = fs::remove_file(&self.tmp);
     }
-}
-
-fn hex(digest: &[u8]) -> String {
-    digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The lead with `picture` after the last block that is not padding.
@@ -227,19 +192,8 @@ pub fn commit(mut staged: Staged) -> Result<(), AddError> {
     let Some(seen) = staged.seen.take() else {
         return Err(AddError::Changed);
     };
-    let now = Seen::of(&staged.path).map_err(|e| match e.kind() {
-        io::ErrorKind::NotFound => AddError::Changed,
-        _ => AddError::Io(e),
-    })?;
-    if now.file != seen.file || now.len != seen.len || now.modified != seen.modified {
+    if !put_in_place(&mut RealDisk, &staged.tmp, &staged.path, seen)? {
         return Err(AddError::Changed);
-    }
-    // Windows will not replace a file that is held open.
-    drop((now, seen));
-    fs::rename(&staged.tmp, &staged.path)?;
-    #[cfg(unix)]
-    if let Some(Ok(dir)) = staged.path.parent().map(File::open) {
-        let _ = dir.sync_all();
     }
     Ok(())
 }
