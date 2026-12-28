@@ -13,14 +13,17 @@
 //!   starting with `.` is rejected before touching the disk, and a name whose
 //!   resolved path leaves the snapshot dir (a symlink) is rejected after;
 //! * restore validates the upload first, moves `library.db` (+ `-wal`,
-//!   `-shm`) aside as `<name>.bak-<tag>`, copies the upload into place and
-//!   reopens.
+//!   `-shm`) aside as `<name>.bak-<tag>` (a same-second clash adding `.1`,
+//!   `.2`, ...), copies the upload into place and reopens.
 //!
 //! Differences from the Python app, all deliberate:
 //!
 //! * restore takes the live [`Db`] by value and closes it (checkpointing the
 //!   WAL) before moving files, so the aside copy is complete on its own. The
-//!   Python app moves the files under open connections.
+//!   Python app moves the files under open connections; here a restore waits
+//!   for them to close, and is refused if one does not (`file.rs`).
+//! * a second restore in the same second gets names of its own for what it
+//!   sets aside (the Python app overwrites the first one's).
 //! * if the restored file cannot be opened, the previous database is put back
 //!   (the Python app leaves the broken file live and reports an error).
 //! * an upload older than v16 is accepted and migrated on reopen, as
@@ -186,6 +189,12 @@ pub enum RestoreError {
     Escapes(String),
     #[error("Snapshot not found: {0}")]
     NotFound(String),
+    /// A connection to the live database stayed open. Nothing was changed, so
+    /// the same restore can be asked for again.
+    #[error(
+        "The library database is still in use, so nothing was restored. Try again in a moment."
+    )]
+    InUse,
     #[error("Couldn't replace live DB: {0}")]
     Swap(std::io::Error),
     #[error("The restored database could not be opened ({0}); the previous database was put back.")]
@@ -406,10 +415,12 @@ impl std::fmt::Debug for RestoreFailed {
 }
 
 /// Replace the live database with `upload`. `tag` names the aside
-/// files (`library.db.bak-<tag>`), `now` stamps `restored_at`.
+/// files (`library.db.bak-<tag>`, or `library.db.bak-<tag>.1` and so on when
+/// that is taken), `now` stamps `restored_at`.
 ///
-/// Order: validate (nothing touched on failure) -> checkpoint and close the
-/// live connection -> move `library.db`, `-wal`, `-shm` aside -> copy the
+/// Order: validate (nothing touched on failure) -> wait for every other
+/// connection to close (nothing touched, and [`RestoreError::InUse`], when one
+/// stays open) -> checkpoint and close the live connection -> move `library.db`, `-wal`, `-shm` aside -> copy the
 /// upload in -> open it (migrating an older file to [`SCHEMA_VERSION`]). A failure after the move puts
 /// the previous files back and reopens them.
 ///
@@ -431,15 +442,17 @@ pub fn restore_from(
     tag: &str,
     now: SystemTime,
 ) -> Result<(Db, RestoreInfo), Box<RestoreFailed>> {
-    restore_from_with(db, upload, tag, now, &|| {})
+    restore_from_with(db, upload, tag, now, crate::file::DRAIN_BUDGET, &|| {})
 }
 
-/// [`restore_from`], with a test's hook while no file is at the live path.
+/// [`restore_from`], with how long it waits for other connections and a test's
+/// hook while no file is at the live path.
 fn restore_from_with(
     db: Db,
     upload: &Path,
     tag: &str,
     now: SystemTime,
+    wait: Duration,
     no_file: &dyn Fn(),
 ) -> Result<(Db, RestoreInfo), Box<RestoreFailed>> {
     let info = match validate_upload(upload) {
@@ -481,28 +494,36 @@ fn restore_from_with(
     // From here until a database is at `live` again nobody else opens it, but
     // for a thread that has to before it can close the connection it has.
     let replacing = crate::file::replacing(&live);
+    // `db` is the one of our own. With another open, the swap would fail on
+    // Windows and could lose the restored database's WAL elsewhere.
+    if !replacing.drain(1, wait) {
+        return Err(Box::new(RestoreFailed {
+            error: RestoreError::InUse,
+            db: Some(db),
+        }));
+    }
     if let Err(error) = close_checkpointed(db) {
         let db = Db::open(&live).ok().map(|(d, _)| d);
         return Err(Box::new(RestoreFailed { error, db }));
     }
-    // Should one stay open all the same, the swap is tried: only Windows
-    // refuses it then.
-    replacing.drain(crate::file::DRAIN_BUDGET);
 
     let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
     let swap = (|| -> std::io::Result<()> {
         if let Some(parent) = live.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        let aside = Aside::claim(&live, tag)?;
         for ext in ["", "-wal", "-shm"] {
             let src = PathBuf::from(format!("{}{ext}", live.display()));
-            let dst = PathBuf::from(format!("{}.bak-{tag}", src.display()));
-            // Not asked for first: a connection that closes late folds the WAL
-            // and removes it at any moment, and then there is none to move.
+            let dst = aside.path(ext);
+            // Closed as it should be, the database left no WAL to move.
             match rename_when_free(&src, &dst) {
                 Ok(()) => moved.push((src, dst)),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => aside.release(&moved),
+                Err(e) => {
+                    aside.release(&moved);
+                    return Err(e);
+                }
             }
         }
         no_file();
@@ -541,13 +562,72 @@ fn restore_from_with(
     }
 }
 
+/// The names one restore sets the live database aside under.
+struct Aside<'a> {
+    live: &'a Path,
+    /// The tag, and after a clash its number.
+    suffix: String,
+}
+
+impl<'a> Aside<'a> {
+    /// The first names nothing has: `<live>.bak-<tag>`, then with `.1`, `.2`,
+    /// ... after it. Creating the main one, empty, is what takes them: a
+    /// rename replaces whatever is there, so looking first is not enough.
+    fn claim(live: &'a Path, tag: &str) -> std::io::Result<Self> {
+        let mut clash = 0u32;
+        loop {
+            let suffix = match clash {
+                0 => tag.to_owned(),
+                n => format!("{tag}.{n}"),
+            };
+            let aside = Aside { live, suffix };
+            let main = aside.path("");
+            match std::fs::File::create_new(&main) {
+                Ok(_) if aside.has_leftovers() => std::fs::remove_file(&main)?,
+                Ok(_) => return Ok(aside),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+            clash += 1;
+        }
+    }
+
+    /// Where the file `<live><ext>` goes.
+    fn path(&self, ext: &str) -> PathBuf {
+        PathBuf::from(format!("{}{ext}.bak-{}", self.live.display(), self.suffix))
+    }
+
+    /// Whether a WAL or journal of an earlier file of these names is there: it
+    /// is not to be overwritten, nor taken for this one's.
+    fn has_leftovers(&self) -> bool {
+        let main = self.path("");
+        ["-wal", "-shm"]
+            .iter()
+            .map(|ext| self.path(ext))
+            .chain(
+                SQLITE_SIDECARS
+                    .iter()
+                    .map(|ext| PathBuf::from(format!("{}{ext}", main.display()))),
+            )
+            .any(|p| std::fs::symlink_metadata(p).is_ok())
+    }
+
+    /// Give the claimed name back, unless the database is there by now.
+    fn release(&self, moved: &[(PathBuf, PathBuf)]) {
+        let main = self.path("");
+        if moved.iter().all(|(_, dst)| *dst != main) {
+            let _ = std::fs::remove_file(main);
+        }
+    }
+}
+
 /// How long a rename waits for another handle on the file to close.
 const SWAP_BUSY_BUDGET: Duration = Duration::from_secs(10);
 const SWAP_BUSY_STEP: Duration = Duration::from_millis(50);
 
-/// Windows refuses to rename a file while any handle to it is open, and the
-/// restore waits only so long for the app's own connections (`file.rs`), and
-/// not for others: a scanner can hold the file for a moment. Its end is what is
+/// Windows refuses to rename a file while any handle to it is open. The app's
+/// own connections are closed by now (`file.rs`), but others are not waited
+/// for there: a scanner can hold the file for a moment. Its end is what is
 /// waited for, so the rename is retried for a bounded time rather than failing a
 /// restore the user can do nothing about. Elsewhere a rename never fails
 /// that way and is tried once.
@@ -600,7 +680,8 @@ mod replacement_tests {
     fn opened_in_between(path: &Path, upload: &Path, db: Db) -> (bool, crate::Result<i64>) {
         std::thread::scope(|s| {
             let asked = std::cell::RefCell::new(None);
-            let restored = restore_from_with(db, upload, "20300101-000000Z", UNIX_EPOCH, &|| {
+            let tag = "20300101-000000Z";
+            let restored = restore_from_with(db, upload, tag, UNIX_EPOCH, LONG, &|| {
                 let open = s.spawn(|| {
                     let conn = open_connection(path)?;
                     Ok(conn.query_row("SELECT COUNT(*) FROM albums", [], |r| r.get(0))?)
@@ -640,14 +721,6 @@ mod replacement_tests {
         db.connection()
             .execute_batch("CREATE TABLE only_before (x)")
             .unwrap();
-        let has_table = |conn: &Connection| -> bool {
-            conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'only_before')",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap()
-        };
         let closed = std::sync::atomic::AtomicBool::new(false);
         std::thread::scope(|s| {
             let (opened, is_open) = std::sync::mpsc::channel();
@@ -659,7 +732,7 @@ mod replacement_tests {
                     // For the restore to reach its wait.
                     std::thread::sleep(Duration::from_millis(300));
                     let second = open_connection(path).unwrap();
-                    let same = has_table(&first) && has_table(&second);
+                    let same = has_only_before(&first) && has_only_before(&second);
                     closed.store(true, std::sync::atomic::Ordering::SeqCst);
                     drop((first, second));
                     same
@@ -667,13 +740,14 @@ mod replacement_tests {
             });
             is_open.recv().unwrap();
             let waited = std::cell::Cell::new(false);
-            let restored = restore_from_with(db, &copy, "20300101-000000Z", UNIX_EPOCH, &|| {
+            let tag = "20300101-000000Z";
+            let restored = restore_from_with(db, &copy, tag, UNIX_EPOCH, LONG, &|| {
                 waited.set(closed.load(std::sync::atomic::Ordering::SeqCst));
             });
             assert!(reader.join().unwrap(), "the second read another database");
             assert!(waited.get(), "the file was moved under a connection");
             let db = restored.unwrap_or_else(|e| panic!("{:?}", e.error)).0;
-            assert!(!has_table(db.connection()));
+            assert!(!has_only_before(db.connection()));
         });
     }
 
@@ -688,7 +762,7 @@ mod replacement_tests {
             let (path, held) = (&path, open_connection(&path).unwrap());
             s.spawn(move || {
                 let replacing = file::replacing(path);
-                assert!(!replacing.drain(Duration::from_millis(20)));
+                assert!(!replacing.drain(0, Duration::from_millis(20)));
             })
             .join()
             .unwrap();
@@ -697,10 +771,104 @@ mod replacement_tests {
                 .unwrap()
                 .unwrap();
             drop(held);
-            s.spawn(move || assert!(file::replacing(path).drain(Duration::ZERO)))
+            s.spawn(move || assert!(file::replacing(path).drain(0, Duration::ZERO)))
                 .join()
                 .unwrap();
         });
+    }
+
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The live database is replaced only once nothing else has it open:
+    /// otherwise the restore says so, and all is as it was. The connection
+    /// that is in the way reads on, and holds back what a checkpoint would
+    /// fold, as a long read does.
+    #[test]
+    fn a_restore_with_a_connection_open_is_refused_and_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.db");
+        let (db, _) = Db::open_or_create(&path).unwrap();
+        let kept = tempfile::tempdir().unwrap();
+        let copy = make_backup_in(&db, kept.path(), "20300101-000000Z").unwrap();
+        let tag = "20300102-000000Z";
+        let count = |conn: &Connection| -> i64 {
+            conn.query_row("SELECT COUNT(*) FROM only_before", [], |r| r.get(0))
+                .unwrap()
+        };
+        db.connection()
+            .execute_batch("CREATE TABLE only_before (x); INSERT INTO only_before VALUES (1)")
+            .unwrap();
+        // Whichever thread it is of, this one included.
+        let held = open_connection(&path).unwrap();
+        held.execute_batch("BEGIN").unwrap();
+        assert_eq!(count(&held), 1);
+        db.connection()
+            .execute_batch("INSERT INTO only_before VALUES (2)")
+            .unwrap();
+        let before = names_in(dir.path());
+        let main = std::fs::read(&path).unwrap();
+        let wal = std::fs::read(dir.path().join("library.db-wal")).unwrap();
+
+        let wait = Duration::from_millis(20);
+        let failed = restore_from_with(db, &copy, tag, UNIX_EPOCH, wait, &|| {
+            panic!("the file was moved")
+        })
+        .err()
+        .expect("refused");
+        assert!(matches!(failed.error, RestoreError::InUse), "{failed:?}");
+        assert_eq!(names_in(dir.path()), before);
+        assert!(std::fs::read(&path).unwrap() == main);
+        assert!(std::fs::read(dir.path().join("library.db-wal")).unwrap() == wal);
+        let db = failed.db.expect("still open");
+        assert_eq!(count(db.connection()), 2);
+        assert_eq!(count(&held), 1);
+        // Another thread's open is let in again.
+        std::thread::scope(|s| {
+            let open = s.spawn(|| count(&open_connection(&path).unwrap()));
+            assert_eq!(open.join().unwrap(), 2);
+        });
+
+        drop(held);
+        let (db, info) = restore_from(db, &copy, tag, UNIX_EPOCH).unwrap();
+        assert!(!has_only_before(db.connection()));
+        assert_eq!(info.aside_paths.len(), 1);
+        assert_eq!(count(&Connection::open(&info.aside_paths[0]).unwrap()), 2);
+    }
+
+    fn has_only_before(conn: &Connection) -> bool {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'only_before')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    /// What was set aside, a leftover WAL of it included, is never written
+    /// over, whoever claims a name at the same moment.
+    #[test]
+    fn a_name_to_set_aside_under_is_taken_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join("library.db");
+        std::fs::write(dir.path().join("library.db-wal.bak-t"), "a WAL").unwrap();
+        std::fs::write(dir.path().join("library.db.bak-t.1-journal"), "a journal").unwrap();
+        let mut taken: Vec<String> = std::thread::scope(|s| {
+            let claims: Vec<_> = (0..8)
+                .map(|_| s.spawn(|| Aside::claim(&live, "t").unwrap().suffix))
+                .collect();
+            claims.into_iter().map(|c| c.join().unwrap()).collect()
+        });
+        taken.sort();
+        let want: Vec<String> = (2..10).map(|n| format!("t.{n}")).collect();
+        assert_eq!(taken, want);
+        assert_eq!(names_in(dir.path()).len(), 10);
     }
 
     /// The live file could not be moved, so nothing was: it is not taken for
@@ -711,14 +879,14 @@ mod replacement_tests {
         let path = dir.path().join("library.db");
         let (db, _) = Db::open_or_create(&path).unwrap();
         let copy = make_backup_in(&db, dir.path(), "20300101-000000Z").unwrap();
-        // Nothing can be moved to where a folder with something in it is.
-        std::fs::create_dir_all(dir.path().join("library.db.bak-20300102-000000Z/x")).unwrap();
         db.connection()
             .execute_batch("CREATE TABLE only_before (x)")
             .unwrap();
-        let failed = restore_from(db, &copy, "20300102-000000Z", UNIX_EPOCH)
+        // Nothing can be moved to a folder that is not there.
+        let failed = restore_from(db, &copy, "no-folder/x", UNIX_EPOCH)
             .err()
             .expect("refused");
+        assert!(matches!(failed.error, RestoreError::Swap(_)));
         assert!(failed.db.is_some());
         std::thread::scope(|s| {
             let open = s.spawn(|| {
@@ -738,7 +906,7 @@ mod replacement_tests {
         let lock = std::sync::Mutex::new(());
         std::thread::scope(|s| {
             let replacing = file::replacing(&path);
-            assert!(replacing.drain(LONG));
+            assert!(replacing.drain(0, LONG));
             let waits = s.spawn(|| {
                 let _held = lock.lock().unwrap();
                 open_connection(&path).map(drop)
@@ -761,7 +929,7 @@ mod replacement_tests {
         let path = Path::new("/nowhere/library.db");
         std::thread::scope(|s| {
             let opening = file::opening(path);
-            let replaces = s.spawn(|| file::replacing(path).drain(LONG));
+            let replaces = s.spawn(|| file::replacing(path).drain(0, LONG));
             // Another open waits behind the replacement, not beside it.
             let other = s.spawn(|| drop(file::opening(path)));
             std::thread::yield_now();

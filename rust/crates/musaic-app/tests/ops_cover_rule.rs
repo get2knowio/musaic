@@ -796,7 +796,9 @@ mod holds {
 // Lists asked for, and their approval. Invented albums with real layouts.
 
 use cover::{Covers, folder};
-use musaic_app::ops::cover_rule::{RunState, Scope};
+use musaic_app::ops::cover_rule::{Assessment, RunState, Scope};
+use musaic_services::gate::Busy;
+use world::until;
 
 fn why<T: std::fmt::Debug>(result: Result<T, OpError>) -> String {
     match result {
@@ -1093,4 +1095,42 @@ fn manual_with_nothing_selected_prepares_and_writes_nothing() {
     assert_eq!(c.files(), before);
     assert!(!c.w.scratch.config.join("cover-images").exists());
     assert!(c.seams.points.lock().unwrap().is_empty());
+}
+
+/// Asking for an image and reading the files can take long. A restore waits
+/// for whatever has the database open, so this does not keep it open.
+#[test]
+fn a_restore_does_not_wait_for_an_assessment() {
+    let c = Covers::off();
+    c.scan_of(&["Night Drive"]);
+    let app = c.w.app.clone();
+    let id = c.id("Night Drive");
+    let assess = || app.ops().cover_rule().assess(&id).unwrap();
+    until("the album to qualify", || {
+        matches!(assess(), Assessment::Qualifies(_)).then_some(())
+    });
+    let made = until("a snapshot", || app.ops().database().create_snapshot().ok());
+    let (tell, restored) = std::sync::mpsc::channel();
+    let during = app.clone();
+    *c.seams.at_space.lock().unwrap() = Some(Box::new(move || {
+        // Refused at once, by the gate, while other work runs.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let got = loop {
+            match during.ops().database().restore_snapshot(&made.filename) {
+                Err(OpError::Busy {
+                    reason: Busy::WorkRunning,
+                    ..
+                }) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                other => break other.map(drop),
+            }
+        };
+        tell.send(got).unwrap();
+    }));
+    assess();
+    restored
+        .try_recv()
+        .expect("no image was asked for")
+        .unwrap();
 }

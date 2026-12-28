@@ -827,3 +827,41 @@ fn the_chosen_match_mark_survives_backup_and_restore() {
     assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
     assert_eq!(chosen(db.connection()), 0);
 }
+
+/// What a restore sets aside has a name of its own, also when the clock says
+/// the same second: each copy stays what it was.
+#[test]
+fn restores_in_one_second_each_keep_what_they_replaced() {
+    let (_t, cfg, db) = live("v16-empty.db");
+    let dir = cfg.join("backups");
+    let tag = "20260106-000000Z";
+    let snap = backup::create_snapshot(&db, &dir, 10, tag, SystemTime::now()).unwrap();
+    let mut db = db;
+    let mut asides = Vec::new();
+    for marker in ["first", "second", "third"] {
+        settings::set_raw(db.connection(), "marker", marker).unwrap();
+        let (restored, info) =
+            backup::restore_from_snapshot(db, &dir, &snap.filename, tag, SystemTime::now())
+                .unwrap();
+        assert_eq!(
+            settings::get_raw(restored.connection(), "marker").unwrap(),
+            None
+        );
+        assert_eq!(info.aside_paths.len(), 1, "{:?}", info.aside_paths);
+        asides.extend(info.aside_paths);
+        db = restored;
+    }
+    let names = ["", ".1", ".2"].map(|clash| cfg.join(format!("library.db.bak-{tag}{clash}")));
+    assert_eq!(asides, names);
+    for (aside, marker) in asides.iter().zip(["first", "second", "third"]) {
+        let conn = Connection::open(aside).unwrap();
+        assert_eq!(
+            settings::get_raw(&conn, "marker").unwrap().as_deref(),
+            Some(marker)
+        );
+        let ok: String = conn
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ok, "ok");
+    }
+}

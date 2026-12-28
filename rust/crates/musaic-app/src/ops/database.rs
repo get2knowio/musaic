@@ -14,6 +14,7 @@ use musaic_db::backup::{self, RestoreFailed};
 pub use musaic_db::backup::{Counts, CreatedSnapshot, DbInfo, RestoreInfo, SnapshotEntry};
 use musaic_services::db_admin::{self, BackgroundWork};
 pub use musaic_services::db_admin::{SNAPSHOTS_DISABLED, TempDir as Scratch};
+use musaic_services::fingerprint_pool::PoolStatus;
 
 use super::error::OpError;
 use crate::App;
@@ -82,7 +83,8 @@ impl Database<'_> {
         // Nor the research after scans, which reads and writes between its
         // guarded steps.
         let _dispatch = app.0.dispatcher.suspend();
-        db_admin::restore_with(
+        let fingerprinting = app.0.pool.state().status == PoolStatus::Running;
+        let restored = db_admin::restore_with(
             BackgroundWork {
                 pool: &app.0.pool,
                 sweeper: &app.0.sweeper,
@@ -93,7 +95,16 @@ impl Database<'_> {
             &|| app.now(),
             swap,
             |db| self.after_restore(db),
-        )
+        );
+        // Refused for something that passes: what was stopped for it goes on.
+        if fingerprinting && let Err(OpError::Busy { .. }) = &restored {
+            musaic_services::settings_patch::kick_fingerprint_pool(
+                &app.0.pool,
+                app.library_dir(),
+                || app.pool_deps(),
+            );
+        }
+        restored
     }
 
     /// Where the database is and what it holds, under the file lock for
@@ -140,7 +151,8 @@ impl Database<'_> {
     /// Replace the database with the file at `path` (an upload, a backup).
     /// Takes the restore guard (`Busy` while work runs), stops the fingerprint
     /// pool, suspends the check sweep, and swaps under the file lock; the
-    /// previous database is kept aside. A file that is not a Musaic backup is
+    /// previous database is kept aside. A connection still open after a bounded
+    /// wait refuses it (`Busy`, reason `DatabaseInUse`) with nothing changed. A file that is not a Musaic backup is
     /// `Rejected` and the live database is put back. Afterwards the secret
     /// scrub runs on the restored database and the resolver's memo is dropped.
     pub fn restore_from(&self, path: &Path) -> Result<RestoreInfo, OpError> {
