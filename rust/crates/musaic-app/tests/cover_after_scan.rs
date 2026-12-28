@@ -9,12 +9,18 @@ mod rule;
 #[path = "common/dispatch_world.rs"]
 mod world;
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use cover::{Covers, Flac, folder};
-use musaic_app::ops::cover_rule::{RuleState, RunState, Status};
+use musaic_app::app::DispatchPoint;
+use musaic_app::ops::cover_rule::{RuleState, RunState, Scope, Status};
 use musaic_app::ops::{Details, OpError};
+use musaic_checks::{Resolution, ResolutionSource};
 use musaic_db::cover_runs::{self, SkipReason};
+use musaic_events::{Event, EventKind, Subscriber, Topic};
+use musaic_services::fingerprint_pool::{PoolState, PoolStatus};
+use musaic_services::gate::WorkKind;
 use world::{BROKEN, OFFLINE, until};
 
 fn tries(c: &Covers, run: &str) -> u32 {
@@ -150,10 +156,11 @@ fn a_running_scan_and_an_absent_folder_are_waited_for() {
     let id = until("the scan's run", || c.run_of(&scan).map(|r| r.id));
     c.w.passes();
     assert_eq!(c.detail(&id).run.state, RunState::Owed);
-    std::fs::rename(&away, &c.w.lib).unwrap();
 
     // A second scan is held at its album: the list is not prepared meanwhile.
+    // Held before the folder is back, or a look in between prepares it.
     c.w.hold();
+    std::fs::rename(&away, &c.w.lib).unwrap();
     c.w.scan_gate.0.store(true, Ordering::SeqCst);
     until("the scan to start", || {
         c.w.app.ops().scan().start(true).ok()
@@ -169,7 +176,7 @@ fn a_running_scan_and_an_absent_folder_are_waited_for() {
 fn a_list_being_prepared_at_a_restart_is_interrupted() {
     let mut c = Covers::on();
     c.w.steps
-        .then(|point| !matches!(point, musaic_app::app::DispatchPoint::CoverLookup(_)));
+        .then(|point| !matches!(point, DispatchPoint::CoverLookup(_)));
     let scan = c.scan_of(&["Night Drive"]);
     let id = until("the scan's run", || c.run_of(&scan).map(|r| r.id));
     until("the list to be under way", || {
@@ -380,6 +387,203 @@ fn research_does_not_wait_for_the_list() {
     );
     c.w.service.2.silent.lock().unwrap().clear();
     c.listed(&scan);
+}
+
+// A lookup of another album has stored its match and not said so yet: for a
+// moment a check of the whole library is behind and the sweep idle.
+#[test]
+fn a_write_announced_a_moment_later_leaves_no_album_out() {
+    let c = Covers::on();
+    c.add("Undecided");
+    c.add("Night Drive");
+    c.image("Night Drive");
+    let (app, w) = (c.w.app.clone(), &c.w);
+    let scan = w.scan_then(|w| {
+        c.choose("Night Drive");
+        w.checked();
+        w.quiet();
+        let other = c.id("Undecided");
+        let mut looks = 0;
+        w.steps.then(move |point| {
+            if matches!(point, DispatchPoint::CoverLookup(id) if *id != other) {
+                looks += 1;
+                if looks == 1 {
+                    musaic_db::open_connection(app.db_path())
+                        .unwrap()
+                        .execute(
+                            "UPDATE albums SET mb_match_score = 95 WHERE id = ?1",
+                            [&other],
+                        )
+                        .unwrap();
+                } else if looks == 2 {
+                    app.bus().publish(&Event::AlbumMatchRefreshed {
+                        album_id: other.clone(),
+                    });
+                }
+            }
+            true
+        });
+    });
+    let run = c.listed(&scan);
+    assert_eq!(c.outcome(&run, "Night Drive").0, Some("eligible"));
+}
+
+/// What can still bring the checks to an album while the sweep is idle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum StillToCome {
+    /// The pool stored an album's fingerprints and is yet to announce them.
+    Pool,
+    /// A rerun, or a writer yet to announce what it wrote, has the work gate.
+    Gate,
+    /// A background subscriber has not got as far as the gate.
+    Subscriber,
+}
+
+// A slow machine: the checks are behind for many looks with the sweep idle, and
+// are finished in the end.
+#[test]
+fn checks_that_are_still_to_come_are_waited_for_however_long() {
+    for held_by in [
+        StillToCome::Pool,
+        StillToCome::Gate,
+        StillToCome::Subscriber,
+    ] {
+        let c = Covers::on();
+        c.add("Undecided");
+        c.add("Night Drive");
+        c.image("Night Drive");
+        let app = &c.w.app;
+        let go_on = Arc::new(AtomicBool::new(false));
+        let mut guard = None;
+        let scan = c.w.scan_then(|w| {
+            c.choose("Night Drive");
+            w.checked();
+            w.quiet();
+            match held_by {
+                StillToCome::Pool => app.pool().set_state(PoolState {
+                    status: PoolStatus::Running,
+                    ..PoolState::default()
+                }),
+                StillToCome::Gate => guard = Some(app.gate().begin(WorkKind::CheckRun).unwrap()),
+                StillToCome::Subscriber => {
+                    let go_on = go_on.clone();
+                    let waits = Subscriber::from_fn(move |_| {
+                        until("the test to go on", || {
+                            go_on.load(Ordering::SeqCst).then_some(())
+                        });
+                        Ok(())
+                    });
+                    // A report, which wakes no sweep.
+                    app.bus().register(
+                        Topic::Kind(EventKind::ChecksRerunFinished),
+                        waits.background(true).name("test_waits"),
+                    );
+                    app.bus().publish(&Event::ChecksRerunFinished {
+                        checks: Vec::new(),
+                        failed: Vec::new(),
+                        album_ids: Vec::new(),
+                    });
+                }
+            }
+            // Every check of the whole library is behind.
+            let stored = w
+                .conn()
+                .execute(
+                    "UPDATE track_fingerprints SET acoustid_score = 0.5 WHERE album_id = ?1",
+                    [c.id("Undecided")],
+                )
+                .unwrap();
+            assert!(stored > 0);
+        });
+        let run = until("the scan's run", || c.run_of(&scan).map(|r| r.id));
+        let look = DispatchPoint::CoverLookup(c.id("Night Drive"));
+        until("many looks", || {
+            let decided = c.outcome(&run, "Night Drive");
+            assert_eq!(decided, (None, None), "{held_by:?}");
+            let seen = c.w.steps.seen.lock().unwrap();
+            (seen.iter().filter(|p| **p == look).count() >= 6).then_some(())
+        });
+        assert!(!app.sweeper().is_busy(), "{held_by:?}: the sweep was idle");
+
+        app.bus().publish(&Event::TrackFingerprinted {
+            album_id: c.id("Undecided"),
+            filenames: vec![cover::TRACKS[0].into()],
+        });
+        go_on.store(true, Ordering::SeqCst);
+        if held_by == StillToCome::Pool {
+            app.pool().set_state(PoolState::default());
+        }
+        drop(guard);
+        c.listed(&scan);
+        assert_eq!(
+            c.outcome(&run, "Night Drive"),
+            (Some("eligible"), None),
+            "{held_by:?}"
+        );
+    }
+}
+
+/// The checks' resolver, which does not get to the album whose id it holds.
+struct NotThis {
+    album: Arc<Mutex<Option<String>>>,
+    /// The check's run fails; otherwise it leaves the album out.
+    panics: bool,
+}
+
+impl ResolutionSource for NotThis {
+    fn resolve(&self, _: &rusqlite::Connection, album: &str) -> Result<Resolution, String> {
+        if self.album.lock().unwrap().as_deref() != Some(album) {
+            return Ok(Resolution::default());
+        }
+        assert!(!self.panics, "the check fails");
+        Err("no answer".into())
+    }
+}
+
+// Nothing more comes, so the list does not wait for it.
+#[test]
+fn an_album_a_check_could_not_look_at_is_left_out() {
+    for panics in [false, true] {
+        let album = Arc::new(Mutex::new(None));
+        let named = album.clone();
+        let c = Covers::off_with(Arc::new(move |builder| {
+            builder.checks_resolution(Arc::new(NotThis {
+                album: named.clone(),
+                panics,
+            }))
+        }));
+        c.activate();
+        for title in ["Night Drive", "Day Drive"] {
+            c.add(title);
+            c.image(title);
+        }
+        let scan = c.w.scan_then(|w| {
+            *album.lock().unwrap() = Some(c.id("Day Drive"));
+            // On its own, so that a run that fails is not this album's too.
+            c.choose("Night Drive");
+            w.quiet();
+            c.choose("Day Drive");
+        });
+        let run = c.listed(&scan);
+        assert_eq!(c.outcome(&run, "Night Drive"), (Some("eligible"), None));
+        assert_eq!(
+            c.outcome(&run, "Day Drive"),
+            (Some("left_out"), Some("checks_unfinished".into())),
+            "{panics}"
+        );
+
+        // Not for good: a list asked for once a check got to it has it.
+        *album.lock().unwrap() = None;
+        c.w.wake();
+        c.w.quiet();
+        c.w.app.ops().cover_rule().cancel(&run).unwrap();
+        let asked = Scope::Albums(vec![c.id("Day Drive")]);
+        let later = until("the work gate", || {
+            c.w.app.ops().cover_rule().prepare(&asked).ok()
+        });
+        c.run_in(&later, RunState::AwaitingApproval);
+        assert_eq!(c.outcome(&later, "Day Drive"), (Some("eligible"), None));
+    }
 }
 
 #[test]

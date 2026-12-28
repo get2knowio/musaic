@@ -264,6 +264,7 @@ fn an_album_renamed_since_is_restored() {
             "UPDATE albums SET mb_release_mbid = '{}', mb_anchor_chosen = 1",
             cover::release_of(NIGHT)
         ));
+        c.announce_choices();
     });
     let run = c.listed(&scan);
     let before: Vec<Vec<u8>> = TRACKS

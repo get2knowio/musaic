@@ -270,6 +270,12 @@ impl World {
                 )
                 .unwrap();
             assert_eq!(n, 1, "{title}");
+            // As a save does: the checks look at the album again.
+            let app = self.state.app();
+            app.bus().publish(&musaic_events::Event::AlbumMbAnchorSet {
+                album_id: self.id(title),
+                source: "save".into(),
+            });
         }
         drop(held);
 

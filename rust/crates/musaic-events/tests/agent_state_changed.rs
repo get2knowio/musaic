@@ -1,6 +1,7 @@
 //! `AgentStateChanged` reports a change of agent state; like
-//! `ChecksRerunFinished` it must never cause a rerun, wake the check sweep or
-//! notify findings, while the relay still carries it to the UI (T018).
+//! `ChecksRerunFinished` it must never cause a rerun or notify findings, while
+//! the relay still carries it to the UI (T018). It wakes the check sweep for
+//! `work` alone: how a research request ended is an input of a check.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -93,6 +94,22 @@ fn an_agent_state_change_starts_nothing_and_reaches_the_relay() {
         1,
         "other events still wake it"
     );
+}
+
+#[test]
+fn a_change_of_research_only_wakes_the_sweep() {
+    let bus = Bus::new();
+    let fx = Arc::new(Counting::default());
+    register_all(&bus, fx.clone(), None);
+    for (what, wakes) in [(AgentWhat::Operations, 0), (AgentWhat::Work, 1)] {
+        bus.publish(&Event::AgentStateChanged {
+            what,
+            ids: vec!["w_1".into()],
+        });
+        assert!(bus.wait_background_idle(Duration::from_secs(60)));
+        assert_eq!(fx.wakes.load(Ordering::SeqCst), wakes, "{what:?}");
+    }
+    assert_eq!(fx.calls.load(Ordering::SeqCst), 0, "no side effect ran");
 }
 
 #[test]

@@ -213,7 +213,8 @@ the SSE relay). Callers never call those directly.
   `AlbumCoverChanged`, `AlbumRenamed`, `AlbumMbAnchorSet`, `TrackFingerprinted`,
   `AlbumDeleted`, `AlbumMarkedMissing`, `LibraryScanCompleted`, `BulkBatchCompleted`,
   `LibraryScanStopped`, `SettingsChanged`, `ChecksRerunFinished`, `AgentStateChanged`,
-  `AlbumSaveChanged`, `AlbumBatchChanged`, `AutomationChanged`, `CoverRuleChanged`). Only a scan that saved
+  `AlbumSaveChanged`, `AlbumBatchChanged`, `AutomationChanged`, `CoverRuleChanged`,
+  `AlbumMatchRefreshed`). Only a scan that saved
   its snapshot publishes `LibraryScanCompleted` (post-scan reruns, fingerprint pool
   kick-off); an aborted, cancelled or failed scan publishes `LibraryScanStopped(reason)`
   and starts nothing.
@@ -230,6 +231,12 @@ the SSE relay). Callers never call those directly.
   nothing. It is a report, never a trigger: no rerun subscriber is registered for it, and
   the catalog skips the check sweep wake and the findings notify for it, so it cannot
   loop (`musaic-events/tests/rerun_finished.rs`).
+- `AlbumMatchRefreshed(album_id)` says that a lookup asked again about the match an album
+  has and renewed its time or score, the release staying the same (`resolve_checked`,
+  `musaic-services/src/sources.rs`). `AlbumMbAnchorSet` is published only for another match:
+  it drops the memo, reruns checks and reloads lists. This one wakes the check sweep, whose
+  recorded inputs cover that row, and does nothing else; the UI ignores it. A lookup made by
+  a sweep pass is so followed by one more pass, answered from the memo.
 - `AlbumSaveChanged(save_id, album_id)` reports that an album save moved on (references
   only). Like `ChecksRerunFinished` it is a report: no rerun subscriber is registered for
   it, and the UI's relay carries it (family `saves`). What a save writes is published by
@@ -248,7 +255,11 @@ the SSE relay). Callers never call those directly.
 - `CoverRuleChanged(run_id)` is the same kind of report for the cover rule (spec 021): no
   rerun subscriber. A list is owed by the snapshot save or asked for, is prepared one album
   at a time on the research dispatcher's thread, and waits; the consent alone writes no
-  library file. Only an approval of the shown list (by its digest) starts a run, on a thread
+  library file. An album is left out of its list for good as `checks_unfinished` only once
+  nothing can still bring a check to it: two reads, one `recheck` apart, find it behind while
+  the work gate, the fingerprint pool, the bus's background subscribers and the sweep are at
+  rest, with no sweep wake and no check run since (`covers/prepare.rs` `at_rest`, `Reads`). A
+  write that is never announced therefore costs an album its place, in a test too. Only an approval of the shown list (by its digest) starts a run, on a thread
   of its own, which takes the work guard per album and writes an album only if nothing the
   list showed has changed. Each written or restored album publishes `AlbumTagsChanged` and
   `AlbumCoverChanged` under `in_bulk_run`; a run publishes one `BulkBatchCompleted` for what
@@ -295,7 +306,9 @@ the SSE relay). Callers never call those directly.
   real side effects: `musaic-checks/src/post_scan.rs` and
   `musaic-services/src/gated_reruns.rs`; wired in `musaic-app/src/app.rs`.
 - The background check sweep (`musaic-services/src/check_sweep.rs`) is one more
-  subscriber (`_check_sweep_wake`): every event but `ChecksRerunFinished` wakes it, and it reruns each check where
+  subscriber (`_check_sweep_wake`): every event wakes it but the reports that change no
+  check's input (`ChecksRerunFinished` and the others; `changes_check_inputs` in the catalog
+  names the two that do), and it reruns each check where
   the inputs digest recorded by its last completed run (`check_inputs`,
   `musaic-checks/src/inputs.rs`) no longer matches. It yields to scans, restores and
   any work holding the work gate, uses the background network path (offline it runs a network
@@ -326,8 +339,10 @@ activity or its change records (an undo) changed (references only), so the UI re
 Settings, Assistants and the Review inbox. The desktop's Undo of an agent change
 (`musaic-app/src/agent/undo.rs`) renames back through the rename service and restores
 through the apply pipeline (`apply::apply_restore`), so it publishes what any rename and
-apply publish. Like `ChecksRerunFinished` it is a report: no rerun subscriber, no sweep wake, no
-findings notify; only the relay carries it.
+apply publish. Like `ChecksRerunFinished` it is a report: no rerun subscriber, no findings
+notify, and no sweep wake but for `work`: a cover request that ended (failed, applied,
+discarded) is an input of no-cover-art. The inputs digest covers those requests alone, so
+asking, claiming and answering make no check stale (`musaic-checks/src/inputs.rs`).
 
 New mutation → publish the right event. A direct call to the post-scan rerun outside the
 subscriber wiring is a smell.

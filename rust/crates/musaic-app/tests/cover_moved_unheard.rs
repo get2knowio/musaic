@@ -122,6 +122,7 @@ fn discs(written: &[&str]) -> (Covers, String, BTreeMap<String, Vec<u8>>) {
             cover::release_of(ONE),
             cover::release_of("the group"),
         ));
+        c.announce_choices();
     });
     let run = c.listed(&scan);
     c.approve_only(&run, Some(written)).unwrap();

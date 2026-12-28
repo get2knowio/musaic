@@ -98,12 +98,17 @@ fn png(shade: u8) -> Vec<u8> {
 impl Covers {
     /// An empty library, the rule never activated.
     pub fn off() -> Covers {
+        Covers::off_with(crate::world::no_tweak())
+    }
+
+    /// [`Covers::off`], with something more of the test's in every app built.
+    pub fn off_with(more: Tweak) -> Covers {
         let seams = Arc::new(Seams::default());
         seams.free.store(1 << 40, Ordering::SeqCst);
         let held = seams.clone();
         let tweak: Tweak = Arc::new(move |builder| {
             let (at, free) = (held.clone(), held.clone());
-            builder
+            more(builder)
                 .cover_hook(Arc::new(move |p| at.reach(p)))
                 .free_space(Arc::new(move |_| {
                     let act = free.at_space.lock().unwrap().take();
@@ -164,7 +169,7 @@ impl Covers {
             .insert(release_of(title), png(shade));
     }
 
-    /// The collector chose a release for the album.
+    /// The collector chose a release for the album, announced as a save does.
     pub fn choose(&self, title: &str) {
         self.w.sql(&format!(
             "UPDATE albums SET mb_release_mbid = '{}', mb_release_group_mbid = '{}',
@@ -173,6 +178,34 @@ impl Covers {
             release_of(&format!("group of {title}")),
             folder(title),
         ));
+        self.announce_choice(&self.id(title));
+    }
+
+    /// What a save publishes once it has stored a release for the album. A
+    /// test that writes one by itself has to say so too: nothing else makes
+    /// the checks look at the album again.
+    pub fn announce_choice(&self, album_id: &str) {
+        self.w
+            .app
+            .bus()
+            .publish(&musaic_events::Event::AlbumMbAnchorSet {
+                album_id: album_id.to_owned(),
+                source: "save".into(),
+            });
+    }
+
+    /// [`Covers::announce_choice`] of every album.
+    pub fn announce_choices(&self) {
+        let conn = self.w.conn();
+        let mut stmt = conn.prepare("SELECT id FROM albums ORDER BY id").unwrap();
+        let ids: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        for id in ids {
+            self.announce_choice(&id);
+        }
     }
 
     pub fn id(&self, title: &str) -> String {

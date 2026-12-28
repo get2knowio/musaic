@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use crate::bus::{Bus, Subscriber, SubscriberError};
 use crate::context::{self, run_post_scan_guarded, with_post_scan_rerun};
-use crate::event::{Event, EventKind, Topic};
+use crate::event::{AgentWhat, Event, EventKind, Topic};
 use crate::relay::Relay;
 
 /// The side-effect targets the subscribers call. Each mirrors one the Python app
@@ -282,10 +282,10 @@ fn guarded_rerun(
 }
 
 /// Events that only report something already done: a finished rerun, a
-/// change of the agent state, a scan's research, a run of the automation rule,
-/// and the progress of an album save or of a batch (their writes publish their
-/// own events). None changes an input of any check.
-fn is_rerun_finished(ev: &Event) -> bool {
+/// change of the agent state, a scan's research, a run of a rule, the progress
+/// of an album save or of a batch (their writes publish their own events), and
+/// a stored match read again. None changes a finding.
+fn is_report(ev: &Event) -> bool {
     matches!(
         ev.kind(),
         EventKind::ChecksRerunFinished
@@ -295,6 +295,20 @@ fn is_rerun_finished(ev: &Event) -> bool {
             | EventKind::ScanResearchChanged
             | EventKind::AutomationChanged
             | EventKind::CoverRuleChanged
+            | EventKind::AlbumMatchRefreshed
+    )
+}
+
+/// The reports that do change an input of a check (`musaic-checks`'
+/// `inputs`): the time of a stored match, and how a research request ended.
+fn changes_check_inputs(ev: &Event) -> bool {
+    matches!(
+        ev,
+        Event::AlbumMatchRefreshed { .. }
+            | Event::AgentStateChanged {
+                what: AgentWhat::Work,
+                ..
+            }
     )
 }
 
@@ -355,12 +369,12 @@ fn run_handler(handler: Handler, fx: &dyn SideEffects, ev: &Event) -> Result<(),
         }
         // The runner notified the checks stream itself when its runs
         // finished; this event only reports that they did.
-        Handler::FindingsRunnerNotify if is_rerun_finished(ev) => Ok(()),
+        Handler::FindingsRunnerNotify if is_report(ev) => Ok(()),
         Handler::FindingsRunnerNotify => fx.notify_findings_changed(),
         // A finished rerun changes no input of any check: waking the sweep
         // for it would plan a pass that finds nothing stale, and a pass that
         // did run something publishes this event again.
-        Handler::CheckSweepWake if is_rerun_finished(ev) => Ok(()),
+        Handler::CheckSweepWake if is_report(ev) && !changes_check_inputs(ev) => Ok(()),
         // Every event, whatever the guard flags: waking the sweep is cheap
         // and idempotent, and the sweep itself waits for scans, bulk runs
         // and restores to end.

@@ -101,6 +101,12 @@ describe("useLibraryEventsStream", () => {
     expect(allKeysOf(invalidate)).toEqual([["album-saves"]]);
   });
 
+  it("a match that a lookup only confirmed refreshes nothing", () => {
+    const { invalidate, remove, es } = setup();
+    es.emit("AlbumMatchRefreshed", { album_id: "a1" });
+    expect([...allKeysOf(invalidate), ...allKeysOf(remove)]).toEqual([]);
+  });
+
   it("AlbumBatchChanged refreshes the batches and nothing else", () => {
     const { invalidate, es } = setup();
     es.emit("AlbumBatchChanged", { batch_id: "b1" });

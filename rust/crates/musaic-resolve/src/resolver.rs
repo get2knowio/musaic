@@ -407,17 +407,24 @@ impl Resolver {
                     // The Python app logs and carries on when this write fails
                     // (services/resolver.py:579, `_log.exception`: ERROR;
                     // the error text stands in for the traceback).
-                    if let Err(e) = env
+                    match env
                         .store
                         .set_anchor(&album.id, &c.release_group, None, c.score)
                     {
-                        musaic_log::error(
+                        // Also when it replaces a rejected match, which the
+                        // event for an album without one does not cover.
+                        Ok(true) => run.events.push(AnchorSetEvent {
+                            album_id: album.id.clone(),
+                            source: sources::FINGERPRINT_MB.to_owned(),
+                        }),
+                        Ok(false) => {}
+                        Err(e) => musaic_log::error(
                             "musaic.services.resolver",
                             &format!(
                                 "Couldn't persist fingerprint-derived anchor for {}: {e}",
                                 album.id
                             ),
-                        );
+                        ),
                     }
                 }
             }

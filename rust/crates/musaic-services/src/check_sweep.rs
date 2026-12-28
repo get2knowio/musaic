@@ -12,7 +12,8 @@
 //! planned (rule 6): their findings and rows stay as they are.
 //!
 //! **When.** The sweep is a bus subscriber (`_check_sweep_wake` in
-//! musaic-events' catalog, rule 1): every event wakes it, and
+//! musaic-events' catalog, rule 1): every event that can change an input of a
+//! check wakes it, and
 //! [`CheckSweeper::start`] wakes it once at startup. Wakes are coalesced: a
 //! pass starts once [`SweepDeps::settle`] has passed without another one, so
 //! a burst of events (a scan, the fingerprint pool) is one pass. A
@@ -48,7 +49,8 @@
 //! never writes tags or files: no fix runs here. Its runs are made with
 //! `in_post_scan_rerun` set, so events they publish (an anchor stored) do not
 //! start the bus-driven reruns; they wake the sweep, which reruns what they
-//! made stale.
+//! made stale. That ends: a match just stored or renewed is fresh, so the
+//! next pass writes none, and a write that changed nothing publishes nothing.
 //!
 //! **Stopping.** The sweep takes no work guard: it never makes a restore wait
 //! with a 409 or a quit ask for confirmation. A restore calls
@@ -190,6 +192,8 @@ pub struct SweepDeps {
 struct Ctl {
     wake: bool,
     last_wake: Option<Instant>,
+    /// How often a pass was asked for.
+    wakes: u64,
     shutdown: bool,
     suspended: usize,
     /// A batch is running.
@@ -200,6 +204,15 @@ struct Ctl {
     forget: BTreeSet<String>,
     /// A pass is in progress (planned, not yet finished).
     in_pass: bool,
+}
+
+impl Ctl {
+    /// Ask for a pass; `at` is when, `None` when it need not settle.
+    fn ask(&mut self, at: Option<Instant>) {
+        self.wake = true;
+        self.last_wake = at;
+        self.wakes = self.wakes.wrapping_add(1);
+    }
 }
 
 struct Inner {
@@ -261,8 +274,7 @@ impl Drop for SweepSuspension {
         if c.suspended == 0 && !c.shutdown {
             self.inner.stop.store(false, Ordering::SeqCst);
             // The database may be another one now: look again.
-            c.wake = true;
-            c.last_wake = Some(Instant::now());
+            c.ask(Some(Instant::now()));
         }
         drop(c);
         self.inner.cv.notify_all();
@@ -326,8 +338,7 @@ impl CheckSweeper {
     /// Ask for a pass (after [`SweepDeps::settle`] without another wake).
     pub fn wake(&self) {
         let mut c = self.inner.ctl();
-        c.wake = true;
-        c.last_wake = Some(Instant::now());
+        c.ask(Some(Instant::now()));
         drop(c);
         self.inner.cv.notify_all();
     }
@@ -376,6 +387,14 @@ impl CheckSweeper {
     pub fn is_busy(&self) -> bool {
         let c = self.inner.ctl();
         c.in_pass || c.wake
+    }
+
+    /// `Some` when no pass is asked for, under way or kept out: how often one
+    /// was asked for until now. The same number later says that none was in
+    /// between, however short.
+    pub fn at_rest(&self) -> Option<u64> {
+        let c = self.inner.ctl();
+        (!c.wake && !c.in_pass && c.suspended == 0).then_some(c.wakes)
     }
 
     /// Stop the sweep for good and wait up to `timeout` for its thread.
@@ -437,8 +456,7 @@ fn run(inner: &Inner, deps: &SweepDeps) {
                     // The periodic look (refresh windows); a suspended
                     // sweep waits for its resume instead.
                     if t.timed_out() && !c.wake && c.suspended == 0 {
-                        c.wake = true;
-                        c.last_wake = None;
+                        c.ask(None);
                     }
                 }
             }

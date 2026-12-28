@@ -176,7 +176,11 @@ fn payloads_match_python_bytes() {
 /// * `ScanResearchChanged` (spec 019): what became of a scan's research
 ///   changed; the scan id only, a report like the ones above;
 /// * `AutomationChanged` (spec 020): a run of the automation rule moved on;
-///   the run id only, a report like the ones above.
+///   the run id only, a report like the ones above;
+/// * `CoverRuleChanged` (spec 021): the same for a run of the cover rule;
+/// * `AlbumMatchRefreshed` (issue #499): a lookup renewed the time or score of
+///   the match an album has. It names an album but is not album-scoped, so
+///   that no rerun or memo subscriber takes it; it wakes the check sweep.
 ///
 /// Every other kind must match the recording.
 const ADDED_KINDS: &[EventKind] = &[
@@ -189,6 +193,7 @@ const ADDED_KINDS: &[EventKind] = &[
     EventKind::ScanResearchChanged,
     EventKind::AutomationChanged,
     EventKind::CoverRuleChanged,
+    EventKind::AlbumMatchRefreshed,
 ];
 
 /// Deliberate addition (issue #187): the background check sweep's

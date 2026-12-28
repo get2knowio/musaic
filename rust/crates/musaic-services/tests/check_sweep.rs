@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -192,6 +192,7 @@ struct Rig {
     /// Holds the whole-library check's run (see `Recording::hold`).
     hold: Arc<AtomicBool>,
     log: Arc<Lines>,
+    env: CheckEnv,
     /// Every `ChecksRerunFinished` the sweep published, in order.
     finished: Arc<Mutex<Vec<Event>>>,
 }
@@ -341,7 +342,7 @@ fn rig_with(o: Opts) -> Rig {
     sweeper.start(SweepDeps {
         open_db: Arc::new(move || musaic_db::open_connection(&db2).map_err(|e| e.to_string())),
         library_dir: Arc::new(move || Some(lib2.clone())),
-        env,
+        env: env.clone(),
         busy: Arc::new(move || b2.load(Ordering::SeqCst)),
         now: Arc::new(SystemTime::now),
         log: log.clone(),
@@ -362,6 +363,7 @@ fn rig_with(o: Opts) -> Rig {
         panic,
         hold,
         log,
+        env,
         finished,
     }
 }
@@ -987,5 +989,269 @@ fn a_sweep_pass_records_its_lookups_and_they_make_nothing_stale() {
     r.sweeper.wake();
     settle(&r);
     assert_eq!(runs(&r).len(), before, "an attempt made nothing stale");
+    stop(&r);
+}
+
+const GROUP: &str = "11111111-1111-4111-8111-111111111111";
+const RELEASE: &str = "22222222-2222-4222-8222-222222222222";
+
+/// MusicBrainz with one release of [`GROUP`], or no network at all.
+#[derive(Clone)]
+struct OneRelease {
+    online: bool,
+    sent: Arc<AtomicUsize>,
+}
+
+impl musaic_net::Transport for OneRelease {
+    fn send(
+        &self,
+        req: &musaic_net::Request,
+    ) -> Result<musaic_net::Response, musaic_net::TransportError> {
+        self.sent.fetch_add(1, Ordering::SeqCst);
+        if !self.online {
+            return Unplugged.send(req);
+        }
+        let url = req.url();
+        let (status, body) = if req.host().contains("coverart") {
+            (404, serde_json::json!({}))
+        } else if url.contains("/release-group/") {
+            (200, serde_json::json!({"id": GROUP, "title": "T"}))
+        } else {
+            let track = serde_json::json!({"title": "Dusk", "length": 200000});
+            let media = serde_json::json!([{"track-count": 2, "tracks": [track, track]}]);
+            let release = serde_json::json!({"id": RELEASE, "title": "T", "media": media});
+            (200, serde_json::json!({"releases": [release]}))
+        };
+        Ok(musaic_net::Response {
+            status,
+            headers: Vec::new(),
+            body: body.to_string().into_bytes(),
+        })
+    }
+}
+
+/// The production lookup over one resolver and one bus, told its library
+/// folder once the rig has made it.
+struct Shared {
+    parts: ResolveParts<OneRelease>,
+    lib: Mutex<PathBuf>,
+}
+
+impl ResolutionSource for Shared {
+    fn resolve(&self, conn: &Connection, album_id: &str) -> Result<Resolution, String> {
+        let lib = musaic_scan::py_resolve(&self.lib.lock().unwrap());
+        self.parts
+            .resolve(conn, lib.to_str(), album_id, "", false)
+            .map(|_| Resolution::default())
+    }
+}
+
+/// The catalog's subscribers with the sweep wake alone doing anything.
+struct WakesOnly(CheckSweeper);
+
+impl musaic_events::SideEffects for WakesOnly {
+    fn library_dir(&self) -> Option<String> {
+        None
+    }
+    fn resolver_invalidate(&self, _: &str) -> Result<(), musaic_events::SubscriberError> {
+        Ok(())
+    }
+    fn delete_thumb(&self, _: &str) -> Result<(), musaic_events::SubscriberError> {
+        Ok(())
+    }
+    fn run_post_scan_checks(
+        &self,
+        _: &str,
+        _: Option<&[String]>,
+    ) -> Result<(), musaic_events::SubscriberError> {
+        Ok(())
+    }
+    fn run_check_scoped(
+        &self,
+        _: &str,
+        _: &str,
+        _: &[String],
+    ) -> Result<(), musaic_events::SubscriberError> {
+        Ok(())
+    }
+    fn notify_findings_changed(&self) -> Result<(), musaic_events::SubscriberError> {
+        Ok(())
+    }
+    fn check_sweep_wake(&self, ev: &Event) -> Result<(), musaic_events::SubscriberError> {
+        self.0.on_event(ev);
+        Ok(())
+    }
+}
+
+struct NoAudio;
+
+impl musaic_services::fingerprint::Fingerprinter for NoAudio {
+    fn fingerprint(&self, _: &Path) -> Result<(String, u64), String> {
+        Err("no audio here".into())
+    }
+    fn implementation(&self) -> &str {
+        "stub"
+    }
+}
+
+const LOOKED_UP: usize = 100;
+
+/// A hundred matched albums, and a sweep that is done with them.
+fn aged(online: bool) -> (Rig, Arc<Shared>) {
+    let source = Arc::new(Shared {
+        parts: ResolveParts {
+            resolver: Arc::new(musaic_resolve::Resolver::new()),
+            transport: OneRelease {
+                online,
+                sent: Arc::default(),
+            },
+            acoustid_key: None,
+            fingerprinter: Arc::new(NoAudio),
+            bus: musaic_events::Bus::new(),
+            now_iso: Arc::new(|| "2026-12-01T00:00:00Z".to_owned()),
+            now_epoch: Arc::new(|| 1_796_083_200),
+        },
+        lib: Mutex::default(),
+    });
+    let r = rig_with(Opts {
+        network: online,
+        resolver: Some(source.clone()),
+        local: vec!["a1"],
+        ..Opts::default()
+    });
+    *source.lib.lock().unwrap() = r.libdir.clone();
+    let c = conn(&r.db);
+    for i in ALBUMS.len()..LOOKED_UP {
+        c.execute(
+            "INSERT INTO albums(id, library_path, path, dir_name, track_count) \
+             VALUES (?1, ?2, ?3, ?1, 2)",
+            rusqlite::params![format!("b{i:03}"), r.lib, format!("{}/b{i:03}", r.lib)],
+        )
+        .unwrap();
+    }
+    musaic_events::register_all(
+        &source.parts.bus,
+        Arc::new(WakesOnly(r.sweeper.clone())),
+        None,
+    );
+    age(&r, &source);
+    // The pass a start asks for is over, whatever it saw of all this.
+    r.sweeper.wake();
+    settle(&r);
+    (r, source)
+}
+
+/// The matches were read long ago, and nothing read since is remembered.
+fn age(r: &Rig, source: &Shared) {
+    conn(&r.db)
+        .execute(
+            "UPDATE albums SET mb_release_group_mbid = ?1, mb_release_mbid = ?2, \
+                 mb_match_score = 95, mb_last_checked_at = '2001-01-01T00:00:00Z' \
+             WHERE missing_since IS NULL",
+            [GROUP, RELEASE],
+        )
+        .unwrap();
+    source.parts.resolver.invalidate(None);
+    source.parts.transport.sent.store(0, Ordering::SeqCst);
+}
+
+/// How much each check has left to do.
+fn stale(r: &Rig) -> Vec<(&'static str, usize)> {
+    musaic_checks::inputs::plan_stale(&conn(&r.db), &r.env, &r.lib, SystemTime::now())
+        .unwrap()
+        .into_iter()
+        .map(|w| (w.check_id, w.units()))
+        .collect()
+}
+
+fn renewed(r: &Rig) -> i64 {
+    conn(&r.db)
+        .query_row(
+            "SELECT COUNT(*) FROM albums WHERE mb_last_checked_at > '2026'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+// The network check comes last in a pass and renews every match it reads, so
+// what the pass recorded for the other checks is behind when it ends. The
+// lookups say so: one more pass, answered from the memo, and the sweep is
+// quiet with nothing behind.
+#[test]
+fn a_pass_whose_lookups_renew_the_matches_is_followed_by_one_and_settles() {
+    let (r, source) = aged(true);
+    age(&r, &source);
+    r.finished.lock().unwrap().clear();
+    r.sweeper.wake();
+    settle(&r);
+    assert_eq!(renewed(&r), LOOKED_UP as i64);
+    assert_eq!(stale(&r), []);
+    // However many albums were looked up.
+    assert_eq!(r.finished.lock().unwrap().len(), 2, "passes");
+
+    let (sent, before) = (
+        source.parts.transport.sent.load(Ordering::SeqCst),
+        runs(&r).len(),
+    );
+    r.sweeper.wake();
+    settle(&r);
+    assert_eq!(runs(&r).len(), before, "nothing was left to do");
+    assert_eq!(source.parts.transport.sent.load(Ordering::SeqCst), sent);
+    // One browse, one group, one cover request an album: the pass after the
+    // lookups asked for nothing.
+    assert_eq!(sent, 3 * LOOKED_UP);
+    stop(&r);
+}
+
+// A lookup made beside the sweep: by the collector, or after a scan.
+#[test]
+fn a_lookup_that_only_renews_the_match_wakes_the_idle_sweep() {
+    let (r, source) = aged(false);
+    let online = ResolveParts {
+        resolver: Arc::new(musaic_resolve::Resolver::new()),
+        transport: OneRelease {
+            online: true,
+            sent: Arc::default(),
+        },
+        acoustid_key: None,
+        fingerprinter: Arc::new(NoAudio),
+        bus: source.parts.bus.clone(),
+        now_iso: source.parts.now_iso.clone(),
+        now_epoch: source.parts.now_epoch.clone(),
+    };
+    r.seen.lock().unwrap().clear();
+    online
+        .resolve(&conn(&r.db), Some(&r.lib), "a1", "", false)
+        .unwrap();
+    assert_eq!(renewed(&r), 1);
+    settle(&r);
+    let mut seen = r.seen.lock().unwrap().clone();
+    seen.retain(|(check, _)| *check != "whole-library");
+    assert_eq!(
+        seen,
+        [
+            ("filename-mismatch", ids(&["a1"])),
+            ("tags-out-of-sync", ids(&["a1"])),
+        ],
+        "that album alone"
+    );
+    stop(&r);
+}
+
+#[test]
+fn offline_the_sweep_settles_after_its_lookups() {
+    let (r, source) = aged(false);
+    assert_eq!(renewed(&r), 0);
+    // What is left is what cannot be judged without the network.
+    assert_eq!(stale(&r), [("tags-out-of-sync", LOOKED_UP - 1)]);
+    let (sent, before) = (
+        source.parts.transport.sent.load(Ordering::SeqCst),
+        runs(&r).len(),
+    );
+    r.sweeper.wake();
+    settle(&r);
+    assert_eq!(runs(&r).len(), before);
+    assert_eq!(source.parts.transport.sent.load(Ordering::SeqCst), sent);
     stop(&r);
 }

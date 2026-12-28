@@ -335,6 +335,7 @@ fn misnamed() -> (
             "UPDATE albums SET mb_release_mbid = '{}', mb_anchor_chosen = 1",
             cover::release_of("Night Drive")
         ));
+        c.announce_choices();
     });
     let run = c.listed(&scan);
     let finding: i64 = until("the folder finding", || {
