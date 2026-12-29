@@ -14,6 +14,7 @@ use invented::Flac;
 use musaic_tags::FlacFile;
 use musaic_tags::add_picture::temporary;
 use musaic_tags::replace::{Disk, RealDisk};
+use sha2::{Digest, Sha256};
 
 /// Every file of a folder by name.
 type Folder = BTreeMap<String, Vec<u8>>;
@@ -182,12 +183,22 @@ fn what_a_crash_left_in_the_folder_goes_with_the_next_save() {
         // Of a track that has another name by now.
         ".b.flac.musaic-tags.tmp".into(),
         format!(".{}.musaic-tags.tmp", "0a".repeat(32)),
+        // Of the cover writers and of the track-tag file.
+        ".b.flac.musaic-cover.tmp".into(),
+        format!(".{}.musaic-cover.tmp", "0a".repeat(32)),
+        ".cover.jpg.musaic-cover.tmp".into(),
+        ".cover.jpg.tmp".into(),
+        ".cover.PNG.restore.tmp".into(),
+        ".media-manager-tags.json.tmp".into(),
     ];
     let theirs = [
         "a.flac.musaic-tags.tmp",
         ".notes.txt.musaic-tags.tmp",
         ".b.flac.tmp",
-        ".b.flac.musaic-cover.tmp",
+        "cover.jpg.tmp",
+        ".cover.png.tmp",
+        ".folder.jpg.restore.tmp",
+        ".scan.jpg.musaic-cover.tmp",
     ];
     for n in ours.iter().map(String::as_str).chain(theirs) {
         fs::write(dir.join(n), b"half a file").unwrap();
@@ -227,6 +238,35 @@ fn a_save_leaves_another_under_way_alone() {
         (SMALL[1].into(), SMALL[1].into())
     );
     assert_eq!(names(t.path()), ["a.flac", "b.flac"]);
+}
+
+/// Nor is a cover file's or a track's that the cover rule has written and not
+/// yet put in place.
+#[test]
+fn a_save_leaves_a_cover_under_way_alone() {
+    struct Between(PathBuf);
+    impl Disk for Between {
+        fn rename(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+            edit(&self.0, SMALL[1], &mut RealDisk).unwrap();
+            RealDisk.rename(from, to)
+        }
+    }
+    let (t, path) = track();
+    let saved = [("cover.jpg".to_owned(), b"image".to_vec())];
+    let mut disk = Between(path.clone());
+    musaic_tags::sidecar::restore_cover_sidecars_on(&mut disk, t.path(), &saved).unwrap();
+    assert_eq!(names(t.path()), ["a.flac", "cover.jpg"]);
+
+    let other = t.path().join("b.flac");
+    fs::copy(&path, &other).unwrap();
+    let digest: String = Sha256::digest(fs::read(&other).unwrap())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let staged = musaic_tags::add_picture::stage(&other, &digest, b"image").unwrap();
+    edit(&path, SMALL[0], &mut RealDisk).unwrap();
+    musaic_tags::add_picture::commit(staged).unwrap();
+    assert_eq!(names(t.path()), ["a.flac", "b.flac", "cover.jpg"]);
 }
 
 #[test]

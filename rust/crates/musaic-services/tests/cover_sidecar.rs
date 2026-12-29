@@ -61,3 +61,18 @@ fn the_name_recorded_is_the_one_listed() {
     let name = create(t.path(), b"image").unwrap();
     assert_eq!(names(t.path()), [name]);
 }
+
+/// A crash before the rename leaves a name that is known as a leftover, and the
+/// next write removes it.
+#[test]
+fn what_a_crash_leaves_is_known_and_goes_with_the_next_write() {
+    let t = tempfile::tempdir().unwrap();
+    std::fs::write(t.path().join(".1.flac.musaic-cover.tmp"), b"half").unwrap();
+    let look = || {
+        let names = names(t.path());
+        assert_eq!(names, [".cover.jpg.musaic-cover.tmp"]);
+        assert!(musaic_scan::is_save_temp(&names[0]));
+    };
+    create_with(t.path(), b"image", Some(&look)).unwrap();
+    assert_eq!(names(t.path()), ["cover.jpg"]);
+}

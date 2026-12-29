@@ -19,6 +19,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use musaic_tags::replace::{RealDisk, create_dir_synced};
 use serde_json::{Value, json};
 
 /// The folder under the config dir that holds the records.
@@ -552,7 +553,7 @@ impl Record {
     /// flushed where the system allows it). Creates the folder.
     pub fn save(&self) -> std::io::Result<()> {
         let dir = self.path.parent().unwrap_or(Path::new("."));
-        std::fs::create_dir_all(dir)?;
+        create_dir_synced(&mut RealDisk, dir)?;
         let name = self
             .path
             .file_name()

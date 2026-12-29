@@ -269,7 +269,7 @@ pub fn undo_change(app: &App, change_id: &str) -> Result<UndoOutcome, AgentError
         );
         AgentError::Conflict {
             message:
-                "The saved copy of what this change replaced is missing, so it cannot be undone."
+                "The saved copy of what this change replaced is missing or damaged, so it cannot be undone."
                     .into(),
         }
     })?;
