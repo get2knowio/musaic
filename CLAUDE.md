@@ -37,8 +37,8 @@ docs/                    design notes (desktop.md: the shell, packaging, quittin
 | `musaic-db` | Opens, creates and migrates the SQLite database (schema v31; a v16 file from the Python app is backed up, then migrated; a v17+ file is first copied to a snapshot at startup, `musaic-services/src/startup.rs`; v24 folds the old job table into the delegated-work store, keeping each old job as a `research_history` row; v25 marks a match the collector approved, `albums.mb_anchor_chosen`; v26 adds what each album's last lookup found (`local_attempts.rs`), a batch's origin and the digest a request was made from; v27 adds when a pairing last listened, `last_listened_at`; v28 adds what each committed scan found, `scan_commits.rs`, and which albums a check run could not look at; v29 adds where a scan was started from, what each scan with new albums still owes research or why nothing was sent, `scan_dispatches.rs`, a batch's scan and the digest a question was asked from; v30 adds who confirmed an album's release, `release_confirmations.rs`, and the automation rule's runs and each album's decision, `automation_runs.rs`; v31 adds the cover rule's runs and each listed album, `cover_runs.rs`); the albums "Research all" reads (`research_scope.rs`); all SQL for albums, findings, check inputs, fingerprints, tags, backups and snapshots, delegated work and its batches (`delegated_work.rs`, `work_batches`), the one consistent read behind Review (`review.rs`), and for folding the rows of a multi-disc set into one (`merge.rs`) |
 | `musaic-secrets` | API keys in the OS keyring (`keyring` crate), the one-time move of keys out of the settings table, the in-memory test store |
 | `musaic-scan` | Library scanner: finds album folders, parses `Artist - Album [FLAC]` names, reads FLAC metadata into album rows |
-| `musaic-tags` | FLAC mutation primitives: Vorbis comment writes, cover embed, `cover.jpg` sidecar, the per-file apply steps; adding a front picture to a track that has none without rewriting anything else (`add_picture.rs`) and the raw bytes before a track's audio (`lead.rs`); how a new file takes a track's place (`replace.rs`) |
-| `musaic-fsops` | File moves that are not tag writes: filename/directory templates, rename plans and their execution, trash, multi-disc set detection and the conversion plan (`multi_disc.rs`), the per-conversion record under `<config dir>/conversions/` (`conversion_log.rs`) |
+| `musaic-tags` | FLAC mutation primitives: Vorbis comment writes, cover embed, `cover.jpg` sidecar, the per-file apply steps; adding a front picture to a track that has none without rewriting anything else (`add_picture.rs`) and the raw bytes before a track's audio (`lead.rs`); how a new file takes the place of a track, a cover file or the track-tag file, and how one takes a free name (`replace.rs`, also used by `musaic-fsops`) |
+| `musaic-fsops` | File moves that are not tag writes: filename/directory templates, rename plans and their execution, trash (`fsutil.rs` copies to another volume), multi-disc set detection and the conversion plan (`multi_disc.rs`), the per-conversion record under `<config dir>/conversions/` (`conversion_log.rs`) |
 | `musaic-dsp` | Chromaprint fingerprints, duplicate-track clustering, ReplayGain (BS.1770) |
 | `musaic-bpm` | Tempo (BPM) detection |
 | `musaic-net` | Outbound HTTP: MusicBrainz, AcoustID and Cover Art Archive clients, pacing and retry, the public-HTTPS rule for cover downloads, replay transport for tests |
@@ -214,7 +214,7 @@ the SSE relay). Callers never call those directly.
   `AlbumDeleted`, `AlbumMarkedMissing`, `LibraryScanCompleted`, `BulkBatchCompleted`,
   `LibraryScanStopped`, `SettingsChanged`, `ChecksRerunFinished`, `AgentStateChanged`,
   `AlbumSaveChanged`, `AlbumBatchChanged`, `AutomationChanged`, `CoverRuleChanged`,
-  `AlbumMatchRefreshed`). Only a scan that saved
+  `AlbumMatchRefreshed`, `CoverAttemptsChanged`). Only a scan that saved
   its snapshot publishes `LibraryScanCompleted` (post-scan reruns, fingerprint pool
   kick-off); an aborted, cancelled or failed scan publishes `LibraryScanStopped(reason)`
   and starts nothing.
@@ -237,6 +237,14 @@ the SSE relay). Callers never call those directly.
   it drops the memo, reruns checks and reloads lists. This one wakes the check sweep, whose
   recorded inputs cover that row, and does nothing else; the UI ignores it. A lookup made by
   a sweep pass is so followed by one more pass, answered from the memo.
+- `CoverAttemptsChanged(ids)` says that what no-cover-art reads of research changed: a cover
+  request ended or is asked again, or research (an old job's record too) was removed. It wakes
+  the check sweep and does nothing else; the UI ignores it. `publish_pending` publishes it from
+  the outbox (`OutboxRow::cover_attempts`, `musaic-db/src/delegated_work.rs`), beside
+  `AgentStateChanged(work)`, which wakes no sweep: it comes with every claim, renewal and
+  progress report, and a sweep pass that finds nothing to do still reads the whole library
+  (about 0.24 s on 10,000 albums, `scripts/bench/store/README.md`). A new check input taken
+  from research needs its changes marked there.
 - `AlbumSaveChanged(save_id, album_id)` reports that an album save moved on (references
   only). Like `ChecksRerunFinished` it is a report: no rerun subscriber is registered for
   it, and the UI's relay carries it (family `saves`). What a save writes is published by
@@ -258,8 +266,9 @@ the SSE relay). Callers never call those directly.
   library file. An album is left out of its list for good as `checks_unfinished` only once
   nothing can still bring a check to it: two reads, one `recheck` apart, find it behind while
   the work gate, the fingerprint pool, the bus's background subscribers and the sweep are at
-  rest, with no sweep wake and no check run since (`covers/prepare.rs` `at_rest`, `Reads`). A
-  write that is never announced therefore costs an album its place, in a test too. Only an approval of the shown list (by its digest) starts a run, on a thread
+  rest, with no sweep wake and no check run since (`at_rest`, `Reads`). A
+  write that is never announced therefore costs an album its place, in a test too. The
+  observation is `musaic-app/src/checks_rest.rs`, shared with the research dispatcher. Only an approval of the shown list (by its digest) starts a run, on a thread
   of its own, which takes the work guard per album and writes an album only if nothing the
   list showed has changed. Each written or restored album publishes `AlbumTagsChanged` and
   `AlbumCoverChanged` under `in_bulk_run`; a run publishes one `BulkBatchCompleted` for what
@@ -303,7 +312,14 @@ the SSE relay). Callers never call those directly.
   dispatcher (`musaic-app/src/research_after_scan/dispatch.rs`) is woken by other events,
   and a wake only says "look again": what it does is decided from stored state alone
   (`scan_dispatches`, the consent file, the checks recorded for the scan), never from which
-  event woke it, so a lost or repeated event changes nothing. It writes no music file,
+  event woke it, so a lost or repeated event changes nothing. Its lookups run under
+  `in_bulk_run`, and each round of them that changed an album ends in one
+  `BulkBatchCompleted`, on every way out and before anything waits for the rerun it starts;
+  after a crash the sweep of the next start does that work. It asks only once no check is
+  behind on the scan's albums, by the recorded inputs. One that is behind is waited for,
+  shown as `checks_incomplete`, unless `checks_rest.rs` finds that nothing can still bring
+  the check to it. That observation of the running app only delays: what is sent is decided
+  from stored state. It writes no music file,
   approves nothing and contacts no assistant; offline it sends no request and waits.
 - `AlbumBatchChanged(batch_id)` is the same kind of report for a reviewed batch: at its
   start, at its end and at most twice a second between, and when it is dismissed. Each
@@ -318,7 +334,7 @@ the SSE relay). Callers never call those directly.
 - The background check sweep (`musaic-services/src/check_sweep.rs`) is one more
   subscriber (`_check_sweep_wake`): every event wakes it but the reports that change no
   check's input (`ChecksRerunFinished` and the others; `changes_check_inputs` in the catalog
-  names the two that do), and it reruns each check where
+  names the two that do, `AlbumMatchRefreshed` and `CoverAttemptsChanged`), and it reruns each check where
   the inputs digest recorded by its last completed run (`check_inputs`,
   `musaic-checks/src/inputs.rs`) no longer matches. It yields to scans, restores and
   any work holding the work gate, uses the background network path (offline it runs a network
@@ -350,9 +366,10 @@ Settings, Assistants and the Review inbox. The desktop's Undo of an agent change
 (`musaic-app/src/agent/undo.rs`) renames back through the rename service and restores
 through the apply pipeline (`apply::apply_restore`), so it publishes what any rename and
 apply publish. Like `ChecksRerunFinished` it is a report: no rerun subscriber, no findings
-notify, and no sweep wake but for `work`: a cover request that ended (failed, applied,
-discarded) is an input of no-cover-art. The inputs digest covers those requests alone, so
-asking, claiming and answering make no check stale (`musaic-checks/src/inputs.rs`).
+notify and no sweep wake. A cover request that ended (failed, applied, discarded) is an input
+of no-cover-art and is announced as `CoverAttemptsChanged` too. The inputs digest covers those
+requests alone, so asking, claiming and answering make no check stale
+(`musaic-checks/src/inputs.rs`).
 
 New mutation → publish the right event. A direct call to the post-scan rerun outside the
 subscriber wiring is a smell.
@@ -680,5 +697,10 @@ See `SECURITY.md`.
 - Cover images are normalised to JPEG before they are written.
 - A FLAC is never written in place: a save writes the whole new file beside it, syncs it,
   renames it over the old one and syncs the folder (`musaic-tags/src/replace.rs`), so a crash
-  leaves the old file or the new one. A new way to change a FLAC goes through it.
+  leaves the old file or the new one. A new way to change a FLAC goes through it, and so does
+  replacing `cover.jpg` or the track-tag file (the cover rule creates its `cover.jpg` in the
+  same order: `musaic-services/src/cover_sidecar.rs`). A file moved
+  to another volume is copied to a temporary name (`.<name>.musaic-move.tmp`), synced, given
+  its name only if that is free, and the source is removed last (`musaic-fsops/src/fsutil.rs`).
+  `musaic_scan::is_save_temp` knows the temporary names a tag save and such a move can leave.
 - MusicBrainz is paced (one request per second) by `musaic-net`; do not bypass the client.

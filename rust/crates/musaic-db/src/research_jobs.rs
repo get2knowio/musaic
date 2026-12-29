@@ -103,21 +103,25 @@ pub fn clearable(conn: &Connection, statuses: &[&str]) -> Result<i64> {
 /// requests named and that no request names any more, and the history-only
 /// records of those statuses. Returns requests removed plus history-only
 /// records removed (a record whose requests went is not counted again).
-/// One audit and notification row per removed request, in the same
-/// transaction. Statuses other than `acted_on` and `failed` remove nothing.
+/// One audit and notification row per removed request and history-only record,
+/// in the same transaction. Statuses other than `acted_on` and `failed` remove nothing.
 /// Albums are never touched.
 pub fn clear(conn: &Connection, statuses: &[String], now: i64) -> Result<usize> {
     let tx = crate::immediate(conn)?;
     let epoch = crate::delegated_work::epoch(&tx)?;
     let mut count = 0;
     for (states, history) in statuses.iter().filter_map(|s| clear_scope(s)) {
-        count += tx.execute(
-            &format!(
-                "DELETE FROM research_history WHERE {} AND {history}",
+        let records: Vec<String> = tx
+            .prepare(&format!(
+                "DELETE FROM research_history WHERE {} AND {history} RETURNING id",
                 crate::research_history::HISTORY_ONLY
-            ),
-            [],
-        )?;
+            ))?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for id in &records {
+            crate::research_history::record_removed(&tx, id, now)?;
+        }
+        count += records.len();
         let rows: Vec<(String, Option<String>)> = {
             let mut stmt = tx.prepare(&format!(
                 "SELECT id, legacy_job_id FROM delegated_work WHERE state IN {states} ORDER BY id"

@@ -180,7 +180,9 @@ fn payloads_match_python_bytes() {
 /// * `CoverRuleChanged` (spec 021): the same for a run of the cover rule;
 /// * `AlbumMatchRefreshed` (issue #499): a lookup renewed the time or score of
 ///   the match an album has. It names an album but is not album-scoped, so
-///   that no rerun or memo subscriber takes it; it wakes the check sweep.
+///   that no rerun or memo subscriber takes it; it wakes the check sweep;
+/// * `CoverAttemptsChanged` (issue #523): a request to find a cover ended or is
+///   asked again, or old research was removed. It wakes the check sweep.
 ///
 /// Every other kind must match the recording.
 const ADDED_KINDS: &[EventKind] = &[
@@ -194,6 +196,7 @@ const ADDED_KINDS: &[EventKind] = &[
     EventKind::AutomationChanged,
     EventKind::CoverRuleChanged,
     EventKind::AlbumMatchRefreshed,
+    EventKind::CoverAttemptsChanged,
 ];
 
 /// Deliberate addition (issue #187): the background check sweep's

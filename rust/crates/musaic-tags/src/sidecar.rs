@@ -1,7 +1,8 @@
 //! `cover.jpg` sidecar.
 //!
-//! Port of `tags.save_cover_to_album_dir`: write `.cover.jpg.tmp`, rename it
-//! over `cover.jpg` (atomic on one volume; no fsync, like the Python app), then
+//! Port of `tags.save_cover_to_album_dir`: write `.cover.jpg.tmp`, sync it and
+//! rename it over `cover.jpg` ([`crate::replace`]; the Python app did not sync,
+//! so a power loss could leave an empty cover with the old one gone), then
 //! delete the competing `cover.{jpeg,png,JPG,JPEG,PNG}` siblings unless the
 //! OS says they are the very file just written (`os.path.samefile`, which on
 //! a case-insensitive volume is true for `cover.JPG`). `folder.*` and
@@ -10,6 +11,8 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+
+use crate::replace::{Disk, RealDisk, write_whole};
 
 /// The Python app's `_COMPETING_COVER_FILES`, in its order.
 pub const COMPETING_COVER_FILES: [&str; 5] = [
@@ -25,6 +28,17 @@ pub const COMPETING_COVER_FILES: [&str; 5] = [
 /// temp file is removed in that case; both are logged on `musaic.tags` as
 /// the Python app logs them). Cleanup failures are ignored.
 pub fn save_cover_to_album_dir(album_dir: &Path, jpeg_bytes: &[u8]) -> Option<PathBuf> {
+    save_cover_to_album_dir_on(&mut RealDisk, album_dir, jpeg_bytes)
+}
+
+/// [`save_cover_to_album_dir`] with the disk given, for the tests of what a
+/// crash leaves.
+#[doc(hidden)]
+pub fn save_cover_to_album_dir_on(
+    disk: &mut dyn Disk,
+    album_dir: &Path,
+    jpeg_bytes: &[u8],
+) -> Option<PathBuf> {
     if !album_dir.is_dir() {
         // tags.py:445
         musaic_log::warning(
@@ -37,14 +51,12 @@ pub fn save_cover_to_album_dir(album_dir: &Path, jpeg_bytes: &[u8]) -> Option<Pa
         return None;
     }
     let target = album_dir.join("cover.jpg");
-    let tmp = album_dir.join(".cover.jpg.tmp");
-    if let Err(e) = fs::write(&tmp, jpeg_bytes).and_then(|()| fs::rename(&tmp, &target)) {
+    if let Err(e) = write_cover_file_on(disk, album_dir, jpeg_bytes) {
         // tags.py:453; `e` is Rust's io::Error text, not Python's OSError repr.
         musaic_log::warning(
             "musaic.tags",
             &format!("failed to write {}: {e}", target.display()),
         );
-        let _ = fs::remove_file(&tmp);
         return None;
     }
     for name in COMPETING_COVER_FILES {
@@ -64,16 +76,15 @@ pub fn save_cover_to_album_dir(album_dir: &Path, jpeg_bytes: &[u8]) -> Option<Pa
     Some(target)
 }
 
-/// Write `cover.jpg` and say whether it was written; competing cover files
+/// Write `cover.jpg`, synced, and say whether it was written; competing cover files
 /// are left to the caller.
-pub fn write_cover_file(album_dir: &Path, jpeg_bytes: &[u8]) -> std::io::Result<()> {
+pub fn write_cover_file(album_dir: &Path, jpeg_bytes: &[u8]) -> io::Result<()> {
+    write_cover_file_on(&mut RealDisk, album_dir, jpeg_bytes)
+}
+
+fn write_cover_file_on(disk: &mut dyn Disk, album_dir: &Path, jpeg_bytes: &[u8]) -> io::Result<()> {
     let tmp = album_dir.join(".cover.jpg.tmp");
-    let written =
-        fs::write(&tmp, jpeg_bytes).and_then(|()| fs::rename(&tmp, album_dir.join("cover.jpg")));
-    if written.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    written
+    write_whole(disk, &tmp, &album_dir.join("cover.jpg"), jpeg_bytes)
 }
 
 /// Whether `name` is a sidecar a cover apply writes or deletes
@@ -89,9 +100,20 @@ pub fn is_cover_sidecar_name(name: &str) -> bool {
 /// Put the folder's cover sidecars back to exactly `saved` (bare name, bytes
 /// byte for byte): a cover sidecar the folder lists that is not among them
 /// by name is deleted, then each saved one is written (through a temporary
-/// name, renamed over). Returns whether anything changed on disk. Used by an
+/// name, synced, renamed over). Returns whether anything changed on disk. Used by an
 /// undo; an empty `saved` leaves the folder without any cover sidecar.
 pub fn restore_cover_sidecars(album_dir: &Path, saved: &[(String, Vec<u8>)]) -> io::Result<bool> {
+    restore_cover_sidecars_on(&mut RealDisk, album_dir, saved)
+}
+
+/// [`restore_cover_sidecars`] with the disk given, for the tests of what a
+/// crash leaves.
+#[doc(hidden)]
+pub fn restore_cover_sidecars_on(
+    disk: &mut dyn Disk,
+    album_dir: &Path,
+    saved: &[(String, Vec<u8>)],
+) -> io::Result<bool> {
     let mut changed = false;
     let listed: Vec<String> = fs::read_dir(album_dir)?
         .flatten()
@@ -110,10 +132,7 @@ pub fn restore_cover_sidecars(album_dir: &Path, saved: &[(String, Vec<u8>)]) -> 
             continue;
         }
         let tmp = album_dir.join(format!(".{name}.restore.tmp"));
-        if let Err(e) = fs::write(&tmp, bytes).and_then(|()| fs::rename(&tmp, &target)) {
-            let _ = fs::remove_file(&tmp);
-            return Err(e);
-        }
+        write_whole(disk, &tmp, &target, bytes)?;
         changed = true;
     }
     Ok(changed)

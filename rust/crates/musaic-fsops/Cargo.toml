@@ -11,6 +11,7 @@ musaic-log = { path = "../musaic-log" }
 musaic-core = { path = "../musaic-core" }
 musaic-db = { path = "../musaic-db" }
 musaic-scan = { path = "../musaic-scan" }
+musaic-tags = { path = "../musaic-tags" }
 regex = "1.11"
 rusqlite.workspace = true
 same-file = "1"

@@ -959,6 +959,11 @@ pub struct OutboxRow {
     pub library_epoch: String,
     pub work_id: Option<String>,
     pub operation_id: Option<String>,
+    /// The change is one of the attempts to find a cover that no-cover-art
+    /// reads: a cover request ended or is asked again, or a request or an old
+    /// job's record was removed. No other change of research is an input of a
+    /// check (`musaic-checks`' `inputs`).
+    pub cover_attempts: bool,
 }
 
 /// Audit and notification only; no event-history row. The v21 -> v22 step
@@ -1007,10 +1012,18 @@ pub fn record_change(
 }
 
 pub fn outbox(conn: &Connection, limit: i64) -> Result<Vec<OutboxRow>> {
+    // The event-history row of the same sequence says what the request was
+    // and became; one is written for each change of state. What was removed
+    // has none, and is taken as a cover request.
     let mut stmt = conn.prepare(
-        "SELECT sequence,library_epoch,work_id,operation_id FROM delegation_outbox
-         WHERE library_epoch=(SELECT epoch FROM library_epoch WHERE singleton=1)
-         ORDER BY sequence LIMIT ?1",
+        "SELECT o.sequence,o.library_epoch,o.work_id,o.operation_id,
+                a.transition='cleared' OR (e.kind IS 'cover.research'
+                    AND (e.state IN ('failed','applied','discarded') OR a.transition='retried'))
+         FROM delegation_outbox o
+         JOIN delegation_audit a ON a.sequence=o.sequence
+         LEFT JOIN delegation_events e ON e.sequence=o.sequence
+         WHERE o.library_epoch=(SELECT epoch FROM library_epoch WHERE singleton=1)
+         ORDER BY o.sequence LIMIT ?1",
     )?;
     let rows = stmt.query_map([limit], |r| {
         Ok(OutboxRow {
@@ -1018,6 +1031,7 @@ pub fn outbox(conn: &Connection, limit: i64) -> Result<Vec<OutboxRow>> {
             library_epoch: r.get(1)?,
             work_id: r.get(2)?,
             operation_id: r.get(3)?,
+            cover_attempts: r.get(4)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)

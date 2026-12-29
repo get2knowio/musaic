@@ -1492,3 +1492,56 @@ fn a_revoked_pairing_takes_no_work() {
     assert_eq!(many.unwrap(), Err(Refusal::PolicyDenied));
     assert_eq!(queue::get(c, "one").unwrap().unwrap().state, "queued");
 }
+
+// What wakes the background check sweep: a pass of it reads the whole
+// library, and claims, renewals and progress reports come every few seconds.
+#[test]
+fn only_an_attempt_to_find_a_cover_that_a_check_reads_is_marked_as_one() {
+    let (_dir, db) = db();
+    let conn = db.connection();
+    let marked = || {
+        let page = queue::outbox(conn, 100).unwrap();
+        if let Some(last) = page.last() {
+            queue::ack_outbox(conn, &last.library_epoch, last.sequence).unwrap();
+        }
+        assert!(!page.is_empty(), "every change is announced");
+        page.iter().filter(|r| r.cover_attempts).count()
+    };
+    for (kind, counts) in [("metadata.identify", 0), ("cover.research", 1)] {
+        let new = NewWork {
+            kind,
+            input_digest: kind,
+            ..item(kind)
+        };
+        queue::enqueue(conn, &[new], NOW).unwrap();
+        assert_eq!(marked(), 0, "{kind} asked");
+        let held = queue::claim(conn, claim(kind, "agent", NOW))
+            .unwrap()
+            .unwrap();
+        assert_eq!(marked(), 0, "{kind} claimed");
+        queue::renew(conn, lease(&held, kind, "agent", NOW))
+            .unwrap()
+            .unwrap();
+        assert_eq!(marked(), 0, "{kind} renewed");
+        let failed = queue::fail(conn, lease(&held, kind, "agent", NOW), "no", "", false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(failed.state, "failed");
+        assert_eq!(marked(), counts, "{kind} failed");
+        queue::retry(conn, kind, failed.revision, NOW)
+            .unwrap()
+            .unwrap();
+        assert_eq!(marked(), counts, "{kind} asked again");
+    }
+    conn.execute(
+        "INSERT INTO research_history(id, album_id, album_path, job_type, hint, status,
+             created_at, attach_cover, migrated_at)
+         VALUES ('old', 'album', '', 'cover', '', 'failed', '2001-01-01T00:00:00Z', 1, 0)",
+        [],
+    )
+    .unwrap();
+    assert!(musaic_db::research_history::delete(conn, "old", NOW).unwrap());
+    assert_eq!(marked(), 1, "an old record removed");
+    assert!(!musaic_db::research_history::delete(conn, "old", NOW).unwrap());
+    assert!(queue::outbox(conn, 100).unwrap().is_empty());
+}

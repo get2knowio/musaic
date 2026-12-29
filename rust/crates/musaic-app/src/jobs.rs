@@ -18,6 +18,9 @@ impl App {
                     ids: Vec::new(),
                 });
         }
+        // Any of them, with the database or its library.
+        self.bus()
+            .publish(&musaic_events::Event::CoverAttemptsChanged { ids: Vec::new() });
         self.ai_jobs_changed();
         // The epoch may have changed (a restore, another library folder):
         // parked event polls answer `truncated` now, not at their wait.

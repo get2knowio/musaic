@@ -23,7 +23,8 @@
 //!        ├─ ScanResearchChanged(scan_id)                (not in the Python app)
 //!        ├─ AutomationChanged(run_id)                   (not in the Python app)
 //!        ├─ CoverRuleChanged(run_id)                    (not in the Python app)
-//!        └─ AlbumMatchRefreshed(album_id)               (not in the Python app)
+//!        ├─ AlbumMatchRefreshed(album_id)               (not in the Python app)
+//!        └─ CoverAttemptsChanged(ids)                   (not in the Python app)
 //! ```
 //!
 //! `LibraryScanStopped` is new (deliberate change): a scan that ended
@@ -54,14 +55,21 @@
 //! `what` is `pairings`, `approvals` or `activity`; `ids` are references
 //! (pairing or approval ids), never a secret, a token or an argument value.
 //! Like `ChecksRerunFinished` it is a report: no rerun subscriber and no
-//! findings notification, and no check sweep wake either but for `work`: how a
-//! cover request ended is an input of a check.
+//! findings notification and no check sweep wake either; only the relay carries
+//! it.
 //!
 //! `AlbumMatchRefreshed` is new too (deliberate change): a lookup asked
 //! MusicBrainz again about an album's stored match and renewed its time or
 //! score, the release staying the same. `AlbumMbAnchorSet` would claim another
 //! match, and rerun checks and reload the UI for it. This one only wakes the
 //! check sweep, which reads that row.
+//!
+//! `CoverAttemptsChanged` is new too (deliberate change): a request to find a
+//! cover ended or is asked again, or old research was removed. no-cover-art
+//! reads those attempts, so it wakes the check sweep, and does nothing else.
+//! `AgentStateChanged(work)` goes with it for the UI, and also reports every
+//! claim, lease renewal and progress report, which no check reads: a pass of
+//! the sweep reads the whole library to find that nothing is to do.
 //!
 //! Here the concrete classes are one enum ([`Event`]); the two abstract
 //! classes become [`Topic::Event`] / [`Topic::AlbumScoped`], and
@@ -197,6 +205,12 @@ pub enum Event {
     AlbumMatchRefreshed {
         album_id: String,
     },
+    /// The attempts to find covers that a check reads changed: a cover
+    /// request ended or is asked again, or research was removed. `ids` are
+    /// the requests or old records; empty when any may have changed.
+    CoverAttemptsChanged {
+        ids: Vec<String>,
+    },
 }
 
 /// The concrete event class, without its data.
@@ -221,6 +235,7 @@ pub enum EventKind {
     AutomationChanged,
     CoverRuleChanged,
     AlbumMatchRefreshed,
+    CoverAttemptsChanged,
 }
 
 /// What a subscriber registers for: one concrete class, or one of the two
@@ -234,7 +249,7 @@ pub enum Topic {
 }
 
 impl EventKind {
-    pub const ALL: [EventKind; 19] = [
+    pub const ALL: [EventKind; 20] = [
         EventKind::AlbumTagsChanged,
         EventKind::AlbumCoverChanged,
         EventKind::AlbumRenamed,
@@ -254,6 +269,7 @@ impl EventKind {
         EventKind::AutomationChanged,
         EventKind::CoverRuleChanged,
         EventKind::AlbumMatchRefreshed,
+        EventKind::CoverAttemptsChanged,
     ];
 
     /// The Python class name: the SSE `event:` name.
@@ -278,6 +294,7 @@ impl EventKind {
             EventKind::AutomationChanged => "AutomationChanged",
             EventKind::CoverRuleChanged => "CoverRuleChanged",
             EventKind::AlbumMatchRefreshed => "AlbumMatchRefreshed",
+            EventKind::CoverAttemptsChanged => "CoverAttemptsChanged",
         }
     }
 
@@ -302,6 +319,7 @@ impl EventKind {
                 | EventKind::AutomationChanged
                 | EventKind::CoverRuleChanged
                 | EventKind::AlbumMatchRefreshed
+                | EventKind::CoverAttemptsChanged
         )
     }
 
@@ -339,6 +357,7 @@ impl EventKind {
             EventKind::AutomationChanged => plain!(AutomationChanged),
             EventKind::CoverRuleChanged => plain!(CoverRuleChanged),
             EventKind::AlbumMatchRefreshed => plain!(AlbumMatchRefreshed),
+            EventKind::CoverAttemptsChanged => plain!(CoverAttemptsChanged),
         }
     }
 }
@@ -438,6 +457,7 @@ impl Event {
             Event::AutomationChanged { .. } => EventKind::AutomationChanged,
             Event::CoverRuleChanged { .. } => EventKind::CoverRuleChanged,
             Event::AlbumMatchRefreshed { .. } => EventKind::AlbumMatchRefreshed,
+            Event::CoverAttemptsChanged { .. } => EventKind::CoverAttemptsChanged,
         }
     }
 
@@ -529,6 +549,7 @@ impl Event {
             Event::AutomationChanged { run_id } => vec![("run_id", Str(run_id))],
             Event::CoverRuleChanged { run_id } => vec![("run_id", Str(run_id))],
             Event::AlbumMatchRefreshed { album_id } => vec![("album_id", Str(album_id))],
+            Event::CoverAttemptsChanged { ids } => vec![("ids", StrList(ids))],
         }
     }
 
@@ -679,6 +700,9 @@ impl Event {
             },
             EventKind::AlbumMatchRefreshed => Event::AlbumMatchRefreshed {
                 album_id: s("album_id", take("album_id"))?,
+            },
+            EventKind::CoverAttemptsChanged => Event::CoverAttemptsChanged {
+                ids: list_or("ids", take("ids"))?,
             },
         };
         if let Some((k, _)) = args.first() {

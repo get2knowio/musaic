@@ -78,6 +78,8 @@ stored!(
 stored!(
     /// What an owed row waits for, where that is worth saying.
     Waiting {
+        /// A check could not finish, or has still to look at a new album
+        /// again.
         ChecksIncomplete = "checks_incomplete",
         LookingUp = "looking_up",
         LookupsIncomplete = "lookups_incomplete",

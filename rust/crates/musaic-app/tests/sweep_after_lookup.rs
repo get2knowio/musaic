@@ -159,10 +159,14 @@ fn a_cover_request_that_fails_is_seen_by_the_check_that_reads_it() {
     let group = ops.jobs().enqueue(&album, "cover", "", false).unwrap();
     let work = ops.jobs().research_items(&group.id).unwrap().remove(0).id;
     let mut l = Listener::new(&w, &pairing.pairing.id);
+    let asked = wakes(&w.app);
     l.claim(&work).unwrap();
+    l.progress(&work).unwrap();
+    l.renew(&work).unwrap();
     l.progress(&work).unwrap();
     quiet(&w.app);
     assert_eq!(check_runs(&w.app), runs, "asked and claimed: no check ran");
+    assert_eq!(wakes(&w.app), asked, "nothing a check reads has changed");
 
     l.fail(&work, false).unwrap();
     until("the finding to go", || {
@@ -170,4 +174,67 @@ fn a_cover_request_that_fails_is_seen_by_the_check_that_reads_it() {
     });
     quiet(&w.app);
     assert_eq!(without_cover(&w.app), open[1..]);
+
+    // Asked again, the failure is no longer there to keep the check silent.
+    let failed = ops.jobs().research_items(&group.id).unwrap().remove(0);
+    ops.jobs()
+        .research_decide(&work, failed.revision, None, "retry", None)
+        .unwrap();
+    until("the finding to come back", || {
+        without_cover(&w.app).contains(&album).then_some(())
+    });
+}
+
+/// How often the sweep was asked for a pass, once it is at rest.
+fn wakes(app: &App) -> u64 {
+    until("the sweep to rest", || app.sweeper().at_rest())
+}
+
+// An old job's record is no request, so its removal is announced by itself.
+#[test]
+fn removing_an_old_research_record_is_seen_by_the_check_that_reads_it() {
+    let (app, scratch) = common::app_quiet_pool(|b| {
+        b.subscribers(true)
+            .check_sweep(true)
+            .sweep_settle(Duration::from_millis(20))
+    });
+    common::configure(&app, &scratch);
+    common::scan(&app, false).count();
+    common::wait_for_fingerprints(&app);
+    quiet(&app);
+    let open = without_cover(&app);
+    let album = open.first().expect("an album without a cover").clone();
+    for bulk in [false, true] {
+        {
+            let conn = musaic_db::open_connection(app.db_path()).unwrap();
+            conn.execute(
+                "INSERT INTO research_history
+                     (id, album_id, album_path, album_title, job_type, hint, status, created_at,
+                      attach_cover, migrated_at)
+                 VALUES ('old', ?1, '', 'T', 'cover', '', 'failed',
+                         strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), 1, 0)",
+                [&album],
+            )
+            .unwrap();
+        }
+        app.sweeper().wake();
+        until("the finding to go", || {
+            (!without_cover(&app).contains(&album)).then_some(())
+        });
+        quiet(&app);
+
+        let seen = counted(&app);
+        if bulk {
+            let removed = app.ops().jobs().delete_many(&["failed".into()]).unwrap();
+            assert_eq!(removed.count, 1);
+        } else {
+            app.ops().jobs().delete("old").unwrap();
+        }
+        until("the finding to come back", || {
+            without_cover(&app).contains(&album).then_some(())
+        });
+        assert!(seen.lock().unwrap().contains_key("AgentStateChanged"));
+        quiet(&app);
+        assert_eq!(without_cover(&app), open, "bulk: {bulk}");
+    }
 }

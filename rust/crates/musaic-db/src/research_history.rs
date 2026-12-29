@@ -146,9 +146,24 @@ fn list_where(
     Ok(rows)
 }
 
-/// Whether a record was removed. Its requests, if any, are the caller's.
-pub fn delete(conn: &Connection, id: &str) -> Result<bool> {
-    Ok(conn.execute("DELETE FROM research_history WHERE id = ?1", [id])? > 0)
+/// Whether a record was removed, with its audit and notification row in the
+/// same transaction. Its requests, if any, are the caller's.
+pub fn delete(conn: &Connection, id: &str, now: i64) -> Result<bool> {
+    let tx = crate::immediate(conn)?;
+    let removed = tx.execute("DELETE FROM research_history WHERE id = ?1", [id])? > 0;
+    if removed {
+        record_removed(&tx, id, now)?;
+    }
+    tx.commit()?;
+    Ok(removed)
+}
+
+/// The audit and notification row of a removed record, in the caller's
+/// transaction: a check reads these records (no-cover-art).
+pub(crate) fn record_removed(tx: &Connection, id: &str, now: i64) -> Result<()> {
+    let epoch = crate::delegated_work::epoch(tx)?;
+    crate::delegated_work::record_audit(tx, &epoch, Some(id), None, "cleared", now)?;
+    Ok(())
 }
 
 /// Removes the history-only records whose old status is one of `statuses`;

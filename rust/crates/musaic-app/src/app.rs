@@ -627,6 +627,7 @@ impl AppBuilder {
             cover_store,
             cover_runner: Default::default(),
             cover_preparer: Default::default(),
+            checks_rest: Default::default(),
             cover_hook: self.cover_hook,
             free_space: self
                 .free_space
@@ -964,6 +965,7 @@ pub struct AppInner {
     pub(crate) cover_store: Arc<CoverStore>,
     pub(crate) cover_runner: crate::covers::run::CoverRunner,
     pub(crate) cover_preparer: crate::covers::prepare::Preparer,
+    pub(crate) checks_rest: crate::checks_rest::ChecksRest,
     pub(crate) cover_hook: Option<crate::covers::CoverHook>,
     pub(crate) free_space: crate::covers::FreeSpace,
     /// How long a cover run that waits sleeps.

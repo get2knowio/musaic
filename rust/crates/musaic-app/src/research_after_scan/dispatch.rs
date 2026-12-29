@@ -10,9 +10,10 @@
 //! checks on its new albums must be final and no writer on them running. A row
 //! that has to wait is passed over. Then each new album that was never looked
 //! up as it is now is looked up, paced, one at a time, over the background
-//! network path; then, once the check sweep has nothing stale left for them,
-//! the albums are classified as Research all classifies them and one request
-//! is made per question not asked before.
+//! network path; the matches of one such round start one rerun of the checks,
+//! not one each. Then, once no check has still to look at them
+//! ([`crate::checks_rest`]), the albums are classified as Research all
+//! classifies them and one request is made per question not asked before.
 //!
 //! The same thread runs the automation rule (spec 020,
 //! [`crate::automation`]), an album a pass and before anything is sent: what
@@ -36,7 +37,7 @@ use musaic_db::delegated_work::{self as db, BatchOrigin, Once};
 use musaic_db::local_attempts::{self, FailReason, Outcome};
 use musaic_db::scan_commits::{self, Kind, ScanRecord};
 use musaic_db::scan_dispatches::{self, Dispatch, LeftOut, SkipReason, Waiting};
-use musaic_events::{AgentWhat, Event, EventKind, Subscriber, Topic};
+use musaic_events::{AgentWhat, CallbackId, Event, EventKind, Subscriber, Topic};
 use musaic_services::automation_consent::{Status as RuleStatus, Stored as RuleStored};
 use musaic_services::batch_record::BatchState;
 use musaic_services::production::{Parts, SharedTransport};
@@ -339,6 +340,53 @@ enum Lookups {
     Ended(Looked),
 }
 
+/// Lookups whose changes to albums ask for one rerun of the checks together:
+/// each is published under `in_bulk_run`, and one `BulkBatchCompleted` follows
+/// when this drops, if there was any. Should the app die before that, the check
+/// sweep of the next start finds what changed from the recorded inputs.
+struct Grouped<'a> {
+    app: &'a App,
+    changed: Arc<AtomicBool>,
+    listener: CallbackId,
+}
+
+impl<'a> Grouped<'a> {
+    fn new(app: &'a App) -> Self {
+        let changed = Arc::new(AtomicBool::new(false));
+        let (seen, here) = (changed.clone(), std::thread::current().id());
+        // Heard on the publishing thread: another's bulk run is its own.
+        let listener = Subscriber::from_fn(move |_| {
+            if std::thread::current().id() == here && musaic_events::in_bulk_run() {
+                seen.store(true, Ordering::SeqCst);
+            }
+            Ok(())
+        })
+        .name("research_after_scan_grouped");
+        let id = listener.id();
+        app.bus().register(Topic::AlbumScoped, listener);
+        Grouped {
+            app,
+            changed,
+            listener: id,
+        }
+    }
+
+    fn run<R>(&self, lookup: impl FnOnce() -> R) -> R {
+        musaic_events::context::with_bulk_run(lookup)
+    }
+}
+
+impl Drop for Grouped<'_> {
+    fn drop(&mut self) {
+        self.app
+            .bus()
+            .unregister(Topic::AlbumScoped, &self.listener);
+        if self.changed.load(Ordering::SeqCst) {
+            self.app.bus().publish(&Event::BulkBatchCompleted);
+        }
+    }
+}
+
 /// Why an album was left out; the first that applies is the one it is counted
 /// under.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -605,8 +653,13 @@ impl Worker {
             Lookups::Made => return Ok(None),
             Lookups::Ended(looked) => return Ok(Some(looked)),
         }
-        if stale(app, conn, &record, &present)? {
-            return Self::wait(app, conn, scan_id, None, soon).map(Some);
+        // Asked from findings a check is about to change, a question could be
+        // the wrong one.
+        let library_path = &record.library_path;
+        let rest = &app.0.checks_rest;
+        if !present.is_empty() && rest.still_to_come(app, conn, library_path, &present, soon)? {
+            let why = Some(Waiting::ChecksIncomplete);
+            return Self::wait(app, conn, scan_id, why, soon).map(Some);
         }
         self.ask(app, conn, library, row, &record, &new).map(Some)
     }
@@ -696,6 +749,9 @@ impl Worker {
         if let Some(left) = offline_for {
             return Self::wait(app, conn, scan_id, incomplete, left).map(Lookups::Ended);
         }
+        // Dropped on every way out of here, waits included, and so before
+        // anything waits for the rerun it asks for.
+        let grouped = Grouped::new(app);
         // When the first of the albums still to try may be tried.
         let mut next: Option<Instant> = None;
         let mut later = |at: Instant| next = Some(next.map_or(at, |n| n.min(at)));
@@ -731,9 +787,10 @@ impl Worker {
                 return Ok(Lookups::Ended(Looked::Stopped));
             }
             self.parts.resolver.invalidate(Some(&album));
-            let answered = self
-                .parts
-                .resolve_checked(conn, Some(library), &album, "", false);
+            let answered = grouped.run(|| {
+                self.parts
+                    .resolve_checked(conn, Some(library), &album, "", false)
+            });
             if self.shared.interrupted() {
                 return Ok(Lookups::Ended(Looked::Stopped));
             }
@@ -974,55 +1031,4 @@ fn writing(app: &App, albums: &[String]) -> bool {
                     .iter()
                     .any(|m| ids.contains(&m.album_id.as_str()))
         })
-}
-
-/// The check sweep is at work and a check still has to look at one of the
-/// albums again, as after a lookup stored a match. A sweep that is done, and
-/// could not, is not waited for.
-fn stale(
-    app: &App,
-    conn: &Connection,
-    record: &ScanRecord,
-    albums: &[String],
-) -> Result<bool, OpError> {
-    if albums.is_empty() || !app.sweeper().is_busy() {
-        return Ok(false);
-    }
-    let env = &app.0.checks_env;
-    for meta in env.registry.all_meta() {
-        let Some(check) = env.registry.get(meta.id) else {
-            continue;
-        };
-        let per_album = check.granularity() == musaic_checks::Granularity::Album;
-        // Offline the sweep runs a network check only for the albums it can
-        // judge without one, so only those can still be on their way.
-        let judged: Vec<String>;
-        let of = if check.uses_network() && !app.0.checks_online {
-            let can = musaic_checks::offline::judged(check.as_ref(), conn, &record.library_path)?;
-            judged = albums
-                .iter()
-                .filter(|a| can.contains(*a))
-                .cloned()
-                .collect();
-            if judged.is_empty() {
-                continue;
-            }
-            Some(judged.as_slice())
-        } else {
-            per_album.then_some(albums)
-        };
-        let left = musaic_checks::inputs::still_stale(
-            conn,
-            env,
-            &record.library_path,
-            meta.id,
-            of,
-            app.now(),
-        )
-        .map_err(|e| OpError::internal(e.to_string()))?;
-        if left.is_some() {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }

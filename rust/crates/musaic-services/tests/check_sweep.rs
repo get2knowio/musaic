@@ -195,6 +195,8 @@ struct Rig {
     env: CheckEnv,
     /// Every `ChecksRerunFinished` the sweep published, in order.
     finished: Arc<Mutex<Vec<Event>>>,
+    /// How many passes began: each opens the database once.
+    passes: Arc<AtomicUsize>,
 }
 
 /// How a rig differs from the default.
@@ -207,6 +209,7 @@ struct Opts {
     resolver: Option<Arc<dyn ResolutionSource>>,
     /// The albums the network check can judge offline.
     local: Vec<&'static str>,
+    settle: Duration,
 }
 
 impl Default for Opts {
@@ -217,6 +220,7 @@ impl Default for Opts {
             refresh: None,
             resolver: None,
             local: Vec::new(),
+            settle: Duration::from_millis(10),
         }
     }
 }
@@ -339,14 +343,19 @@ fn rig_with(o: Opts) -> Rig {
     let b2 = busy.clone();
     let db2 = db.clone();
     let lib2 = lib.clone();
+    let passes: Arc<AtomicUsize> = Arc::default();
+    let begun = passes.clone();
     sweeper.start(SweepDeps {
-        open_db: Arc::new(move || musaic_db::open_connection(&db2).map_err(|e| e.to_string())),
+        open_db: Arc::new(move || {
+            begun.fetch_add(1, Ordering::SeqCst);
+            musaic_db::open_connection(&db2).map_err(|e| e.to_string())
+        }),
         library_dir: Arc::new(move || Some(lib2.clone())),
         env: env.clone(),
         busy: Arc::new(move || b2.load(Ordering::SeqCst)),
         now: Arc::new(SystemTime::now),
         log: log.clone(),
-        settle: Duration::from_millis(10),
+        settle: o.settle,
         network: o.network,
         refresh_tick: o.refresh_tick,
     });
@@ -365,6 +374,7 @@ fn rig_with(o: Opts) -> Rig {
         log,
         env,
         finished,
+        passes,
     }
 }
 
@@ -1201,6 +1211,28 @@ fn a_pass_whose_lookups_renew_the_matches_is_followed_by_one_and_settles() {
     // One browse, one group, one cover request an album: the pass after the
     // lookups asked for nothing.
     assert_eq!(sent, 3 * LOOKED_UP);
+    stop(&r);
+}
+
+// However many wakes: the pass comes once none has for the settling time.
+#[test]
+fn a_burst_of_wakes_is_one_pass() {
+    let r = rig_with(Opts {
+        settle: Duration::from_secs(1),
+        ..Opts::default()
+    });
+    wait_for("the first pass", || r.sweeper.at_rest().is_some());
+    let before = r.passes.load(Ordering::SeqCst);
+    let began = Instant::now();
+    for _ in 0..50 {
+        r.sweeper.wake();
+    }
+    let burst = began.elapsed();
+    wait_for("the pass", || r.sweeper.at_rest().is_some());
+    // On a machine that stalls for the settling time, a pass fits in between.
+    if burst < Duration::from_secs(1) {
+        assert_eq!(r.passes.load(Ordering::SeqCst), before + 1);
+    }
     stop(&r);
 }
 

@@ -155,8 +155,8 @@ fn delete_and_delete_for_statuses_leave_linked_records_to_their_requests() {
         1
     );
     assert!(history::get(c, "j3").unwrap().is_none());
-    assert!(history::delete(c, "j1").unwrap());
-    assert!(!history::delete(c, "j1").unwrap());
+    assert!(history::delete(c, "j1", 1).unwrap());
+    assert!(!history::delete(c, "j1", 1).unwrap());
     // The record's requests are the caller's.
     assert_eq!(
         count(

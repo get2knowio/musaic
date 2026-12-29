@@ -164,6 +164,11 @@ Security.
   as long as copying the track, and no longer works in a folder where files cannot be created.
   If the track has other hard links, they keep the old tags and the save says so. A copy that
   a crash leaves behind is removed by the next save in that folder.
+- **A crash or power loss while a cover file is written, or while a file goes to a trash on
+  another drive, no longer leaves a damaged file.** `cover.jpg` (also when a change is undone)
+  and the file that holds an album's track tags are now fully on the disk before they replace
+  the old ones. A file moved to a trash on another drive gets its name there only once the copy
+  is complete, and the original is removed after that.
 - Offline, **Tags don't match canonical** never ran and Review did not say so. It now checks
   the albums that have no MusicBrainz match, whose missing tags and sort names need no
   lookup, and Review says for how many others it has not run. Those keep their findings and
@@ -172,6 +177,14 @@ Security.
   offline no longer counts them as not checked. A cover request that failed or was discarded,
   and a lookup that only confirmed the match an album had, are now followed by the checks they
   concern within seconds instead of up to an hour.
+- Removing an old cover job from the research history is now followed by the check for
+  missing covers within seconds too.
+- Research after a scan no longer goes by findings that a check was about to change, for
+  example while tracks were still being fingerprinted. It waits for those checks, and
+  Activity says so.
+- Looking up the new albums of a scan reruns the health checks once for all matches it
+  found, not once for each. An assistant's progress reports no longer make the app read the
+  whole library again.
 - A database restore is now also refused, with nothing changed, while another program (a
   database browser, say) is using the library database. Before, that program closing it at
   the wrong moment could lose what was written right after the restore.

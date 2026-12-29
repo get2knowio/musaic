@@ -15,7 +15,7 @@ use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use musaic_checks::inputs::plan_stale;
+use musaic_checks::inputs::{StaleWork, plan_stale};
 use musaic_checks::{CheckEnv, CheckError, Granularity};
 use musaic_db::cover_runs::Reason;
 use musaic_db::release_confirmations::{EvaluatedFacts, evaluated_facts};
@@ -415,6 +415,18 @@ impl Unfinished {
         }
     }
 
+    /// What `plan` has a check still to run over.
+    pub fn planned(plan: Vec<StaleWork>) -> Unfinished {
+        let mut out = Unfinished::default();
+        for stale in plan {
+            match stale.granularity {
+                Granularity::Library => out.all = true,
+                Granularity::Album => out.albums.extend(stale.albums),
+            }
+        }
+        out
+    }
+
     pub fn finished(&self, album_id: &str) -> bool {
         !self.all && !self.albums.contains(album_id)
     }
@@ -427,12 +439,5 @@ pub fn unfinished_checks(
     library: &str,
     now: SystemTime,
 ) -> Result<Unfinished, CheckError> {
-    let mut out = Unfinished::default();
-    for stale in plan_stale(conn, checks, library, now)? {
-        match stale.granularity {
-            Granularity::Library => out.all = true,
-            Granularity::Album => out.albums.extend(stale.albums),
-        }
-    }
-    Ok(out)
+    Ok(Unfinished::planned(plan_stale(conn, checks, library, now)?))
 }
