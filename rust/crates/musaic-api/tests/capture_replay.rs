@@ -960,6 +960,11 @@ async fn api_offline_capture_replays() {
                     use_delta(&mut run.deltas_used, "research_epoch");
                     false
                 }
+                // The part of it the background checks read.
+                "CoverAttemptsChanged" if *d == json!({"ids":[]}) => {
+                    use_delta(&mut run.deltas_used, "research_epoch");
+                    false
+                }
                 "SettingsChanged" => {
                     // Names only, never a value.
                     assert!(d["keys"].is_array(), "{d}");

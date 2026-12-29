@@ -101,9 +101,11 @@ describe("useLibraryEventsStream", () => {
     expect(allKeysOf(invalidate)).toEqual([["album-saves"]]);
   });
 
-  it("a match that a lookup only confirmed refreshes nothing", () => {
+  it("what only the check sweep acts on refreshes nothing", () => {
     const { invalidate, remove, es } = setup();
     es.emit("AlbumMatchRefreshed", { album_id: "a1" });
+    // `AgentStateChanged` of `work` comes with this one, and refreshes.
+    es.emit("CoverAttemptsChanged", { ids: ["w1"] });
     expect([...allKeysOf(invalidate), ...allKeysOf(remove)]).toEqual([]);
   });
 

@@ -413,26 +413,22 @@ impl Jobs<'_> {
         use musaic_db::research_jobs::GroupDelete;
         let _guard = self.app.gate().begin_work()?;
         let conn = self.conn()?;
-        match musaic_db::research_jobs::delete_group(
-            &conn,
-            job_id,
-            crate::agent::delegation::now_ms(self.app),
-        )? {
+        let now = crate::agent::delegation::now_ms(self.app);
+        match musaic_db::research_jobs::delete_group(&conn, job_id, now)? {
             GroupDelete::Unresolved => {
                 return Err(OpError::Conflict {
                     message: "This research is still in progress. Cancel it first.".into(),
                     details: None,
                 });
             }
-            GroupDelete::Removed => {
-                crate::agent::delegation::publish_pending(self.app, &conn);
-            }
+            GroupDelete::Removed => {}
             GroupDelete::NotFound => {
-                if !musaic_db::research_history::delete(&conn, job_id)? {
+                if !musaic_db::research_history::delete(&conn, job_id, now)? {
                     return Err(job_not_found(job_id));
                 }
             }
         }
+        crate::agent::delegation::publish_pending(self.app, &conn);
         self.app.ai_jobs_changed();
         Ok(DeletedJob {
             id: job_id.to_string(),

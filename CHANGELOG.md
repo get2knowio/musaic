@@ -172,6 +172,14 @@ Security.
   offline no longer counts them as not checked. A cover request that failed or was discarded,
   and a lookup that only confirmed the match an album had, are now followed by the checks they
   concern within seconds instead of up to an hour.
+- Removing an old cover job from the research history is now followed by the check for
+  missing covers within seconds too.
+- Research after a scan no longer goes by findings that a check was about to change, for
+  example while tracks were still being fingerprinted. It waits for those checks, and
+  Activity says so.
+- Looking up the new albums of a scan reruns the health checks once for all matches it
+  found, not once for each. An assistant's progress reports no longer make the app read the
+  whole library again.
 - The Library search no longer loses letters typed faster than a large collection could be
   filtered: the field keeps what you typed and the list follows.
 - A full rescan of a library folder that went away could mark every album Missing; such a

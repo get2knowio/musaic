@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use crate::bus::{Bus, Subscriber, SubscriberError};
 use crate::context::{self, run_post_scan_guarded, with_post_scan_rerun};
-use crate::event::{AgentWhat, Event, EventKind, Topic};
+use crate::event::{Event, EventKind, Topic};
 use crate::relay::Relay;
 
 /// The side-effect targets the subscribers call. Each mirrors one the Python app
@@ -284,7 +284,8 @@ fn guarded_rerun(
 /// Events that only report something already done: a finished rerun, a
 /// change of the agent state, a scan's research, a run of a rule, the progress
 /// of an album save or of a batch (their writes publish their own events), and
-/// a stored match read again. None changes a finding.
+/// a stored match read again, and the attempts to find covers. None changes a
+/// finding.
 fn is_report(ev: &Event) -> bool {
     matches!(
         ev.kind(),
@@ -296,19 +297,18 @@ fn is_report(ev: &Event) -> bool {
             | EventKind::AutomationChanged
             | EventKind::CoverRuleChanged
             | EventKind::AlbumMatchRefreshed
+            | EventKind::CoverAttemptsChanged
     )
 }
 
 /// The reports that do change an input of a check (`musaic-checks`'
-/// `inputs`): the time of a stored match, and how a research request ended.
+/// `inputs`): the time of a stored match, and the attempts to find covers. Not
+/// `AgentStateChanged(work)`, which every claim, renewal and progress report
+/// publishes.
 fn changes_check_inputs(ev: &Event) -> bool {
     matches!(
         ev,
-        Event::AlbumMatchRefreshed { .. }
-            | Event::AgentStateChanged {
-                what: AgentWhat::Work,
-                ..
-            }
+        Event::AlbumMatchRefreshed { .. } | Event::CoverAttemptsChanged { .. }
     )
 }
 

@@ -13,7 +13,7 @@ export const PAUSED_WORDS: Record<NonNullable<AfterScanStatus["pausedReason"]>, 
 };
 
 const WAITING_WORDS: Record<NonNullable<ScanResearch["waitingReason"]>, string> = {
-  checks_incomplete: "some checks could not finish",
+  checks_incomplete: "some checks have not finished",
   looking_up: "looking the new albums up first",
   lookups_incomplete: "the lookups could not finish (offline, or a catalog service failed)",
 };
