@@ -1,4 +1,4 @@
-//! Connections asked for while a restore replaces the database file: each is
+//! Connections asked for while a restore replaces the database: each is
 //! to a whole database, and none creates a file.
 
 use std::path::Path;

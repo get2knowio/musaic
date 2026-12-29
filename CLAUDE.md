@@ -284,18 +284,26 @@ the SSE relay). Callers never call those directly.
   and turned off in the same way (`App::database_now`).
 - Every connection to the library database is opened through `musaic_db::open_connection` or
   `Db::open`, never `Connection::open`: neither creates a file (only `Db::open_or_create`
-  does), and both wait while a restore replaces the file (`musaic-db/src/file.rs`). The
+  does), and both wait while a restore replaces its content (`musaic-db/src/file.rs`). The
   replacement first waits, at most 10 seconds, for every other open connection to
-  close, the file still whole; meanwhile a thread that has a connection may open another, so
+  close; meanwhile a thread that has a connection may open another, so
   the two never wait for each other. If one is still open then, the restore is refused on
   every platform (`RestoreError::InUse`, `Busy` with the reason `DatabaseInUse`) with nothing
-  changed: a connection whose close is under way while the files are swapped would remove the
-  restored database's WAL by its name. Another program's connection is not counted: once ours
+  changed. Another program's connection is not counted: once ours
   are closed, the last one takes the live file out of WAL mode, which SQLite allows only to
   the sole user of a file, and after 2 seconds of being refused that the restore is refused in
-  the same way (`held_elsewhere` in `musaic-db/src/backup.rs`). A leftover WAL nobody holds is
-  folded into the file by the same step, so what is set aside is whole, in rollback-journal
-  mode. So no connection is held over a network request without
+  the same way (`take_alone` in `musaic-db/src/backup.rs`). A leftover WAL nobody holds is
+  folded into the file by the same step. The exclusive lock that step takes is kept until the
+  restored content is complete. Under it the live database is copied to
+  `library.db.bak-<tag>`, whole and in rollback-journal mode, and the content is then written
+  over it by SQLite, in one transaction. **The live file is never moved, and no other takes its
+  name:** SQLite finds a journal by name, so a program with the old file open would use the
+  restored database's WAL as its own. A program that opened the file and has not read it holds
+  no lock and is not seen; it is told that the database is busy, and then reads the restored
+  one. While the lock is held, nothing in the app opens the live file but through SQLite: on
+  Unix, closing any other handle on it drops the lock. Not covered: a program that reads the
+  file without SQLite's locks (a file copy, `immutable=1`) while the content is written, or a
+  file system without working locks. So no connection is held over a network request without
   the work guard, unless a restore suspends its thread. An open's wait
   comes last in every lock order and can be made with any lock held: the replacing thread
   takes no lock while it lasts, and it ends before the restore does. A connection is not kept
