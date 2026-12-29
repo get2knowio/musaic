@@ -1,7 +1,8 @@
 //! `AgentStateChanged` reports a change of agent state; like
 //! `ChecksRerunFinished` it must never cause a rerun or notify findings, while
-//! the relay still carries it to the UI (T018). It wakes the check sweep for
-//! `work` alone: how a research request ended is an input of a check.
+//! the relay still carries it to the UI (T018). It never wakes the check sweep:
+//! `work` is published for every claim, renewal and progress report (issue
+//! #523). What of it a check reads is a `CoverAttemptsChanged` beside it.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -97,19 +98,36 @@ fn an_agent_state_change_starts_nothing_and_reaches_the_relay() {
 }
 
 #[test]
-fn a_change_of_research_only_wakes_the_sweep() {
+fn of_research_only_the_attempts_to_find_covers_wake_the_sweep() {
     let bus = Bus::new();
+    let relay = Relay::new();
     let fx = Arc::new(Counting::default());
-    register_all(&bus, fx.clone(), None);
-    for (what, wakes) in [(AgentWhat::Operations, 0), (AgentWhat::Work, 1)] {
-        bus.publish(&Event::AgentStateChanged {
-            what,
-            ids: vec!["w_1".into()],
-        });
+    register_all(&bus, fx.clone(), Some(&relay));
+    let ids = || vec!["w_1".to_string()];
+    let changed = |what| Event::AgentStateChanged { what, ids: ids() };
+    let attempts = Event::CoverAttemptsChanged { ids: ids() };
+    for (event, wakes) in [
+        (changed(AgentWhat::Operations), 0),
+        (changed(AgentWhat::Work), 0),
+        (attempts.clone(), 1),
+    ] {
+        bus.publish(&event);
         assert!(bus.wait_background_idle(Duration::from_secs(60)));
-        assert_eq!(fx.wakes.load(Ordering::SeqCst), wakes, "{what:?}");
+        assert_eq!(fx.wakes.load(Ordering::SeqCst), wakes, "{event:?}");
     }
     assert_eq!(fx.calls.load(Ordering::SeqCst), 0, "no side effect ran");
+
+    let conn = relay.connect();
+    bus.publish(&attempts);
+    let msg = conn.recv_timeout(Duration::from_secs(30)).expect("relayed");
+    assert_eq!(&*msg.name, "CoverAttemptsChanged");
+    assert_eq!(&*msg.data, r#"{"ids": ["w_1"]}"#);
+    assert!(!attempts.kind().is_album_scoped());
+    let list = musaic_events::ArgValue::StrList(ids());
+    assert_eq!(
+        Event::from_fields("CoverAttemptsChanged", [("ids", list)]).unwrap(),
+        attempts
+    );
 }
 
 #[test]

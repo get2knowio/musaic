@@ -572,8 +572,10 @@ pub(crate) const PUBLISH_PAGE: i64 = 128;
 /// Publishes every committed, unsent outbox row: one `AgentStateChanged`
 /// per family (`work`, `operations`) per page of up to [`PUBLISH_PAGE`]
 /// rows, not one per row, so a bulk run's hundreds of requests reach the
-/// relay as a handful of events. Each page is acknowledged after it is
-/// published.
+/// relay as a handful of events. A page with an attempt to find a cover that
+/// a check reads also publishes one `CoverAttemptsChanged`, which wakes the
+/// check sweep; the others leave it alone. Each page is acknowledged after it
+/// is published.
 pub(crate) fn publish_pending(app: &App, conn: &Connection) {
     let result = (|| -> musaic_db::Result<()> {
         let mut woke = false;
@@ -606,6 +608,16 @@ pub(crate) fn publish_pending(app: &App, conn: &Connection) {
                     ids: std::mem::take(ids),
                 });
                 woke |= what == AgentWhat::Work;
+            }
+            let ended: std::collections::BTreeSet<&String> = page
+                .iter()
+                .filter(|row| row.cover_attempts)
+                .filter_map(|row| row.work_id.as_ref())
+                .collect();
+            if !ended.is_empty() {
+                app.bus().publish(&Event::CoverAttemptsChanged {
+                    ids: ended.into_iter().cloned().collect(),
+                });
             }
             db::ack_outbox(conn, &last.library_epoch, last.sequence)?;
             if (page.len() as i64) < PUBLISH_PAGE {

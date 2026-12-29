@@ -29,6 +29,7 @@ pub mod agent;
 pub mod ai;
 pub mod app;
 mod automation;
+mod checks_rest;
 mod covers;
 mod desktop_research;
 pub mod envs;

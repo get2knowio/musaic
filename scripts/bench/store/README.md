@@ -104,6 +104,24 @@ The inventory check holds at the commit the inventory names:
 python3 scripts/bench/store/inventory.py --check specs/012-redb-catalog-store/inventory.md
 ```
 
+### The check sweep with nothing to do
+
+Every wake of the background check sweep that finds nothing to rerun still reads the whole
+catalog. An ignored test times such a pass on the same prepared folder, on a copy in which
+every check has just finished. It prints its numbers and appends nothing:
+
+```bash
+MUSAIC_STORE_BENCH_WORK="$SCRATCH/work" cargo test --release -p musaic-store-bench \
+    --test sweep_idle_pass -- --ignored --nocapture
+```
+
+As observed on 4 cores, release build, 25 runs after 3 warm-ups: a pass takes 244 ms
+(median; 263 ms at worst), nearly all of it processor time, of which computing what is stale
+is 233 ms and removing orphaned rows 11 ms. It takes no work guard; a restore waits for the
+connection it has open. The generated albums have one track each, so a real collection's
+rows are larger. That is why the sweep is not woken by changes no check reads, such as an
+assistant's progress reports.
+
 ## Time and disk
 
 As observed on 4 cores (2.1 GHz): the collection takes under a minute and 306 MB, `prepare`

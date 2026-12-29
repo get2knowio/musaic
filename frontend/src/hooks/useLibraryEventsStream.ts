@@ -135,6 +135,9 @@
  *   AlbumMatchRefreshed(album_id)     → nothing: a lookup confirmed the match
  *                                       the album has. The checks it makes
  *                                       run again publish their own.
+ *   CoverAttemptsChanged(ids)         → nothing: it wakes the check sweep. The
+ *                                       AgentStateChanged of `work` that comes
+ *                                       with it refreshes what shows requests.
  *   AlbumSaveChanged(save, album)     → ["album-saves"] only (a report:
  *                                       the save's writes publish their own)
  *   AlbumBatchChanged(batch)          → ["album-batches"] only (a report,
