@@ -9,12 +9,14 @@
 //! replaced the earlier trashed file. Here further collisions get a counter
 //! after the stamp (`<stem>__<stamp>-2<suffix>`, `-3`, ...), and every
 //! candidate name is claimed with no-clobber semantics (hard link, or a copy
-//! into a `create_new` file across volumes), so nothing already in the trash
+//! that takes the name only when whole and only if it is free across volumes), so nothing already in the trash
 //! is ever replaced, even by a concurrent trash.
 
 use std::path::{Path, PathBuf};
 
-use crate::fsutil::move_noclobber;
+use musaic_tags::replace::RealDisk;
+
+use crate::fsutil::{create_dir_synced, move_noclobber};
 use crate::pyrepr::py_repr;
 
 /// The trash root under a config dir (`<config>/trash`).
@@ -79,7 +81,7 @@ pub fn send_to_trash(
         sub
     };
     let target_dir = trash_root.join(sub);
-    std::fs::create_dir_all(&target_dir).map_err(|e| {
+    create_dir_synced(&mut RealDisk, &target_dir).map_err(|e| {
         TrashError(format!(
             "Couldn't create trash directory {}: {e}",
             target_dir.display()

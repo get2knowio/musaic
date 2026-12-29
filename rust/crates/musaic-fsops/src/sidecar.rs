@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use musaic_tags::replace::{Disk, RealDisk, write_whole};
 use rusqlite::Connection;
 
 pub const SIDECAR_FILENAME: &str = ".media-manager-tags.json";
@@ -60,9 +61,17 @@ pub fn render_sidecar(map: &BTreeMap<String, Vec<String>>) -> String {
 }
 
 /// `write_sidecar`: entries with an empty filename or no tags are dropped; an
-/// empty result deletes the sidecar; otherwise write `<name>.tmp` and rename
-/// over it. `false` on an I/O error, logged as the Python app logs it.
+/// empty result deletes the sidecar; otherwise write `<name>.tmp`, sync it and
+/// rename it over the old one. `false` on an I/O error, logged as the Python app logs it.
 pub fn write_sidecar(album_dir: &Path, track_tags: &BTreeMap<String, Vec<String>>) -> bool {
+    write_sidecar_on(&mut RealDisk, album_dir, track_tags)
+}
+
+fn write_sidecar_on(
+    disk: &mut dyn Disk,
+    album_dir: &Path,
+    track_tags: &BTreeMap<String, Vec<String>>,
+) -> bool {
     let p = sidecar_path(album_dir);
     let cleaned: BTreeMap<String, Vec<String>> = track_tags
         .iter()
@@ -77,8 +86,7 @@ pub fn write_sidecar(album_dir: &Path, track_tags: &BTreeMap<String, Vec<String>
             return Ok(());
         }
         let tmp = album_dir.join(format!("{SIDECAR_FILENAME}.tmp"));
-        std::fs::write(&tmp, render_sidecar(&cleaned))?;
-        std::fs::rename(&tmp, &p)
+        write_whole(disk, &tmp, &p, render_sidecar(&cleaned).as_bytes())
     })();
     if let Err(e) = &res {
         // track_tags_sidecar.py:137; `e` is io::Error's text.
@@ -103,4 +111,26 @@ pub fn resync_after_renames(
         return Ok(None);
     }
     Ok(Some(write_sidecar(album_dir, &map)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tag_file_that_cannot_be_synced_does_not_replace_the_old_one() {
+        struct Full;
+        impl Disk for Full {
+            fn sync_file(&mut self, _: &std::fs::File) -> std::io::Result<()> {
+                Err(std::io::ErrorKind::StorageFull.into())
+            }
+        }
+        let t = tempfile::tempdir().unwrap();
+        let tags = |tag: &str| BTreeMap::from([("a.flac".to_owned(), vec![tag.to_owned()])]);
+        assert!(write_sidecar(t.path(), &tags("old")));
+        let old = std::fs::read(sidecar_path(t.path())).unwrap();
+        assert!(!write_sidecar_on(&mut Full, t.path(), &tags("new")));
+        assert_eq!(std::fs::read(sidecar_path(t.path())).unwrap(), old);
+        assert_eq!(std::fs::read_dir(t.path()).unwrap().count(), 1);
+    }
 }

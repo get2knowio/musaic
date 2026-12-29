@@ -164,6 +164,11 @@ Security.
   as long as copying the track, and no longer works in a folder where files cannot be created.
   If the track has other hard links, they keep the old tags and the save says so. A copy that
   a crash leaves behind is removed by the next save in that folder.
+- **A crash or power loss while a cover file is written, or while a file goes to a trash on
+  another drive, no longer leaves a damaged file.** `cover.jpg` (also when a change is undone)
+  and the file that holds an album's track tags are now fully on the disk before they replace
+  the old ones. A file moved to a trash on another drive gets its name there only once the copy
+  is complete, and the original is removed after that.
 - Offline, **Tags don't match canonical** never ran and Review did not say so. It now checks
   the albums that have no MusicBrainz match, whose missing tags and sort names need no
   lookup, and Review says for how many others it has not run. Those keep their findings and

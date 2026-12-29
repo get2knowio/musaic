@@ -45,13 +45,17 @@ pub fn list_flacs(album_dir: &Path) -> Vec<PathBuf> {
 
 /// Whether `name` is the temporary one a tag save gives its new file
 /// (`musaic-tags`): `.<name>.flac.musaic-tags.tmp`, or 64 hex digits for the
-/// name where it was too long. Found while no save runs, it was left by a
-/// crash. The suffix is not `.flac`, so nothing lists it as a track.
+/// name where it was too long; or the one of any file moved from another volume
+/// (`musaic-fsops`), `.<name>.musaic-move.tmp`. Found while neither runs, it was
+/// left by a crash. The suffix is not `.flac`, so nothing lists it as a track.
 pub fn is_save_temp(name: &str) -> bool {
-    let Some(stem) = name
-        .strip_prefix('.')
-        .and_then(|n| n.strip_suffix(".musaic-tags.tmp"))
-    else {
+    let Some(rest) = name.strip_prefix('.') else {
+        return false;
+    };
+    if let Some(moved) = rest.strip_suffix(".musaic-move.tmp") {
+        return !moved.is_empty();
+    }
+    let Some(stem) = rest.strip_suffix(".musaic-tags.tmp") else {
         return false;
     };
     has_flac_suffix(stem)
@@ -179,12 +183,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_names_a_tag_save_gives_are_its_leftovers() {
+    fn only_the_names_a_save_or_a_move_gives_are_leftovers() {
         let digest = "0a".repeat(32);
         for n in [
             ".01 - A.flac.musaic-tags.tmp".to_string(),
             ".A.FLAC.musaic-tags.tmp".into(),
             format!(".{digest}.musaic-tags.tmp"),
+            ".01 - A.flac.musaic-move.tmp".into(),
+            ".rip.log.musaic-move.tmp".into(),
+            format!(".{digest}.musaic-move.tmp"),
         ] {
             assert!(is_save_temp(&n), "{n}");
         }
@@ -195,6 +202,8 @@ mod tests {
             ".notes.txt.musaic-tags.tmp".into(),
             "..flac.musaic-tags.tmp".into(),
             ".musaic-tags.tmp".into(),
+            ".musaic-move.tmp".into(),
+            "rip.log.musaic-move.tmp".into(),
             format!(".{}.musaic-tags.tmp", &digest[1..]),
             format!(".{}.musaic-tags.tmp", digest.to_uppercase()),
             "01 - A.flac".into(),
