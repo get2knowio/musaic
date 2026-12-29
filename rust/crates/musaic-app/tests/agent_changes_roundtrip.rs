@@ -497,6 +497,33 @@ fn a_record_is_on_the_disk_before_the_change_may_start() {
     assert_eq!(steps[steps.len() - folders.len()..], folders);
 }
 
+/// A record whose row was never stored goes at a start after the retention
+/// time, not at one before it.
+#[test]
+fn a_start_removes_an_old_record_without_a_row() {
+    let (app, scratch) = common::app_quiet_pool(|b| b);
+    app.shutdown();
+    drop(app);
+    let left = scratch.config.join("agent-changes/ch_00112233445566ff");
+    std::fs::create_dir_all(&left).unwrap();
+    std::fs::write(left.join("before.json"), "{}").unwrap();
+    let written = std::time::SystemTime::now();
+    for (days, stays) in [(89, true), (91, false)] {
+        let now = written + std::time::Duration::from_secs(days * 24 * 3600);
+        let app = musaic_app::App::builder(&scratch.config)
+            .secrets(std::sync::Arc::new(musaic_secrets::MemoryStore::new()))
+            .agent_secrets(std::sync::Arc::new(musaic_secrets::MemoryStore::new()))
+            .network(musaic_services::production::Network::Offline)
+            .auto_snapshot(false)
+            .check_sweep(false)
+            .clock(std::sync::Arc::new(move || now))
+            .build()
+            .unwrap();
+        assert_eq!(left.exists(), stays, "{days} days");
+        app.shutdown();
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_before_image_that_cannot_be_recorded_refuses_the_apply_and_writes_nothing() {

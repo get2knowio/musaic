@@ -17,6 +17,7 @@ use musaic_tags::replace::{RealDisk, create_dir_synced};
 use serde::{Deserialize, Serialize};
 
 pub use crate::album_write::StepGroup;
+use crate::gate::AlbumSlot;
 
 /// The folder under the config dir that holds the records.
 pub const DIR_NAME: &str = "album-saves";
@@ -404,16 +405,31 @@ impl SaveStore {
     /// Write the record, then index it. Nothing is indexed that is not on
     /// disk.
     pub fn save(&self, record: &SaveRecord) -> io::Result<()> {
-        let text = serde_json::to_string_pretty(record).map_err(io::Error::other)?;
-        write_atomic(&self.path(&record.save_id), text.as_bytes())?;
+        self.write(record)?;
         lock(&self.index).put(record);
         Ok(())
+    }
+
+    /// Write the record's file; it is not indexed.
+    pub(crate) fn write(&self, record: &SaveRecord) -> io::Result<()> {
+        let text = serde_json::to_string_pretty(record).map_err(io::Error::other)?;
+        write_atomic(&self.path(&record.save_id), text.as_bytes())
     }
 
     /// Index what a record says although it could not be written: the save
     /// must not stay "running" in a process that has stopped working on it.
     pub fn note(&self, record: &SaveRecord) {
         lock(&self.index).put(record);
+    }
+
+    /// [`note`](Self::note) for a save that is over, giving its album's place
+    /// back in the same step. Whoever reads that the save has ended may write
+    /// the album at once (the UI accounts for an unfinished save by itself), and
+    /// whoever gets the place does not read it as running.
+    pub fn end(&self, record: &SaveRecord, slot: &mut Option<AlbumSlot>) {
+        let mut index = lock(&self.index);
+        index.put(record);
+        drop(slot.take());
     }
 
     /// Forget a save and delete what it kept.

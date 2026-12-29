@@ -41,6 +41,7 @@ use crate::change_plan::{
 };
 use crate::editions::StagedArt;
 use crate::error::{Details, OpError, Subject};
+use crate::gate::AlbumSlot;
 
 const LOG: &str = "musaic.album_saves";
 const COVER_FILE: &str = "cover.jpg";
@@ -1321,8 +1322,14 @@ pub(crate) fn refresh_album_row(
     Ok(())
 }
 
-/// Carry out a prepared save and return its record.
-pub fn run(env: &mut SaveEnv<'_>, prepared: Box<Prepared>) -> SaveRecord {
+/// Carry out a prepared save and return its record. `slot`, the album's place,
+/// is given back as the end becomes visible ([`SaveStore::end`]); it is still
+/// there after a test's stop or a panic.
+pub fn run(
+    env: &mut SaveEnv<'_>,
+    prepared: Box<Prepared>,
+    slot: &mut Option<AlbumSlot>,
+) -> SaveRecord {
     let mut run = Run {
         env,
         p: *prepared,
@@ -1334,17 +1341,21 @@ pub fn run(env: &mut SaveEnv<'_>, prepared: Box<Prepared>) -> SaveRecord {
         // A test's stop leaves the record as the dead process would have.
         if run.env.stop_at.is_none() {
             run.p.record.state = SaveState::Unfinished;
-            run.env.store.note(&run.p.record);
+            run.env.store.end(&run.p.record, slot);
             run.publish_changed();
         }
         return run.p.record;
     }
     run.p.record.state = run.p.record.summed();
     run.p.record.finished_at = (!run.p.record.state.open()).then(|| (run.env.now)());
-    if run.record().is_err() {
-        run.env.store.note(&run.p.record);
-        run.publish_changed();
+    if let Err(e) = run.env.store.write(&run.p.record) {
+        musaic_log::error(
+            LOG,
+            &format!("Could not write the record of a save that ended: {e}"),
+        );
     }
+    run.env.store.end(&run.p.record, slot);
+    run.publish_changed();
     run.p.record
 }
 

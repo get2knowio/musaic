@@ -97,14 +97,25 @@ pub fn is_cover_sidecar_name(name: &str) -> bool {
     )
 }
 
+/// A restore of cover sidecars that failed part way.
+#[derive(Debug)]
+pub struct RestoreStopped {
+    /// A cover sidecar was written or removed before the failure.
+    pub changed: bool,
+    pub error: io::Error,
+}
+
 /// Put the folder's cover sidecars back to exactly `saved` (bare name, bytes
 /// byte for byte): each saved one is written (through a temporary name, synced,
 /// renamed over), and only then is a cover sidecar the folder lists that is not
 /// among them deleted, so that a crash in between leaves at least the saved
 /// ones written so far, and a write that fails leaves every other cover.
-/// Returns whether anything changed on disk. Used by an undo; an empty `saved`
-/// leaves the folder without any cover sidecar.
-pub fn restore_cover_sidecars(album_dir: &Path, saved: &[(String, Vec<u8>)]) -> io::Result<bool> {
+/// Returns whether anything changed on disk, also with an error. Used by an
+/// undo; an empty `saved` leaves the folder without any cover sidecar.
+pub fn restore_cover_sidecars(
+    album_dir: &Path,
+    saved: &[(String, Vec<u8>)],
+) -> Result<bool, RestoreStopped> {
     restore_cover_sidecars_on(&mut RealDisk, album_dir, saved)
 }
 
@@ -115,8 +126,21 @@ pub fn restore_cover_sidecars_on(
     disk: &mut dyn Disk,
     album_dir: &Path,
     saved: &[(String, Vec<u8>)],
-) -> io::Result<bool> {
+) -> Result<bool, RestoreStopped> {
     let mut changed = false;
+    match restore_all(disk, album_dir, saved, &mut changed) {
+        Ok(()) => Ok(changed),
+        Err(error) => Err(RestoreStopped { changed, error }),
+    }
+}
+
+/// `changed` is set as soon as a file is written or removed.
+fn restore_all(
+    disk: &mut dyn Disk,
+    album_dir: &Path,
+    saved: &[(String, Vec<u8>)],
+    changed: &mut bool,
+) -> io::Result<()> {
     let listed = listed_cover_sidecars(album_dir)?;
     for (name, bytes) in saved {
         let target = album_dir.join(name);
@@ -125,7 +149,7 @@ pub fn restore_cover_sidecars_on(
         }
         let tmp = album_dir.join(format!(".{name}.restore.tmp"));
         write_whole(disk, &tmp, &target, bytes)?;
-        changed = true;
+        *changed = true;
     }
     // As the folder lists them after the writes.
     let listed = listed_cover_sidecars(album_dir)?;
@@ -152,11 +176,11 @@ pub fn restore_cover_sidecars_on(
             }
             None => {
                 disk.remove(&path)?;
-                changed = true;
+                *changed = true;
             }
         }
     }
-    Ok(changed)
+    Ok(())
 }
 
 fn listed_cover_sidecars(album_dir: &Path) -> io::Result<Vec<String>> {

@@ -639,6 +639,7 @@ pub fn startup_housekeeping(app: &crate::App) {
         for id in ids {
             let _ = std::fs::remove_dir_all(app.config_dir().join("agent-changes").join(id));
         }
+        musaic_services::agent_changes::remove_orphans(&conn, app.config_dir(), now - CHANGE_KEEP);
     }
 }
 

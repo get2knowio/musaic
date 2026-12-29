@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use common::{build_album, connect, fresh_db, recording_bus};
 use fixture::*;
-use musaic_events::{Bus, Event};
+use musaic_events::{Bus, Event, Subscriber, Topic};
 use musaic_net::{CoverArtClient, CoverError, CoverImage};
 use musaic_resolve::compare::Edition;
 use musaic_scan::TrackOrder;
@@ -26,6 +26,7 @@ use musaic_services::change_plan::{
 };
 use musaic_services::editions::{LookupRequest, look_up};
 use musaic_services::error::Details;
+use musaic_services::gate::WorkGate;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
@@ -60,6 +61,7 @@ struct World {
     bus: Arc<Bus>,
     events: Arc<Mutex<Vec<Event>>>,
     album: String,
+    gate: Arc<WorkGate>,
 }
 
 fn world_of(recipe: Value) -> World {
@@ -102,6 +104,7 @@ fn world_of(recipe: Value) -> World {
         bus,
         events,
         album: album.id,
+        gate: Arc::default(),
         _tmp: tmp,
     }
 }
@@ -186,6 +189,7 @@ impl World {
         let now = || "2030-02-01T00:00:00Z".to_string();
         let scanning = seams.scan_running;
         let scan = move || scanning;
+        let mut slot = self.gate.album_slot(&[&self.album]);
         let mut env = SaveEnv {
             conn: &mut self.conn,
             bus: &self.bus,
@@ -200,7 +204,7 @@ impl World {
         };
         Ok(match begin(&mut env, request)? {
             Begun::Existing(r) => *r,
-            Begun::New(p) => run(&mut env, p),
+            Begun::New(p) => run(&mut env, p, &mut slot),
         })
     }
 
@@ -344,6 +348,52 @@ fn a_record_that_cannot_be_written_means_no_write() {
     }
     assert!(!w.dir.join("cover.jpg").exists());
     assert!(w.store.list(None).0.is_empty());
+}
+
+/// The UI accounts for an unfinished save as soon as it reads that it is one.
+#[test]
+fn whoever_hears_that_a_save_ended_can_have_the_album() {
+    for record_fails in [false, true] {
+        let mut w = world();
+        let seen: Arc<Mutex<Vec<(SaveState, bool)>>> = Arc::default();
+        let (store, gate, log) = (w.store.clone(), w.gate.clone(), seen.clone());
+        w.bus.register(
+            Topic::Event,
+            Subscriber::from_fn(move |e| {
+                if let Event::AlbumSaveChanged { save_id, album_id } = e {
+                    let state = store.get(save_id).unwrap().state;
+                    let free = gate.album_slot(&[album_id]).is_some();
+                    log.lock().unwrap().push((state, free));
+                }
+                Ok(())
+            })
+            .name("asks_for_the_album"),
+        );
+        let request = w.approve(Some(&tags_only));
+        let records = w.records.clone();
+        let hook = |_: &str| {
+            if record_fails && records.is_dir() {
+                std::fs::remove_dir_all(&records).unwrap();
+                std::fs::write(&records, "in the way").unwrap();
+            }
+        };
+        let seams = Seams {
+            before_write: Some(&hook),
+            ..Seams::default()
+        };
+        let state = w.save_with(&request, seams).unwrap().state;
+        let want = if record_fails {
+            SaveState::Unfinished
+        } else {
+            SaveState::Confirmed
+        };
+        assert_eq!(state, want);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.last(), Some(&(want, true)));
+        for (state, free) in seen.iter() {
+            assert_eq!(*free, *state != SaveState::Running, "{state:?}");
+        }
+    }
 }
 
 #[test]

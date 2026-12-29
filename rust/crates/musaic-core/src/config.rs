@@ -14,10 +14,11 @@
 //! from before that rename must run the Python app once first.
 
 use std::ffi::OsStr;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
 use crate::pycompat::json_string;
+use crate::replace::{Disk, RealDisk, put_synced};
 
 /// Environment variable that overrides the config dir.
 pub const CONFIG_DIR_ENV: &str = "MUSAIC_CONFIG_DIR";
@@ -138,14 +139,25 @@ impl ConfigDir {
     }
 
     /// `save_config()`: creates the dir, then writes the file. Written to a
-    /// temporary name and renamed into place, so a crash never leaves a
-    /// truncated file (the Python app writes in place; the bytes are the same).
+    /// temporary name, synced and renamed into place, so neither a crash nor a
+    /// power loss leaves a truncated file (the Python app writes in place; the
+    /// bytes are the same).
     pub fn save(&self, config: &AppConfig) -> io::Result<()> {
+        self.save_on(&mut RealDisk, config)
+    }
+
+    fn save_on(&self, disk: &mut dyn Disk, config: &AppConfig) -> io::Result<()> {
         std::fs::create_dir_all(&self.dir)?;
         let file = self.config_file();
         let tmp = self.dir.join(format!("{CONFIG_FILE_NAME}.tmp"));
-        std::fs::write(&tmp, config.to_json())?;
-        std::fs::rename(&tmp, &file)
+        let mut out = std::fs::File::create(&tmp)?;
+        let written = out
+            .write_all(config.to_json().as_bytes())
+            .and_then(|()| put_synced(disk, out, &tmp, &file));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        written
     }
 
     /// `set_library_dir()`: expand `~`, resolve, store. Other keys an older
@@ -341,6 +353,83 @@ fn walk(out: &mut PathBuf, rest: &Path, links_followed: &mut usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Notes each step with what `config.json` and the temporary file hold.
+    struct Watched {
+        dir: PathBuf,
+        steps: Vec<(&'static str, Option<String>, Option<String>)>,
+        fail_at: Option<&'static str>,
+    }
+
+    impl Watched {
+        fn at(&mut self, step: &'static str) -> io::Result<()> {
+            let held = |name: &str| std::fs::read_to_string(self.dir.join(name)).ok();
+            let seen = (step, held("config.json"), held("config.json.tmp"));
+            self.steps.push(seen);
+            if self.fail_at == Some(step) {
+                return Err(io::ErrorKind::StorageFull.into());
+            }
+            Ok(())
+        }
+    }
+
+    impl Disk for Watched {
+        fn sync_file(&mut self, file: &std::fs::File) -> io::Result<()> {
+            self.at("sync file")?;
+            RealDisk.sync_file(file)
+        }
+        fn rename(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+            self.at("rename")?;
+            RealDisk.rename(from, to)
+        }
+        fn sync_dir(&mut self, dir: &Path) -> io::Result<()> {
+            assert_eq!(dir, self.dir);
+            self.at("sync folder")?;
+            RealDisk.sync_dir(dir)
+        }
+    }
+
+    #[test]
+    fn the_config_is_synced_before_it_takes_its_name_and_the_folder_after() {
+        let config = |dir: &str| AppConfig {
+            library_dir: Some(dir.to_owned()),
+        };
+        let (old, new) = (config("/old"), config("/new"));
+        for fail_at in [None, Some("sync file"), Some("rename"), Some("sync folder")] {
+            let t = tempfile::tempdir().unwrap();
+            let dir = ConfigDir::new(t.path());
+            dir.save(&old).unwrap();
+            let mut disk = Watched {
+                dir: t.path().to_path_buf(),
+                steps: Vec::new(),
+                fail_at,
+            };
+            let result = dir.save_on(&mut disk, &new);
+            let (was, is) = (Some(old.to_json()), Some(new.to_json()));
+            let all = [
+                ("sync file", was.clone(), is.clone()),
+                ("rename", was, is.clone()),
+                ("sync folder", is, None),
+            ];
+            let reached = match fail_at {
+                Some("sync file") => 1,
+                Some("rename") => 2,
+                _ => 3,
+            };
+            assert_eq!(disk.steps, all[..reached], "{fail_at:?}");
+            // Once renamed the new file is in place and whole.
+            assert_eq!(result.is_ok(), reached == 3, "{fail_at:?}");
+            assert_eq!(
+                dir.load(),
+                if reached == 3 {
+                    new.clone()
+                } else {
+                    old.clone()
+                }
+            );
+            assert!(!t.path().join("config.json.tmp").exists(), "{fail_at:?}");
+        }
+    }
 
     // A trivial structural check; the Python app comparisons live in
     // tests/config_python_app.rs.

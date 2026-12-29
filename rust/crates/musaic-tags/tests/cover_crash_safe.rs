@@ -188,12 +188,12 @@ fn an_undo_removes_a_cover_only_once_the_saved_ones_are_there() {
             None => assert!(result.unwrap()),
             // Nothing saved could be written: the folder is as it was.
             Some("rename") => {
-                result.unwrap_err();
+                assert!(!result.unwrap_err().changed);
                 want = folder(&[("folder.jpg", b"never touched")]);
                 want.insert("cover.jpg".into(), b"the change's".to_vec());
             }
             _ => {
-                result.unwrap_err();
+                assert!(result.unwrap_err().changed, "the saved ones were written");
                 want.insert("cover.jpg".into(), b"the change's".to_vec());
             }
         }

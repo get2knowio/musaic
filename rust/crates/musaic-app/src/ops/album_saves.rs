@@ -304,13 +304,14 @@ fn as_asked(p: &PreviewRequest) -> Vec<String> {
     ]
 }
 
-/// The save has stopped without an account of what it did.
-pub(super) fn unaccounted(app: &App, save_id: &str) {
+/// The save has stopped without an account of what it did. `slot` is its
+/// album's place, where it still has it.
+pub(super) fn unaccounted(app: &App, save_id: &str, slot: &mut Option<AlbumSlot>) {
     let Some(mut record) = app.0.saves.get(save_id) else {
         return;
     };
     record.state = SaveState::Unfinished;
-    app.0.saves.note(&record);
+    app.0.saves.end(&record, slot);
     app.bus().publish(&Event::AlbumSaveChanged {
         save_id: record.save_id,
         album_id: record.album.id,
@@ -428,7 +429,8 @@ fn start(
     let spawned = std::thread::Builder::new()
         .name("album-save".into())
         .spawn(move || {
-            let _held = (guard, slot);
+            let _guard = guard;
+            let mut slot = Some(slot);
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let _db = app.0.db_gate.read().unwrap_or_else(|e| e.into_inner());
                 let mut conn = match musaic_db::open_connection(app.db_path()) {
@@ -437,12 +439,12 @@ fn start(
                 };
                 let mut ended =
                     with_env(&app, &mut conn, Some(&library), app.0.save_stop_at, |env| {
-                        album_save::run(env, prepared)
+                        album_save::run(env, prepared, &mut slot)
                     });
                 // Stopped by the test seam: no longer running.
                 if app.0.save_stop_at.is_some() && ended.state == SaveState::Running {
                     ended.state = SaveState::Unfinished;
-                    app.0.saves.note(&ended);
+                    app.0.saves.end(&ended, &mut slot);
                 }
                 Ok(())
             }));
@@ -453,12 +455,12 @@ fn start(
             };
             app.0.log.warn("musaic.album_saves", &why);
             // Not running any more: to be reconciled from the files.
-            unaccounted(&app, &failed_id);
+            unaccounted(&app, &failed_id, &mut slot);
         });
     // No thread, so nothing was written: the record says it is unfinished,
     // and reconciling it finds every file as it was.
     spawned.map(|_| ()).map_err(|e| {
-        unaccounted(&host, &save_id);
+        unaccounted(&host, &save_id, &mut None);
         OpError::internal(e)
     })
 }
