@@ -1,6 +1,8 @@
-//! Replacing a FLAC by a new file written beside it: the one way this crate
-//! changes a music file, so that a crash or a power loss at any instant
-//! leaves the whole old file or the whole new one.
+//! Replacing a file by a new one written beside it: the one way this crate
+//! changes a music file or a cover file, so that a crash or a power loss at
+//! any instant leaves the whole old file or the whole new one. A file moved to
+//! another volume takes its name in the same way, never onto another file
+//! ([`put_new`], used by `musaic-fsops`).
 //!
 //! The order is what makes it so: the new file is complete and synced before
 //! the rename makes it visible, and the folder is synced after it.
@@ -13,7 +15,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
@@ -34,6 +36,16 @@ pub trait Disk {
 
     fn rename(&mut self, from: &Path, to: &Path) -> io::Result<()> {
         fs::rename(from, to)
+    }
+
+    /// Give a file a second name; fails if there is one already.
+    fn link(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+        fs::hard_link(from, to)
+    }
+
+    /// Remove the file that was moved.
+    fn remove(&mut self, path: &Path) -> io::Result<()> {
+        fs::remove_file(path)
     }
 
     fn sync_dir(&mut self, dir: &Path) -> io::Result<()> {
@@ -102,6 +114,15 @@ pub(crate) fn put_in_place(
     path: &Path,
     seen: Seen,
 ) -> io::Result<bool> {
+    let replaced = replace_seen(disk, tmp, path, seen)?;
+    if replaced && let Some(dir) = path.parent() {
+        // The new file is in place and whole either way.
+        let _ = disk.sync_dir(dir);
+    }
+    Ok(replaced)
+}
+
+fn replace_seen(disk: &mut dyn Disk, tmp: &Path, path: &Path, seen: Seen) -> io::Result<bool> {
     let now = match Seen::of(path) {
         Ok(now) => now,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -113,21 +134,72 @@ pub(crate) fn put_in_place(
     // Windows will not replace a file that is held open.
     drop((now, seen));
     disk.rename(tmp, path)?;
-    if let Some(dir) = path.parent() {
+    Ok(true)
+}
+
+/// Give `tmp`, complete, synced and closed, the name `path`, which must be
+/// free: `AlreadyExists`, with nothing done, when anything has it, also when it
+/// was taken a moment ago. The folder is not synced.
+///
+/// A hard link fails if the name is taken, on every platform. Where the volume
+/// has none (FAT, exFAT, some network shares) the name is claimed with an empty
+/// file and that one replaced; only there can a crash, in between, leave an
+/// empty file under the name.
+pub fn put_new(disk: &mut dyn Disk, tmp: &Path, path: &Path) -> io::Result<()> {
+    match disk.link(tmp, path) {
+        Ok(()) => {
+            // Where this fails, the name left over is one that is cleaned up.
+            let _ = fs::remove_file(tmp);
+            return Ok(());
+        }
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(e),
+        Err(_) => {}
+    }
+    drop(File::create_new(path)?);
+    let taken = || io::Error::new(io::ErrorKind::AlreadyExists, "target exists");
+    match Seen::of(path).and_then(|claim| replace_seen(disk, tmp, path, claim)) {
+        Ok(true) => Ok(()),
+        // Another program has put something there since: theirs.
+        Ok(false) => Err(taken()),
+        Err(e) => {
+            if fs::symlink_metadata(path).is_ok_and(|m| m.len() == 0) {
+                let _ = fs::remove_file(path);
+            }
+            Err(e)
+        }
+    }
+}
+
+/// Make `bytes` the whole content of `path`, replacing what is there: written
+/// to `tmp` beside it, synced, renamed over it, and the folder synced. On a
+/// failure `path` is as it was and `tmp` is gone.
+pub fn write_whole(disk: &mut dyn Disk, tmp: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let written = (|| {
+        let mut out = File::create(tmp)?;
+        out.write_all(bytes)?;
+        disk.wrote()?;
+        disk.sync_file(&out)?;
+        // Windows will not rename a file that is held open.
+        drop(out);
+        disk.rename(tmp, path)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(tmp);
+    } else if let Some(dir) = path.parent() {
         // The new file is in place and whole either way.
         let _ = disk.sync_dir(dir);
     }
-    Ok(true)
+    written
 }
 
 /// The saves under way in this process, by folder.
 static UNDER_WAY: Mutex<BTreeMap<PathBuf, Vec<OsString>>> = Mutex::new(BTreeMap::new());
 
-/// The temporary file of one tag save. Dropped, the file is removed; after
-/// the rename there is none.
+/// The temporary file of one tag save, or of one file moved from another
+/// volume. Dropped, the file is removed; after the rename there is none.
 #[derive(Debug)]
-pub(crate) struct SaveTemp {
-    pub(crate) path: PathBuf,
+pub struct SaveTemp {
+    pub path: PathBuf,
     folder: PathBuf,
     name: OsString,
 }
@@ -137,7 +209,16 @@ impl SaveTemp {
     /// the folder is removed first: each is as large as a track. Only names
     /// this app gives are touched, and none while another save works there.
     pub(crate) fn claim(target: &Path) -> io::Result<SaveTemp> {
-        let path = temporary(target, "musaic-tags");
+        SaveTemp::claim_for(target, "musaic-tags")
+    }
+
+    /// [`SaveTemp::claim`] for a file that is moved to `target`.
+    pub fn claim_move(target: &Path) -> io::Result<SaveTemp> {
+        SaveTemp::claim_for(target, "musaic-move")
+    }
+
+    fn claim_for(target: &Path, purpose: &str) -> io::Result<SaveTemp> {
+        let path = temporary(target, purpose);
         let folder = target.parent().unwrap_or(Path::new("")).to_path_buf();
         // One key per folder however it was reached.
         let folder = fs::canonicalize(&folder).unwrap_or(folder);
@@ -147,7 +228,7 @@ impl SaveTemp {
         if here.contains(&name) {
             return Err(io::Error::new(
                 io::ErrorKind::ResourceBusy,
-                "the file is being saved already",
+                "the file is being written already",
             ));
         }
         if here.is_empty() {

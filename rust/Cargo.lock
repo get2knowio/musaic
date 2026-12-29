@@ -2957,6 +2957,7 @@ dependencies = [
  "musaic-db",
  "musaic-log",
  "musaic-scan",
+ "musaic-tags",
  "musaic-testdata",
  "regex",
  "rusqlite",

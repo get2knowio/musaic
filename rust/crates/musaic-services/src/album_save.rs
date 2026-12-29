@@ -1168,9 +1168,7 @@ impl Run<'_, '_> {
         let Some((bytes, _)) = &self.cover else {
             return (Outcome::Skipped, None);
         };
-        let written = write_cover_file(&self.p.dir, bytes)
-            .and_then(|_| sync_file(&self.p.dir.join(COVER_FILE)));
-        sync_dir(&self.p.dir);
+        let written = write_cover_file(&self.p.dir, bytes);
         self.wrote_files = true;
         let failure = written.err().map(|e| io_reason(&e));
         let now = match file_digest(&self.p.dir.join(COVER_FILE)) {
