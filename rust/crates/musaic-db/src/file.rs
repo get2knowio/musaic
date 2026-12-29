@@ -19,6 +19,10 @@
 //!    is over, there is no second step: the restore is refused, with nothing
 //!    changed, on every platform.
 //!
+//! Only connections of this process are counted. Whether another program has the
+//! file open is asked of SQLite's locks once ours are closed (`held_elsewhere`
+//! in `backup.rs`).
+//!
 //! Nothing waits here for good, whatever locks its thread holds: the first step
 //! is bounded, an open under way takes no lock of the app's, and the thread that
 //! replaces the file takes none while it does

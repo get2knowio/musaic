@@ -191,7 +191,8 @@ pub enum Busy {
     Restoring,
     /// A restore asked while work runs.
     WorkRunning,
-    /// A restore asked while a connection to the database stays open. Not the
+    /// A restore asked while a connection to the database stays open, this
+    /// app's or another program's. Not the
     /// gate's answer: the restore finds it out
     /// ([`musaic_db::backup::RestoreError::InUse`]).
     DatabaseInUse,

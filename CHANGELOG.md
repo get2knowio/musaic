@@ -185,6 +185,12 @@ Security.
 - Looking up the new albums of a scan reruns the health checks once for all matches it
   found, not once for each. An assistant's progress reports no longer make the app read the
   whole library again.
+- A database restore is now also refused, with nothing changed, while another program (a
+  database browser, say) is using the library database. Before, that program closing it at
+  the wrong moment could lose what was written right after the restore.
+- Fingerprinting that a database restore interrupts goes on by itself, whether the restore
+  succeeds or is refused, and a restored database gets the fingerprints it lacks. It used to
+  wait for the next scan.
 - The Library search no longer loses letters typed faster than a large collection could be
   filtered: the field keeps what you typed and the list follows.
 - A full rescan of a library folder that went away could mark every album Missing; such a

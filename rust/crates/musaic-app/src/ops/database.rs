@@ -14,7 +14,6 @@ use musaic_db::backup::{self, RestoreFailed};
 pub use musaic_db::backup::{Counts, CreatedSnapshot, DbInfo, RestoreInfo, SnapshotEntry};
 use musaic_services::db_admin::{self, BackgroundWork};
 pub use musaic_services::db_admin::{SNAPSHOTS_DISABLED, TempDir as Scratch};
-use musaic_services::fingerprint_pool::PoolStatus;
 
 use super::error::OpError;
 use crate::App;
@@ -66,6 +65,13 @@ impl Database<'_> {
         crate::research_after_scan::check(self.app);
         crate::automation::check(self.app);
         crate::covers::check(self.app);
+        // The restored database can lack fingerprints the replaced one had. The
+        // pool is paused: this pass starts once the restore is over.
+        musaic_services::settings_patch::kick_fingerprint_pool(
+            &self.app.0.pool,
+            self.app.library_dir(),
+            || self.app.pool_deps(),
+        );
     }
 
     fn restore_with(
@@ -78,13 +84,12 @@ impl Database<'_> {
     ) -> Result<RestoreInfo, OpError> {
         let app = self.app;
         // Neither the fingerprint pool nor the check sweep holds the gate; a
-        // restore stops the one and suspends the other before the file is
-        // swapped.
+        // restore pauses the one and suspends the other before the file is
+        // swapped, and both go on however it ends.
         // Nor the research after scans, which reads and writes between its
         // guarded steps.
         let _dispatch = app.0.dispatcher.suspend();
-        let fingerprinting = app.0.pool.state().status == PoolStatus::Running;
-        let restored = db_admin::restore_with(
+        db_admin::restore_with(
             BackgroundWork {
                 pool: &app.0.pool,
                 sweeper: &app.0.sweeper,
@@ -95,16 +100,7 @@ impl Database<'_> {
             &|| app.now(),
             swap,
             |db| self.after_restore(db),
-        );
-        // Refused for something that passes: what was stopped for it goes on.
-        if fingerprinting && let Err(OpError::Busy { .. }) = &restored {
-            musaic_services::settings_patch::kick_fingerprint_pool(
-                &app.0.pool,
-                app.library_dir(),
-                || app.pool_deps(),
-            );
-        }
-        restored
+        )
     }
 
     /// Where the database is and what it holds, under the file lock for
@@ -149,12 +145,15 @@ impl Database<'_> {
     }
 
     /// Replace the database with the file at `path` (an upload, a backup).
-    /// Takes the restore guard (`Busy` while work runs), stops the fingerprint
+    /// Takes the restore guard (`Busy` while work runs), pauses the fingerprint
     /// pool, suspends the check sweep, and swaps under the file lock; the
     /// previous database is kept aside. A connection still open after a bounded
-    /// wait refuses it (`Busy`, reason `DatabaseInUse`) with nothing changed. A file that is not a Musaic backup is
+    /// wait, another program's included, refuses it (`Busy`, reason
+    /// `DatabaseInUse`) with nothing changed. A file that is not a Musaic backup is
     /// `Rejected` and the live database is put back. Afterwards the secret
-    /// scrub runs on the restored database and the resolver's memo is dropped.
+    /// scrub runs on the restored database, the resolver's memo is dropped and
+    /// the albums it has no fingerprints for are fingerprinted. After a refusal
+    /// a fingerprinting pass that was cut short runs again.
     pub fn restore_from(&self, path: &Path) -> Result<RestoreInfo, OpError> {
         let _guard = self.app.gate().begin_restore()?;
         self.restore_with(|db, tag, now| backup::restore_from(db, path, tag, now))

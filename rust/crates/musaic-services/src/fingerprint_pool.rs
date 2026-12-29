@@ -352,9 +352,10 @@ impl FingerprintPool {
 
     /// Stop the pass in flight (as [`Self::stop`]) and start none until
     /// the guard drops; a pass asked for meanwhile, or the one cut short,
-    /// starts then. For work that moves files between albums (a multi-disc
-    /// conversion): a pass that wrote a fingerprint row under an album id
-    /// the work just folded away would fail its foreign key.
+    /// starts then, on a connection of its own. For work that moves files
+    /// between albums (a multi-disc conversion): a pass that wrote a
+    /// fingerprint row under an album id the work just folded away would fail
+    /// its foreign key. And for a restore, which replaces the database file.
     pub fn pause(&self) -> PoolPause {
         let was_running = {
             let mut p = self.shared.lock_pause();
@@ -494,6 +495,13 @@ impl FingerprintPool {
         }
         let _ = handle.join();
         true
+    }
+
+    /// [`Self::stop_within`], and no pass starts from now on: work that ends
+    /// after the app began to close (a restore) would start one.
+    pub fn close_within(&self, timeout: Duration) -> bool {
+        self.shared.lock_pause().holds += 1;
+        self.stop_within(timeout)
     }
 
     /// Block until the current pass (if any) ends on its own. For tests and

@@ -247,12 +247,17 @@ fn a_restore_does_not_wait_for_a_request() {
 }
 
 /// Keeps its first file until told to go on, and takes a moment for each.
-struct Unhurried(Arc<AtomicBool>);
+#[derive(Default)]
+struct Unhurried {
+    go: Arc<AtomicBool>,
+    has_a_file: AtomicBool,
+}
 
 impl musaic_services::fingerprint::Fingerprinter for Unhurried {
     fn fingerprint(&self, _: &std::path::Path) -> Result<(String, u64), String> {
+        self.has_a_file.store(true, Ordering::SeqCst);
         let deadline = Instant::now() + Duration::from_secs(60);
-        while !self.0.load(Ordering::SeqCst) && Instant::now() < deadline {
+        while !self.go.load(Ordering::SeqCst) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -263,37 +268,102 @@ impl musaic_services::fingerprint::Fingerprinter for Unhurried {
     }
 }
 
-/// The fingerprinting a restore stops goes on when the restore is refused.
-#[test]
-fn a_refused_restore_lets_the_fingerprinting_go_on() {
-    let deadline = Instant::now() + Duration::from_secs(120);
-    let go = Arc::new(AtomicBool::new(false));
-    let slow = Arc::new(Unhurried(Arc::clone(&go)));
+/// Ends the files in hand however a test ends.
+struct Go(Arc<AtomicBool>);
+
+impl Drop for Go {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// An app whose fingerprinting keeps its first file, and how it goes on.
+fn fingerprinting() -> (App, common::Scratch, Go) {
+    let slow = Arc::new(Unhurried::default());
+    let go = Go(Arc::clone(&slow.go));
     let (app, scratch) = common::app_with(|b| {
+        let slow = slow.clone();
         b.fingerprinting(musaic_services::production::Fingerprinting::Local(slow))
             .pool_sleeper(Arc::new(common::NoSleep))
     });
     common::configure(&app, &scratch);
     assert!(common::scan(&app, false).count() > 2);
-    let made = loop {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !slow.has_a_file.load(Ordering::SeqCst) {
+        assert!(Instant::now() < deadline, "no pass began");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    (app, scratch, go)
+}
+
+fn snapshot(app: &App, deadline: Instant) -> String {
+    loop {
         match app.ops().database().create_snapshot() {
-            Ok(made) => break made,
+            Ok(made) => return made.filename,
             Err(e) => assert!(Instant::now() < deadline, "{e:?}"),
         }
         std::thread::sleep(Duration::from_millis(5));
-    };
-    let held = musaic_db::open_connection(app.db_path()).unwrap();
-    let restore = std::thread::spawn({
+    }
+}
+
+/// Make a restore while a fingerprinting pass has a file in hand, which ends
+/// that pass, and wait until a pass after it has finished.
+fn restore_and_finish(
+    app: &App,
+    go: &Go,
+    deadline: Instant,
+    restore: impl Fn(&App) -> Result<(), OpError> + Send + 'static,
+) -> Result<(), OpError> {
+    assert!(app.pool().is_running());
+    let thread = std::thread::spawn({
         let app = app.clone();
-        move || app.ops().database().restore_snapshot(&made.filename)
+        move || loop {
+            match restore(&app) {
+                // What the scan left to do is not over.
+                Err(OpError::Busy {
+                    reason: Busy::WorkRunning,
+                    ..
+                }) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+                ended => return ended,
+            }
+        }
     });
-    while !app.gate().snapshot().1 {
+    while !app.pool().is_paused() {
         assert!(Instant::now() < deadline, "no restore began");
+        assert!(!thread.is_finished(), "the pass was not stopped");
         std::thread::yield_now();
     }
     // The restore waits for the file in hand.
-    go.store(true, Ordering::SeqCst);
-    let refused = joined("the restore", restore, deadline);
+    go.0.store(true, Ordering::SeqCst);
+    let ended = joined("the restore", thread, deadline);
+    common::wait_for_fingerprints(app);
+    ended
+}
+
+/// How many Present albums have tracks the library database holds no
+/// fingerprint for, and how many albums there are.
+fn unfingerprinted(app: &App) -> (i64, i64) {
+    let conn = musaic_db::open_connection(app.db_path()).unwrap();
+    conn.query_row(
+        "SELECT COALESCE(SUM(track_count >
+                    (SELECT COUNT(*) FROM track_fingerprints f WHERE f.album_id = a.id)), 0),
+                COUNT(*) FROM albums a WHERE missing_since IS NULL",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .unwrap()
+}
+
+/// The fingerprinting a restore stops goes on when the restore is refused.
+#[test]
+fn a_refused_restore_lets_the_fingerprinting_go_on() {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let (app, _scratch, go) = fingerprinting();
+    let made = snapshot(&app, deadline);
+    let held = musaic_db::open_connection(app.db_path()).unwrap();
+    let refused = restore_and_finish(&app, &go, deadline, move |app| {
+        app.ops().database().restore_snapshot(&made).map(drop)
+    });
     assert!(matches!(
         refused,
         Err(OpError::Busy {
@@ -301,6 +371,128 @@ fn a_refused_restore_lets_the_fingerprinting_go_on() {
             ..
         })
     ));
-    common::wait_for_fingerprints(&app);
+    assert_eq!(unfingerprinted(&app).0, 0);
     drop(held);
+}
+
+/// And when another program is what has the database open.
+#[test]
+fn a_restore_refused_for_another_program_lets_the_fingerprinting_go_on() {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let (app, _scratch, go) = fingerprinting();
+    let made = snapshot(&app, deadline);
+    let foreign = rusqlite::Connection::open(app.db_path()).unwrap();
+    let albums = |c: &rusqlite::Connection| -> i64 {
+        c.query_row("SELECT COUNT(*) FROM albums", [], |r| r.get(0))
+            .unwrap()
+    };
+    let before = albums(&foreign);
+    let name = made.clone();
+    let refused = restore_and_finish(&app, &go, deadline, move |app| {
+        app.ops().database().restore_snapshot(&name).map(drop)
+    });
+    match refused {
+        Err(OpError::Busy { reason, message }) => {
+            assert_eq!(reason, Busy::DatabaseInUse);
+            assert_eq!(message, Busy::DatabaseInUse.detail());
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(unfingerprinted(&app), (0, before));
+    assert_eq!(albums(&foreign), before);
+
+    drop(foreign);
+    drop(hold_restore(&app));
+    app.ops().database().restore_snapshot(&made).unwrap();
+}
+
+/// What is not a backup, or not there, is rejected, and the pass that was
+/// stopped for it runs again.
+#[test]
+fn a_rejected_restore_lets_the_fingerprinting_go_on() {
+    type Attempt = fn(&App) -> Result<(), OpError>;
+    let attempts: [(&str, Attempt); 4] = [
+        ("not a database", |app| {
+            let file = app.config_dir().join("letter.txt");
+            std::fs::write(&file, "Dear collector, this is no database.").unwrap();
+            app.ops().database().restore_from(&file).map(drop)
+        }),
+        ("of a newer build", |app| {
+            let file = app.config_dir().join("newer.db");
+            let _ = std::fs::remove_file(&file);
+            let conn = rusqlite::Connection::open(&file).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE albums (x); CREATE TABLE libraries (x);
+                 CREATE TABLE schema_version (version); INSERT INTO schema_version VALUES (9999)",
+            )
+            .unwrap();
+            drop(conn);
+            app.ops().database().restore_from(&file).map(drop)
+        }),
+        ("not to be upgraded", |app| {
+            let file = app.config_dir().join("older.db");
+            let _ = std::fs::remove_file(&file);
+            let conn = rusqlite::Connection::open(&file).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE albums (x); CREATE TABLE libraries (x);
+                 CREATE TABLE schema_version (version); INSERT INTO schema_version VALUES (20)",
+            )
+            .unwrap();
+            drop(conn);
+            app.ops().database().restore_from(&file).map(drop)
+        }),
+        ("no such snapshot", |app| {
+            let name = "library-20300101-000000Z-v31.db";
+            app.ops().database().restore_snapshot(name).map(drop)
+        }),
+    ];
+    for (what, attempt) in attempts {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let (app, _scratch, go) = fingerprinting();
+        let rejected = restore_and_finish(&app, &go, deadline, attempt);
+        assert!(
+            matches!(rejected, Err(OpError::Rejected { .. })),
+            "{what}: {rejected:?}"
+        );
+        let (left, albums) = unfingerprinted(&app);
+        assert!(left == 0 && albums > 2, "{what}: {left} of {albums}");
+    }
+}
+
+/// After a restore the pass is over the restored database's albums, here ones
+/// the replaced database no longer had.
+#[test]
+fn a_restore_lets_the_fingerprinting_go_on_in_the_restored_database() {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let (app, _scratch, go) = fingerprinting();
+    let made = snapshot(&app, deadline);
+    let albums = unfingerprinted(&app).1;
+    musaic_db::open_connection(app.db_path())
+        .unwrap()
+        .execute("UPDATE albums SET missing_since = 't'", [])
+        .unwrap();
+    restore_and_finish(&app, &go, deadline, move |app| {
+        app.ops().database().restore_snapshot(&made).map(drop)
+    })
+    .unwrap();
+    assert!(albums > 2);
+    assert_eq!(unfingerprinted(&app), (0, albums));
+}
+
+/// Also when the pass had finished before: the older database that comes back
+/// has not what it stored.
+#[test]
+fn a_restore_fingerprints_what_the_restored_database_lacks() {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let (app, _scratch, go) = fingerprinting();
+    let made = snapshot(&app, deadline);
+    go.0.store(true, Ordering::SeqCst);
+    common::wait_for_fingerprints(&app);
+    let (left, albums) = unfingerprinted(&app);
+    assert_eq!(left, 0);
+    drop(hold_restore(&app));
+    app.ops().database().restore_snapshot(&made).unwrap();
+    // Asked for before the restore answered, so this is not the first pass's end.
+    common::wait_for_fingerprints(&app);
+    assert_eq!(unfingerprinted(&app), (0, albums));
 }

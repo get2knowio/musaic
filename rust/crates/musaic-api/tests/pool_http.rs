@@ -416,7 +416,8 @@ async fn a_new_scan_stops_the_pass_in_flight_then_warms() {
 
 // Pool work never holds the restore gate (see state.rs). A
 // restore is not refused while a pass runs; it stops the pass (cancelled,
-// thread gone) before swapping the file, and does not restart it.
+// thread gone) before swapping the file. Once it is over a new pass works on the
+// restored database (the Python app left the pool stopped until the next scan).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_restore_stops_the_pool_instead_of_waiting_for_it() {
     let sb = Sandbox::new();
@@ -443,10 +444,13 @@ async fn a_restore_stops_the_pool_instead_of_waiting_for_it() {
     )
     .await;
     assert_eq!(r.status, 200, "{}", r.text());
-    assert_eq!(st.pool().state().status, PoolStatus::Cancelled);
-    assert!(!st.pool().is_running());
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert_eq!(park.entered.load(Ordering::SeqCst), 1, "not restarted");
+    // The first pass is still parked unless it was stopped.
+    eventually("another pass parked", || {
+        park.entered.load(Ordering::SeqCst) == 2
+    })
+    .await;
+    assert_eq!(st.pool().state().status, PoolStatus::Running);
+    st.shutdown();
 }
 
 // main.py:76-84: shutdown stops the pool and returns once its thread is
