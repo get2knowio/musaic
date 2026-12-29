@@ -281,13 +281,23 @@ the SSE relay). Callers never call those directly.
   the two never wait for each other. If one is still open then, the restore is refused on
   every platform (`RestoreError::InUse`, `Busy` with the reason `DatabaseInUse`) with nothing
   changed: a connection whose close is under way while the files are swapped would remove the
-  restored database's WAL by its name. So no connection is held over a network request without
+  restored database's WAL by its name. Another program's connection is not counted: once ours
+  are closed, the last one takes the live file out of WAL mode, which SQLite allows only to
+  the sole user of a file, and after 2 seconds of being refused that the restore is refused in
+  the same way (`held_elsewhere` in `musaic-db/src/backup.rs`). A leftover WAL nobody holds is
+  folded into the file by the same step, so what is set aside is whole, in rollback-journal
+  mode. So no connection is held over a network request without
   the work guard, unless a restore suspends its thread. An open's wait
   comes last in every lock order and can be made with any lock held: the replacing thread
   takes no lock while it lasts, and it ends before the restore does. A connection is not kept
   over a wait for `App::db_gate`, which is another matter: a restore holds it until its
   follow-up is done, which takes the consent locks, so it is never waited for with one of
   those held either.
+- A restore pauses the fingerprint pool (`FingerprintPool::pause`, held by
+  `musaic-services/src/db_admin.rs` `restore_with`), so a pass it cut short runs again however
+  the restore ends. One that succeeded also asks for a pass (`after_restore` in
+  `musaic-app/src/ops/database.rs`), since the restored database can lack fingerprints the
+  replaced one had. It starts once the file lock is released, on a connection of its own.
 - `ScanResearchChanged(scan_id)` is the same kind of report for the research after a scan
   (spec 019): no rerun subscriber, and the dispatcher does not subscribe to it. The
   dispatcher (`musaic-app/src/research_after_scan/dispatch.rs`) is woken by other events,

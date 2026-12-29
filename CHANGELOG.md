@@ -172,6 +172,12 @@ Security.
   offline no longer counts them as not checked. A cover request that failed or was discarded,
   and a lookup that only confirmed the match an album had, are now followed by the checks they
   concern within seconds instead of up to an hour.
+- A database restore is now also refused, with nothing changed, while another program (a
+  database browser, say) is using the library database. Before, that program closing it at
+  the wrong moment could lose what was written right after the restore.
+- Fingerprinting that a database restore interrupts goes on by itself, whether the restore
+  succeeds or is refused, and a restored database gets the fingerprints it lacks. It used to
+  wait for the next scan.
 - The Library search no longer loses letters typed faster than a large collection could be
   filtered: the field keeps what you typed and the list follows.
 - A full rescan of a library folder that went away could mark every album Missing; such a

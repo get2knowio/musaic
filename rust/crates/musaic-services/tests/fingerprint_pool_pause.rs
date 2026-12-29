@@ -57,3 +57,17 @@ fn a_pause_with_nothing_asked_for_starts_nothing() {
     pool.join();
     assert_eq!(opened.load(Ordering::SeqCst), 1);
 }
+
+/// A pause that ends after the pool was closed starts nothing any more.
+#[test]
+fn a_closed_pool_starts_nothing() {
+    let pool = FingerprintPool::new();
+    let opened = Arc::new(AtomicUsize::new(0));
+    let paused = pool.pause();
+    pool.warm_library("/lib", deps(Arc::clone(&opened)));
+    assert!(pool.close_within(std::time::Duration::from_secs(1)));
+    drop(paused);
+    pool.warm_library("/lib", deps(Arc::clone(&opened)));
+    pool.join();
+    assert_eq!(opened.load(Ordering::SeqCst), 0);
+}

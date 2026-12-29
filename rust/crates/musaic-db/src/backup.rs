@@ -18,8 +18,9 @@
 //!
 //! Differences from the Python app, all deliberate:
 //!
-//! * restore takes the live [`Db`] by value and closes it (checkpointing the
-//!   WAL) before moving files, so the aside copy is complete on its own. The
+//! * restore takes the live [`Db`] by value, folds its WAL and closes it
+//!   before moving files, so the aside copy is complete on its own (and in
+//!   rollback-journal mode, as a backup is; opening it as a library sets WAL). The
 //!   Python app moves the files under open connections; here a restore waits
 //!   for them to close, and is refused if one does not (`file.rs`).
 //! * a second restore in the same second gets names of its own for what it
@@ -420,8 +421,9 @@ impl std::fmt::Debug for RestoreFailed {
 ///
 /// Order: validate (nothing touched on failure) -> wait for every other
 /// connection to close (nothing touched, and [`RestoreError::InUse`], when one
-/// stays open) -> checkpoint and close the live connection -> move `library.db`, `-wal`, `-shm` aside -> copy the
-/// upload in -> open it (migrating an older file to [`SCHEMA_VERSION`]). A failure after the move puts
+/// stays open, one of another program's included) -> fold the WAL into the live
+/// file, take it out of WAL mode and close it -> move `library.db` (and a `-wal`
+/// or `-shm`, were there one) aside -> copy the upload in -> open it (migrating an older file to [`SCHEMA_VERSION`]). A failure after the move puts
 /// the previous files back and reopens them.
 ///
 /// No extra copy is taken for the migration of an older upload, because the
@@ -502,9 +504,28 @@ fn restore_from_with(
             db: Some(db),
         }));
     }
-    if let Err(error) = close_checkpointed(db) {
-        let db = Db::open(&live).ok().map(|(d, _)| d);
-        return Err(Box::new(RestoreFailed { error, db }));
+    // Another program's connection is in no count of ours.
+    match held_elsewhere(&db, wait.min(FOREIGN_BUDGET)) {
+        Ok(false) => {}
+        Ok(true) => {
+            return Err(Box::new(RestoreFailed {
+                error: RestoreError::InUse,
+                db: Some(db),
+            }));
+        }
+        Err(e) => {
+            drop(db);
+            return Err(Box::new(RestoreFailed {
+                error: e.into(),
+                db: Db::open(&live).ok().map(|(d, _)| d),
+            }));
+        }
+    }
+    if let Err((_, e)) = db.conn.close() {
+        return Err(Box::new(RestoreFailed {
+            error: e.into(),
+            db: Db::open(&live).ok().map(|(d, _)| d),
+        }));
     }
 
     let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
@@ -516,7 +537,7 @@ fn restore_from_with(
         for ext in ["", "-wal", "-shm"] {
             let src = PathBuf::from(format!("{}{ext}", live.display()));
             let dst = aside.path(ext);
-            // Closed as it should be, the database left no WAL to move.
+            // Out of WAL mode and closed, the database left none to move.
             match rename_when_free(&src, &dst) {
                 Ok(()) => moved.push((src, dst)),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => aside.release(&moved),
@@ -842,6 +863,141 @@ mod replacement_tests {
         assert_eq!(count(&Connection::open(&info.aside_paths[0]).unwrap()), 2);
     }
 
+    /// The same for a connection we did not make and do not count: another
+    /// program's. It reads nothing now, and has nothing to say but its lock.
+    #[test]
+    fn a_restore_with_the_database_open_in_another_program_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.db");
+        let (db, _) = Db::open_or_create(&path).unwrap();
+        let kept = tempfile::tempdir().unwrap();
+        let copy = make_backup_in(&db, kept.path(), "20300101-000000Z").unwrap();
+        let tag = "20300102-000000Z";
+        db.connection()
+            .execute_batch("CREATE TABLE only_before (x)")
+            .unwrap();
+        let foreign = Connection::open(&path).unwrap();
+        assert!(has_only_before(&foreign));
+        let before = names_in(dir.path());
+
+        let wait = Duration::from_millis(20);
+        let failed = restore_from_with(db, &copy, tag, UNIX_EPOCH, wait, &|| {
+            panic!("the file was moved")
+        })
+        .err()
+        .expect("refused");
+        assert!(matches!(failed.error, RestoreError::InUse), "{failed:?}");
+        assert_eq!(names_in(dir.path()), before);
+        let db = failed.db.expect("still open");
+        let mode = |conn: &Connection| -> String {
+            conn.query_row("PRAGMA journal_mode", [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(mode(db.connection()), "wal");
+        // Both go on: what one writes the other reads.
+        foreign
+            .execute_batch("INSERT INTO only_before VALUES (1)")
+            .unwrap();
+        let rows = |conn: &Connection| -> i64 {
+            conn.query_row("SELECT COUNT(*) FROM only_before", [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(rows(db.connection()), 1);
+        assert!(!has_only_before(&Connection::open(&copy).unwrap()));
+
+        drop(foreign);
+        let (db, info) = restore_from(db, &copy, tag, UNIX_EPOCH).unwrap();
+        assert!(!has_only_before(db.connection()));
+        assert_eq!(mode(db.connection()), "wal");
+        assert_eq!(info.aside_paths.len(), 1);
+        assert_eq!(rows(&Connection::open(&info.aside_paths[0]).unwrap()), 1);
+    }
+
+    /// Another program that is done in a moment is waited for.
+    #[test]
+    fn another_program_is_waited_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.db");
+        let (db, _) = Db::open_or_create(&path).unwrap();
+        let foreign = Connection::open(&path).unwrap();
+        assert!(!has_only_before(&foreign));
+        assert!(held_elsewhere(&db, Duration::ZERO).unwrap());
+        let closing = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(200));
+                closing.store(true, std::sync::atomic::Ordering::SeqCst);
+                drop(foreign);
+            });
+            assert!(!held_elsewhere(&db, LONG).unwrap());
+            assert!(closing.load(std::sync::atomic::Ordering::SeqCst));
+        });
+    }
+
+    /// A program that opens the database once it was found free, and closes it
+    /// after the restore, takes nothing of the restored one with it. Windows
+    /// does not move a file that is open.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_opens_the_database_late_removes_no_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.db");
+        let (db, _) = Db::open_or_create(&path).unwrap();
+        let copy = make_backup_in(&db, dir.path(), "20300101-000000Z").unwrap();
+        assert!(!held_elsewhere(&db, Duration::ZERO).unwrap());
+        let foreign = Connection::open(&path).unwrap();
+        assert!(!has_only_before(&foreign));
+        let (db, _) = restore_from(db, &copy, "20300102-000000Z", UNIX_EPOCH).unwrap();
+        db.connection()
+            .execute_batch("CREATE TABLE only_before (x)")
+            .unwrap();
+        drop(foreign);
+        assert!(dir.path().join("library.db-wal").exists());
+        assert!(has_only_before(&open_connection(&path).unwrap()));
+    }
+
+    /// A WAL that a crash left, which nobody holds, refuses nothing, and what
+    /// was committed to it is in the copy that is set aside.
+    /// Copies the files of an open database, which Windows can refuse.
+    #[cfg(unix)]
+    #[test]
+    fn a_leftover_journal_is_folded_into_what_is_set_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.db");
+        let crashed = tempfile::tempdir().unwrap();
+        let at = crashed.path().join("library.db");
+        let copy = {
+            let (db, _) = Db::open_or_create(&at).unwrap();
+            let copy = make_backup_in(&db, dir.path(), "20300101-000000Z").unwrap();
+            // The files as they are while it is written to, all in the WAL.
+            db.connection()
+                .execute_batch(
+                    "PRAGMA wal_checkpoint(TRUNCATE); PRAGMA wal_autocheckpoint = 0;
+                     CREATE TABLE only_before (x); INSERT INTO only_before VALUES (1), (2)",
+                )
+                .unwrap();
+            for ext in ["", "-wal"] {
+                let name = format!("library.db{ext}");
+                std::fs::copy(crashed.path().join(&name), dir.path().join(&name)).unwrap();
+            }
+            copy
+        };
+        // The main file alone has none of it.
+        let alone = dir.path().join("alone.db");
+        std::fs::copy(&path, &alone).unwrap();
+        assert!(!has_only_before(&Connection::open(&alone).unwrap()));
+
+        let (db, _) = Db::open(&path).unwrap();
+        let (db, info) = restore_from(db, &copy, "20300102-000000Z", UNIX_EPOCH).unwrap();
+        assert!(!has_only_before(db.connection()));
+        assert_eq!(info.aside_paths.len(), 1, "{:?}", info.aside_paths);
+        let aside = Connection::open(&info.aside_paths[0]).unwrap();
+        let rows: i64 = aside
+            .query_row("SELECT COUNT(*) FROM only_before", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 2);
+    }
+
     fn has_only_before(conn: &Connection) -> bool {
         conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'only_before')",
@@ -1005,6 +1161,59 @@ fn close_checkpointed(db: Db) -> Result<(), RestoreError> {
         conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
     }
     conn.close().map_err(|(_, e)| RestoreError::from(e))
+}
+
+/// How long a restore waits for another program to close the database. Shorter
+/// than the wait for our own connections: a program that has it open keeps it
+/// open, and every open of ours waits meanwhile.
+const FOREIGN_BUDGET: Duration = Duration::from_secs(2);
+const FOREIGN_STEP: Duration = Duration::from_millis(50);
+
+/// Whether anything but `db` has the live database open after `wait`, another
+/// program included. The caller has seen every other connection of ours close.
+///
+/// Asked of SQLite's own locks, by leaving WAL mode: that needs the whole file
+/// to itself, and every connection that has read a WAL database holds a shared
+/// lock on it until it closes. A `-wal` file says less, since a crash leaves one
+/// that nobody holds; [`Db::open`] has read that one already, and it is folded
+/// here. When the answer is `true` nothing was written. When it is `false` the
+/// main file is the whole database, with no WAL beside it. A program that
+/// opens it from now on finds a rollback-journal database, so when it closes it
+/// has no WAL to remove by name.
+///
+/// Not seen: a program that opened the file and has never read from it, which
+/// holds no lock.
+fn held_elsewhere(db: &Db, wait: Duration) -> rusqlite::Result<bool> {
+    let conn = db.connection();
+    // The wait is this loop's: SQLite asks for that lock once only.
+    conn.busy_timeout(Duration::ZERO)?;
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        match leave_wal(conn) {
+            Ok(true) => return Ok(false),
+            Ok(false) => {}
+            Err(e)
+                if matches!(
+                    e.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+                ) => {}
+            Err(e) => return Err(e),
+        }
+        if std::time::Instant::now() >= deadline {
+            conn.busy_timeout(crate::BUSY_TIMEOUT)?;
+            return Ok(true);
+        }
+        std::thread::sleep(FOREIGN_STEP);
+    }
+}
+
+/// Whether the file is in rollback-journal mode now. The answer to the change
+/// is the connection's; only after a read is it what the file says.
+fn leave_wal(conn: &Connection) -> rusqlite::Result<bool> {
+    let mode = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, String>(0));
+    mode("PRAGMA journal_mode = DELETE")?;
+    conn.query_row("SELECT COUNT(*) FROM sqlite_master", [], |_| Ok(()))?;
+    Ok(mode("PRAGMA journal_mode")?.eq_ignore_ascii_case("delete"))
 }
 
 /// Drop the restored file, once it is at `live`, and the WAL/SHM made for it.

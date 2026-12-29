@@ -245,7 +245,8 @@ fn apply_patch_into(
 /// the pass in flight, then `warm_library`, as after a scan) so fingerprints
 /// stored without a key get their lookups now instead of after the next
 /// scan. Nothing happens without a configured library. The PATCH holds the
-/// restore gate meanwhile, so no restore can be stopping the pool. `deps`
+/// restore gate meanwhile, so no restore can be stopping the pool. A restore
+/// that succeeded asks for the same, while it still has the pool paused. `deps`
 /// is called after the pass in flight has stopped.
 pub fn kick_fingerprint_pool(
     pool: &FingerprintPool,

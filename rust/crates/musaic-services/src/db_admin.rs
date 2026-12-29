@@ -106,8 +106,10 @@ pub struct BackgroundWork<'a> {
 
 /// The restore sequence, run while the caller holds the
 /// [`crate::gate::RestoreGuard`]: the fingerprint pool never
-/// holds the gate, so it is stopped (between two files) before the file is
-/// swapped; nor does the background check sweep, so it is suspended (its
+/// holds the gate, so it is paused (its pass ends between two files) until
+/// everything here is over, however it ends. A pass that was cut short then runs
+/// again, and so does one that `after` asked for; it opens the database anew.
+/// Nor does the background check sweep, so it is suspended (its
 /// batch in progress ends and its connection closes) until the restore
 /// returns, then plans again on the restored database; then the test hook; then the file lock for writing, the
 /// database, the time, `swap` (restore from an upload or a snapshot), and
@@ -115,7 +117,8 @@ pub struct BackgroundWork<'a> {
 /// held (the secret scrub, the resolver memo). `swap` waits for the
 /// connections this does not close, those of short reads, and is refused if
 /// one stays open. A refused restore converts into the host's error type
-/// ([`RestoreError`], a 400 for HTTP, or a 409 while the database is in use).
+/// ([`RestoreError`], a 400 for HTTP, or a 409 while the database is in use,
+/// also by another program).
 pub fn restore_with(
     background: BackgroundWork<'_>,
     on_restore: Option<&(dyn Fn() + Send + Sync)>,
@@ -125,7 +128,8 @@ pub fn restore_with(
     swap: impl FnOnce(Db, &str, SystemTime) -> Result<(Db, RestoreInfo), Box<RestoreFailed>>,
     after: impl FnOnce(&Db),
 ) -> Result<RestoreInfo, OpError> {
-    background.pool.stop();
+    // Dropped last: the file lock and the connection are gone by then.
+    let _pool = background.pool.pause();
     let _sweep = background.sweeper.suspend();
     if let Some(h) = on_restore {
         h();

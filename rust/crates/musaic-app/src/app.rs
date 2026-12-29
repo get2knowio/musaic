@@ -11,11 +11,10 @@
 //! would refuse every restore until it ends. Instead a restore, once it
 //! holds the [`musaic_services::gate::RestoreGuard`], stops the pool
 //! ([`FingerprintPool::stop`] returns after the pool thread has exited,
-//! between two files) before it touches the database, and the pool is not
-//! restarted afterwards (the Python app restarts it only after a scan). A new
-//! pass can only start from a scan, which needs a
-//! [`musaic_services::gate::WorkGuard`] and is
-//! therefore refused while the restore runs.
+//! between two files) before it touches the database and keeps it paused
+//! ([`FingerprintPool::pause`]) until it is over, however it ends: a pass that
+//! was cut short runs again, and one runs over a restored database in any case
+//! (the Python app restarts the pool only after a scan).
 //!
 //! The check sweep (`musaic_services::check_sweep`) is the same: it takes
 //! no work guard (a quit does not ask about it, a restore is not refused
@@ -1358,7 +1357,7 @@ impl App {
                 ),
             );
         }
-        let pool_stopped = self.0.pool.stop_within(self.0.shutdown_pool_wait);
+        let pool_stopped = self.0.pool.close_within(self.0.shutdown_pool_wait);
         if !pool_stopped {
             self.0.log.warn(
                 SHUTDOWN_TARGET,
