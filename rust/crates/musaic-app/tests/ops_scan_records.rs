@@ -782,6 +782,7 @@ fn the_summary_and_the_records_carry_the_research_after_each_scan() {
         assert_eq!(summary(&app).research.unwrap().reason, Some(reason));
     }
     for waiting in [
+        Waiting::ChecksRunning,
         Waiting::ChecksIncomplete,
         Waiting::LookingUp,
         Waiting::LookupsIncomplete,

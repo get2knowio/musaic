@@ -78,8 +78,9 @@ stored!(
 stored!(
     /// What an owed row waits for, where that is worth saying.
     Waiting {
-        /// A check could not finish, or has still to look at a new album
-        /// again.
+        /// A check is running, or has still to run, on a new album.
+        ChecksRunning = "checks_running",
+        /// A check failed on a new album, or could not look at it.
         ChecksIncomplete = "checks_incomplete",
         LookingUp = "looking_up",
         LookupsIncomplete = "lookups_incomplete",

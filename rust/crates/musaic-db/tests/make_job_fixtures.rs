@@ -1135,3 +1135,139 @@ fn make_v30_cover_fixture() {
     .unwrap();
     save(&conn, "v30-rules.db");
 }
+
+/// `v31-dispatches.db`: a v31 database for the upgrade that adds a waiting
+/// reason (v32): what became of the research owed for a scan in every state,
+/// every reason and every waiting reason, with each column filled somewhere,
+/// one album a scan listed as new, a batch that names its scan, and what
+/// refers to the same scans (a run of the release rule and one of the cover
+/// rule).
+#[test]
+#[ignore = "regenerates rust/testdata/db/v31-dispatches.db; only while the build's schema is v31"]
+fn make_v31_dispatches_fixture() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = fresh_v16(&dir.path().join("v31.db"));
+    musaic_db::migrate::upgrade_to(&mut conn, 31).unwrap();
+    conn.execute(
+        "INSERT OR IGNORE INTO libraries(path, scanned_at) VALUES (?1, '2026-01-01T00:00:00Z')",
+        [LIBRARY],
+    )
+    .unwrap();
+    let epoch: String = conn
+        .query_row("SELECT epoch FROM library_epoch", [], |r| r.get(0))
+        .unwrap();
+    for n in 1..=2 {
+        let dir_name = format!("Synthetic Artist - Album {n} [FLAC]");
+        conn.execute(
+            "INSERT INTO albums(id, library_path, path, dir_name, title, artist, track_count)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'Synthetic Artist', 2)",
+            params![
+                format!("a10000000000000{n}"),
+                LIBRARY,
+                format!("{LIBRARY}/{dir_name}"),
+                dir_name,
+                format!("Album {n}"),
+            ],
+        )
+        .unwrap();
+    }
+    // (scan, state, reason, waiting reason)
+    let dispatches: [(&str, &str, Option<&str>, Option<&str>); 10] = [
+        ("scan-waits-nothing", "owed", None, None),
+        ("scan-waits-checks", "owed", None, Some("checks_incomplete")),
+        ("scan-waits-looking", "owed", None, Some("looking_up")),
+        (
+            "scan-waits-lookups",
+            "owed",
+            None,
+            Some("lookups_incomplete"),
+        ),
+        ("scan-done", "done", None, None),
+        ("scan-off", "skipped", Some("off"), None),
+        ("scan-paused", "skipped", Some("paused"), None),
+        ("scan-assistant", "skipped", Some("assistant_scan"), None),
+        ("scan-gone", "skipped", Some("scan_gone"), None),
+        ("scan-lapsed", "skipped", Some("consent_lapsed"), None),
+    ];
+    for (i, (scan, state, reason, waiting)) in dispatches.into_iter().enumerate() {
+        let n = i as i64 + 1;
+        conn.execute(
+            "INSERT INTO scan_commits(seq, id, library_path, library_epoch, committed_at,
+                 first_scan, album_count, new_count, changed_count, returned_count,
+                 missing_count, last_check_run_id, origin)
+             VALUES (?1, ?2, ?3, ?4, '2026-01-02T00:00:00Z', 0, 2, 1, 0, 0, 0, 0, ?5)",
+            params![
+                n,
+                scan,
+                LIBRARY,
+                epoch,
+                if reason == Some("assistant_scan") {
+                    "assistant"
+                } else {
+                    "desktop"
+                },
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO scan_commit_albums(scan_id, album_id, kind)
+             VALUES (?1, 'a100000000000001', 'new')",
+            [scan],
+        )
+        .unwrap();
+        let done = state == "done";
+        let counts = |k: i64| if done { k } else { 0 };
+        conn.execute(
+            "INSERT INTO scan_dispatches(scan_id, state, consent_id, batch_id, queued,
+                 left_out_already_asked, left_out_awaiting, left_out_settled, left_out_missing,
+                 left_out_held, left_out_not_askable, reason, waiting_reason, updated_at,
+                 lookup_failures)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            params![
+                scan,
+                state,
+                (state != "skipped" || reason == Some("consent_lapsed"))
+                    .then_some("synthetic-consent"),
+                done.then_some("batch-after-scan"),
+                counts(7),
+                counts(1),
+                counts(2),
+                counts(3),
+                counts(4),
+                counts(5),
+                counts(6),
+                reason,
+                waiting,
+                format!("2026-01-02T00:00:{n:02}Z"),
+                (waiting == Some("lookups_incomplete"))
+                    .then_some(r#"{"a100000000000001":["synthetic-digest",2]}"#),
+            ],
+        )
+        .unwrap();
+    }
+    conn.execute(
+        "INSERT INTO work_batches(id, library_epoch, check_id, started_at, finished_at, origin,
+             scan_id)
+         VALUES ('batch-after-scan', ?1, '', 1000, 2000, 'research_all', 'scan-done')",
+        [&epoch],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO automation_runs(id, kind, scan_id, consent_id, rule_id, library_path,
+             library_epoch, state, created_at, updated_at, ended_at)
+         VALUES ('run-release', 'scan', 'scan-done', 'synthetic-consent',
+             'confirm-unique-release', ?1, ?2, 'done', '2026-01-02T00:00:00Z',
+             '2026-01-02T00:00:00Z', '2026-01-02T00:00:00Z')",
+        params![LIBRARY, epoch],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO cover_runs(id, kind, scan_id, consent_id, library_path, library_epoch,
+             state, created_at, updated_at)
+         VALUES ('run-cover', 'scan', 'scan-done', 'synthetic-consent', ?1, ?2,
+             'awaiting_approval', '2026-01-02T00:00:00Z', '2026-01-02T00:00:00Z')",
+        params![LIBRARY, epoch],
+    )
+    .unwrap();
+    save(&conn, "v31-dispatches.db");
+}

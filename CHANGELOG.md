@@ -99,7 +99,13 @@ Security.
   with `musaic-cli setup --skill`.
 - A request is called queued, or waiting for you to ask your assistant, and no longer "in
   progress" until an assistant holds it.
-- The database schema is now version 27 (the time each assistant last listened).
+- The database schema is now version 32. An older library is copied first and upgraded in
+  place; nothing stored is lost. An older Musaic does not open an upgraded library.
+- The automatic checks take about half the time to find that nothing has changed (0.15 s
+  instead of 0.3 s on 10,000 albums). No check runs again because of the upgrade.
+- Activity tells research that waits for checks still to run ("some checks have not
+  finished") from research held back because a check failed or could not look at an album
+  ("some checks could not finish").
 - **Fixing one album goes through the preview.** The album panel's corrections, "Use
   MusicBrainz cover", an uploaded or linked cover, renaming files to your template, and the
   Review buttons for missing covers, unsynced tags and track gaps open the changes dialog;

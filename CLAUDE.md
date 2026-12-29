@@ -34,7 +34,7 @@ docs/                    design notes (desktop.md: the shell, packaging, quittin
 |---|---|
 | `musaic-core` | Shared primitives: album ids (first 16 hex chars of the SHA-1 of the album's resolved path), config (`config.json`, config dir), the album-field accessors, Python-compatible string helpers the stored data depends on |
 | `musaic-log` | Small logging facade for the lower crates; `musaic-app` installs the sink that writes `server.log` |
-| `musaic-db` | Opens, creates and migrates the SQLite database (schema v31; a v16 file from the Python app is backed up, then migrated; a v17+ file is first copied to a snapshot at startup, `musaic-services/src/startup.rs`; v24 folds the old job table into the delegated-work store, keeping each old job as a `research_history` row; v25 marks a match the collector approved, `albums.mb_anchor_chosen`; v26 adds what each album's last lookup found (`local_attempts.rs`), a batch's origin and the digest a request was made from; v27 adds when a pairing last listened, `last_listened_at`; v28 adds what each committed scan found, `scan_commits.rs`, and which albums a check run could not look at; v29 adds where a scan was started from, what each scan with new albums still owes research or why nothing was sent, `scan_dispatches.rs`, a batch's scan and the digest a question was asked from; v30 adds who confirmed an album's release, `release_confirmations.rs`, and the automation rule's runs and each album's decision, `automation_runs.rs`; v31 adds the cover rule's runs and each listed album, `cover_runs.rs`); the albums "Research all" reads (`research_scope.rs`); all SQL for albums, findings, check inputs, fingerprints, tags, backups and snapshots, delegated work and its batches (`delegated_work.rs`, `work_batches`), the one consistent read behind Review (`review.rs`), and for folding the rows of a multi-disc set into one (`merge.rs`) |
+| `musaic-db` | Opens, creates and migrates the SQLite database (schema v32; a v16 file from the Python app is backed up, then migrated; a v17+ file is first copied to a snapshot at startup, `musaic-services/src/startup.rs`; v24 folds the old job table into the delegated-work store, keeping each old job as a `research_history` row; v25 marks a match the collector approved, `albums.mb_anchor_chosen`; v26 adds what each album's last lookup found (`local_attempts.rs`), a batch's origin and the digest a request was made from; v27 adds when a pairing last listened, `last_listened_at`; v28 adds what each committed scan found, `scan_commits.rs`, and which albums a check run could not look at; v29 adds where a scan was started from, what each scan with new albums still owes research or why nothing was sent, `scan_dispatches.rs`, a batch's scan and the digest a question was asked from; v30 adds who confirmed an album's release, `release_confirmations.rs`, and the automation rule's runs and each album's decision, `automation_runs.rs`; v31 adds the cover rule's runs and each listed album, `cover_runs.rs`; v32 adds the waiting reason `checks_running` to `scan_dispatches`); the albums "Research all" reads (`research_scope.rs`); all SQL for albums, findings, check inputs, fingerprints, tags, backups and snapshots, delegated work and its batches (`delegated_work.rs`, `work_batches`), the one consistent read behind Review (`review.rs`), and for folding the rows of a multi-disc set into one (`merge.rs`) |
 | `musaic-secrets` | API keys in the OS keyring (`keyring` crate), the one-time move of keys out of the settings table, the in-memory test store |
 | `musaic-scan` | Library scanner: finds album folders, parses `Artist - Album [FLAC]` names, reads FLAC metadata into album rows |
 | `musaic-tags` | FLAC mutation primitives: Vorbis comment writes, cover embed, `cover.jpg` sidecar, the per-file apply steps; adding a front picture to a track that has none without rewriting anything else (`add_picture.rs`) and the raw bytes before a track's audio (`lead.rs`); how a new file takes the place of a track, a cover file or the track-tag file, and how one takes a free name (`replace.rs`, also used by `musaic-fsops`) |
@@ -174,7 +174,7 @@ the synthetic library).
   `v16-empty.db`, `v16-synthetic-offline.db`, and `v20-jobs.db`, `v22-jobs.db`,
   `v23-jobs.db` (synthetic old job rows in every status and type, made by the ignored
   generator `musaic-db/tests/make_job_fixtures.rs`) and `v24-library.db` (written by a
-  v24 build, for the v25 migration), `v25-research.db` (for the v26 migration), `v26-pairings.db` (for the v27 migration), `v27-scans.db` (for the v28 migration), `v28-research.db` (for the v29 migration), `v29-matches.db` (for the v30 migration) and `v30-rules.db` (for the v31 migration); see `rust/testdata/db/README.md`.
+  v24 build, for the v25 migration), `v25-research.db` (for the v26 migration), `v26-pairings.db` (for the v27 migration), `v27-scans.db` (for the v28 migration), `v28-research.db` (for the v29 migration), `v29-matches.db` (for the v30 migration), `v30-rules.db` (for the v31 migration) and `v31-dispatches.db` (for the v32 migration); see `rust/testdata/db/README.md`.
 - **Private tier**: recorded third-party API answers and data derived from a real music
   library are not in this repository. Tests that need them look in
   `$MUSAIC_PRIVATE_TESTDATA` (or `../private-testdata` next to `rust/` when the variable
@@ -243,7 +243,7 @@ the SSE relay). Callers never call those directly.
   the outbox (`OutboxRow::cover_attempts`, `musaic-db/src/delegated_work.rs`), beside
   `AgentStateChanged(work)`, which wakes no sweep: it comes with every claim, renewal and
   progress report, and a sweep pass that finds nothing to do still reads the whole library
-  (about 0.24 s on 10,000 albums, `scripts/bench/store/README.md`). A new check input taken
+  (about 0.15 s on 10,000 albums, `scripts/bench/store/README.md`). A new check input taken
   from research needs its changes marked there.
 - `AlbumSaveChanged(save_id, album_id)` reports that an album save moved on (references
   only). Like `ChecksRerunFinished` it is a report: no rerun subscriber is registered for
@@ -317,8 +317,9 @@ the SSE relay). Callers never call those directly.
   `BulkBatchCompleted`, on every way out and before anything waits for the rerun it starts;
   after a crash the sweep of the next start does that work. It asks only once no check is
   behind on the scan's albums, by the recorded inputs. One that is behind is waited for,
-  shown as `checks_incomplete`, unless `checks_rest.rs` finds that nothing can still bring
-  the check to it. That observation of the running app only delays: what is sent is decided
+  shown as `checks_running`, unless `checks_rest.rs` finds that nothing can still bring
+  the check to it. `checks_incomplete` is said of a check that failed or could not look at an
+  album in the scan's recorded runs: only a retry ends that. That observation of the running app only delays: what is sent is decided
   from stored state. It writes no music file,
   approves nothing and contacts no assistant; offline it sends no request and waits.
 - `AlbumBatchChanged(batch_id)` is the same kind of report for a reviewed batch: at its

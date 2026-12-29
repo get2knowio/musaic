@@ -13,7 +13,8 @@ export const PAUSED_WORDS: Record<NonNullable<AfterScanStatus["pausedReason"]>, 
 };
 
 const WAITING_WORDS: Record<NonNullable<ScanResearch["waitingReason"]>, string> = {
-  checks_incomplete: "some checks have not finished",
+  checks_running: "some checks have not finished",
+  checks_incomplete: "some checks could not finish",
   looking_up: "looking the new albums up first",
   lookups_incomplete: "the lookups could not finish (offline, or a catalog service failed)",
 };
@@ -25,6 +26,11 @@ const SKIPPED_WORDS: Record<NonNullable<ScanResearch["reason"]>, string> = {
   scan_gone: "the library or database has changed since",
   consent_lapsed: "research after scans was turned off or paused",
 };
+
+/** `words[key]`, or nothing for a reason another version of the app wrote. */
+function wordsFor<K extends string>(words: Record<K, string>, key: K | undefined): string | undefined {
+  return key && Object.hasOwn(words, key) ? words[key] : undefined;
+}
 
 function leftOutText(left: ScanResearch["leftOut"]): string {
   if (!left) return "";
@@ -49,18 +55,18 @@ export function scanResearchText(r: ScanResearch | undefined | null): string | n
   if (!r || r.state === "none") return null;
   const queued = r.queued ?? 0;
   switch (r.state) {
-    case "owed":
-      return r.waitingReason
-        ? `Not sent to research yet: ${WAITING_WORDS[r.waitingReason]}.`
-        : "Not sent to research yet.";
+    case "owed": {
+      const why = wordsFor(WAITING_WORDS, r.waitingReason);
+      return `Not sent to research yet${why ? `: ${why}` : ""}.`;
+    }
     case "done":
       return queued > 0
         ? `${queued} sent to research after this scan.${leftOutText(r.leftOut)}`
         : `Nothing sent to research.${leftOutText(r.leftOut) || " No new album needed it."}`;
     case "skipped": {
-      const why = r.reason ? SKIPPED_WORDS[r.reason] : "";
-      if (queued > 0) return `${queued} sent to research after this scan; then ${why}.`;
-      return `Nothing sent to research: ${why}.`;
+      const why = wordsFor(SKIPPED_WORDS, r.reason);
+      if (queued > 0) return `${queued} sent to research after this scan${why ? `; then ${why}` : ""}.`;
+      return `Nothing sent to research${why ? `: ${why}` : ""}.`;
     }
   }
 }

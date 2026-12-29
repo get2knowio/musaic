@@ -350,7 +350,7 @@ fn nothing_is_asked_while_a_check_has_still_to_come() {
             assert_eq!(c.w.asked(), [""; 0], "{held_by:?}");
             assert!(!app.sweeper().is_busy(), "{held_by:?}: the sweep was idle");
             // It says what it waits for.
-            c.w.waiting(&scan, Waiting::ChecksIncomplete);
+            c.w.waiting(&scan, Waiting::ChecksRunning);
         }
 
         app.bus().publish(&Event::TrackFingerprinted {

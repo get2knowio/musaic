@@ -77,9 +77,8 @@ fn a_v30_library_gains_the_cover_tables() {
         matches!(opened, Opened::Migrated { from: 30, .. }),
         "{opened:?}"
     );
-    assert_eq!(SCHEMA_VERSION, 31);
     let c = db.connection();
-    assert_eq!(version(c), 31);
+    assert_eq!(version(c), SCHEMA_VERSION);
     assert_eq!(new_tables(c), 2);
     assert_eq!(rows(c, "SELECT COUNT(*) FROM cover_runs"), ["0"]);
     assert_eq!(rows(c, "SELECT COUNT(*) FROM cover_run_albums"), ["0"]);
@@ -108,7 +107,7 @@ fn nothing_else_changes_row_for_row() {
             .any(|t| t.starts_with("automation_decisions: ") && t.contains("would_confirm"))
     );
     let (db, _) = Db::open(&path).unwrap();
-    assert_eq!(version(db.connection()), 31);
+    assert_eq!(version(db.connection()), SCHEMA_VERSION);
     assert_eq!(dump(db.connection()), before);
 }
 

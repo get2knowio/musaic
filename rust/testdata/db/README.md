@@ -88,3 +88,14 @@ by the ignored generator `make_v30_cover_fixture` in
 `crates/musaic-db/tests/make_job_fixtures.rs` while the build's schema was v30.
 Frozen: the v31 upgrade tests copy it, and nothing may regenerate it now that
 the schema is past v30.
+
+`v31-dispatches.db` is a synthetic database at schema v31: two albums under the
+made-up library path and ten scan records, each with its `scan_dispatches` row:
+owed in every way v31 could wait (for nothing named, `checks_incomplete`,
+`looking_up`, `lookups_incomplete` with a recorded lookup failure), done with
+every count filled in, and skipped for each reason; also the batch of the
+finished one, and a run of the release rule and of the cover rule for the same
+scan. Made from `v16-empty.db` by the ignored generator
+`make_v31_dispatches_fixture` in `crates/musaic-db/tests/make_job_fixtures.rs`
+while the build's schema was v31. Frozen: the v32 upgrade tests copy it, and
+nothing may regenerate it now that the schema is past v31.

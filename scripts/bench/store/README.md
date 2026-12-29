@@ -115,9 +115,12 @@ MUSAIC_STORE_BENCH_WORK="$SCRATCH/work" cargo test --release -p musaic-store-ben
     --test sweep_idle_pass -- --ignored --nocapture
 ```
 
-As observed on 4 cores, release build, 25 runs after 3 warm-ups: a pass takes 244 ms
-(median; 263 ms at worst), nearly all of it processor time, of which computing what is stale
-is 233 ms and removing orphaned rows 11 ms. It takes no work guard; a restore waits for the
+As observed on 4 cores, release build, 25 runs after 3 warm-ups: a pass takes 144 ms
+(median; 150 to 212 ms at worst over three series), nearly all of it processor time.
+Computing the digests of the albums is about 105 ms of it, most of that reading the 120,000
+fingerprint rows and hashing them; comparing them with what each check recorded is about
+25 ms, and removing orphaned rows about 12 ms. Before the digests were computed without a
+key per album and check, a pass took 280 to 310 ms on the same machine. It takes no work guard; a restore waits for the
 connection it has open. The generated albums have one track each, so a real collection's
 rows are larger. That is why the sweep is not woken by changes no check reads, such as an
 assistant's progress reports.

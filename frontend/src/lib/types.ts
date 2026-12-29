@@ -1442,7 +1442,9 @@ export interface ListedScanRecord extends ScanRecordInfo {
  *  no new album, or is older than the feature. */
 export interface ScanResearch {
   state: "none" | "owed" | "done" | "skipped";
-  waitingReason?: "checks_incomplete" | "looking_up" | "lookups_incomplete";
+  /** `checks_running`: one is running or still to run. `checks_incomplete`: one
+   *  failed, or could not look at an album. */
+  waitingReason?: "checks_running" | "checks_incomplete" | "looking_up" | "lookups_incomplete";
   reason?: "off" | "paused" | "assistant_scan" | "scan_gone" | "consent_lapsed";
   /** Requests made. */
   queued?: number;

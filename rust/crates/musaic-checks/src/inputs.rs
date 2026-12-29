@@ -26,12 +26,13 @@
 //! **Stale** means: no row, a row with another digest, or a row older than
 //! the check's [`Check::refresh_after`].
 
-use std::collections::{BTreeMap, HashMap};
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::time::SystemTime;
 
-use musaic_db::check_inputs::{self, LIBRARY_ROW};
+use musaic_db::check_inputs::LIBRARY_ROW;
 use rusqlite::types::ValueRef;
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, Row};
 use sha2::{Digest, Sha256};
 
 use crate::base::{Check, CheckCtx, CheckEnv, CheckError, CheckScope, Granularity, ScopeKind};
@@ -40,19 +41,33 @@ use crate::base::{Check, CheckCtx, CheckEnv, CheckError, CheckScope, Granularity
 /// every check is rerun once.
 pub const INPUTS_VERSION: &str = "check-inputs/3";
 
-/// A SHA-256 over typed, length-prefixed fields (two different field
-/// sequences never feed the same bytes).
-struct Hasher(Sha256);
+/// A digest as it is stored: lower-case hex.
+type Hex = [u8; 64];
 
-impl Hasher {
-    fn new() -> Self {
-        Hasher(Sha256::new())
+fn hex(hash: Sha256) -> Hex {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = [0; 64];
+    for (pair, byte) in out.as_chunks_mut().0.iter_mut().zip(hash.finalize()) {
+        *pair = [byte >> 4, byte & 15].map(|digit| DIGITS[usize::from(digit)]);
     }
+    out
+}
 
+fn text(hex: &Hex) -> String {
+    hex.iter().map(|&b| char::from(b)).collect()
+}
+
+/// Typed, length-prefixed fields for a SHA-256 (two different field sequences
+/// never give the same bytes). They are gathered here and hashed together:
+/// one pass hashes hundreds of thousands of them, each a few bytes.
+#[derive(Default)]
+struct Fields(Vec<u8>);
+
+impl Fields {
     fn bytes(&mut self, tag: u8, b: &[u8]) {
-        self.0.update([tag]);
-        self.0.update((b.len() as u64).to_le_bytes());
-        self.0.update(b);
+        self.0.push(tag);
+        self.0.extend_from_slice(&(b.len() as u64).to_le_bytes());
+        self.0.extend_from_slice(b);
     }
 
     fn str(&mut self, s: &str) {
@@ -61,7 +76,7 @@ impl Hasher {
 
     fn value(&mut self, v: ValueRef<'_>) {
         match v {
-            ValueRef::Null => self.0.update(b"n"),
+            ValueRef::Null => self.0.push(b'n'),
             ValueRef::Integer(i) => self.bytes(b'i', &i.to_le_bytes()),
             ValueRef::Real(f) => self.bytes(b'r', &f.to_bits().to_le_bytes()),
             ValueRef::Text(t) => self.bytes(b't', t),
@@ -69,12 +84,10 @@ impl Hasher {
         }
     }
 
-    fn hex(self) -> String {
-        self.0
-            .finalize()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect()
+    /// Hash what was gathered and start over, keeping the memory.
+    fn hash_into(&mut self, hash: &mut Sha256) {
+        hash.update(&self.0);
+        self.0.clear();
     }
 }
 
@@ -85,35 +98,80 @@ impl Hasher {
 /// whole library once). Filling one in changes that album's digest.
 const SKIPPED_WHEN_NULL: [&str; 2] = ["track_discs_json", "tag_disc_total"];
 
-/// Fold every column of `row` (from `stmt`'s column `start` on) into `h`.
-fn fold_row(h: &mut Hasher, names: &[String], row: &rusqlite::Row<'_>, start: usize) {
-    for (i, name) in names.iter().enumerate().skip(start) {
-        let value = row.get_ref(i).unwrap_or(ValueRef::Null);
-        if matches!(value, ValueRef::Null) && SKIPPED_WHEN_NULL.contains(&name.as_str()) {
-            continue;
+/// The columns of a statement, from one of them on.
+struct Columns {
+    from: usize,
+    /// Each one's name as a field, and whether a NULL in it is skipped.
+    names: Vec<(Fields, bool)>,
+}
+
+impl Columns {
+    fn new(stmt: &rusqlite::Statement<'_>, from: usize) -> Columns {
+        let names = stmt.column_names().skip(from).map(|name| {
+            let mut field = Fields::default();
+            field.str(name);
+            (field, SKIPPED_WHEN_NULL.contains(&name))
+        });
+        Columns {
+            from,
+            names: names.collect(),
         }
-        h.str(name);
-        h.value(value);
+    }
+
+    /// Add every column of `row`.
+    fn add(&self, row: &Row<'_>, to: &mut Fields) {
+        for (i, (name, skipped_when_null)) in self.names.iter().enumerate() {
+            let value = row.get_ref(self.from + i).unwrap_or(ValueRef::Null);
+            if *skipped_when_null && matches!(value, ValueRef::Null) {
+                continue;
+            }
+            to.0.extend_from_slice(&name.0);
+            to.value(value);
+        }
     }
 }
 
-/// Fold the rows of `sql` (first column the album id, the rest its data)
-/// into the hashers of the albums they belong to, each row under `section`.
+fn text_at<'r>(row: &'r Row<'_>, column: usize) -> rusqlite::Result<&'r str> {
+    Ok(row.get_ref(column)?.as_str()?)
+}
+
+fn find<T>(sorted: &[(String, T)], id: &str) -> Option<usize> {
+    sorted.binary_search_by(|(a, _)| a.as_str().cmp(id)).ok()
+}
+
+/// Fold the rows of `sql` (first column the album id, by which they are
+/// ordered, the rest its data) into the hashes of the albums they belong to,
+/// each row under `section`.
 fn fold_child_rows(
     conn: &Connection,
     sql: &str,
     section: &str,
-    hashers: &mut HashMap<String, Hasher>,
+    albums: &mut [(String, Sha256)],
 ) -> rusqlite::Result<()> {
     let mut stmt = conn.prepare(sql)?;
-    let names: Vec<String> = stmt.column_names().map(|s| s.to_string()).collect();
+    let columns = Columns::new(&stmt, 1);
+    let mut fields = Fields::default();
+    // The album the last row was of, and where it is in `albums`.
+    let mut id = String::new();
+    let mut at = find(albums, &id);
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
-        let id: String = row.get(0)?;
-        if let Some(h) = hashers.get_mut(&id) {
-            h.str(section);
-            fold_row(h, &names, row, 1);
+        let of = text_at(row, 0)?;
+        if of != id {
+            if let Some(at) = at {
+                fields.hash_into(&mut albums[at].1);
+            }
+            id.clear();
+            id.push_str(of);
+            at = find(albums, &id);
         }
+        if at.is_some() {
+            fields.str(section);
+            columns.add(row, &mut fields);
+        }
+    }
+    if let Some(at) = at {
+        fields.hash_into(&mut albums[at].1);
     }
     Ok(())
 }
@@ -126,30 +184,43 @@ pub fn album_digests(
     library_path: &str,
     only: Option<&[String]>,
 ) -> rusqlite::Result<BTreeMap<String, String>> {
+    let bases = bases(conn, library_path, only)?;
+    Ok(bases.into_iter().map(|(id, b)| (id, text(&b))).collect())
+}
+
+/// [`album_digests`], ordered by album id.
+fn bases(
+    conn: &Connection,
+    library_path: &str,
+    only: Option<&[String]>,
+) -> rusqlite::Result<Vec<(String, Hex)>> {
     let only_json = only.map(|ids| serde_json::Value::from(ids.to_vec()).to_string());
-    let mut hashers: HashMap<String, Hasher> = HashMap::new();
+    let mut hashers: Vec<(String, Sha256)> = Vec::new();
     {
         let mut stmt = conn.prepare(
             "SELECT * FROM albums WHERE library_path = ?1 \
                AND (missing_since IS NULL OR missing_since = '') \
                AND (?2 IS NULL OR id IN (SELECT value FROM json_each(?2)))",
         )?;
-        let names: Vec<String> = stmt.column_names().map(|s| s.to_string()).collect();
-        let id_col = names.iter().position(|n| n == "id").unwrap_or(0);
+        let id_col = stmt.column_index("id")?;
+        let columns = Columns::new(&stmt, 0);
+        let mut fields = Fields::default();
         let mut rows = stmt.query(rusqlite::params![library_path, only_json])?;
         while let Some(row) = rows.next()? {
-            let id: String = row.get(id_col)?;
-            let mut h = Hasher::new();
-            h.str("album");
-            fold_row(&mut h, &names, row, 0);
-            hashers.insert(id, h);
+            fields.str("album");
+            columns.add(row, &mut fields);
+            let mut hash = Sha256::new();
+            fields.hash_into(&mut hash);
+            hashers.push((row.get(id_col)?, hash));
         }
     }
     if hashers.is_empty() {
-        return Ok(BTreeMap::new());
+        return Ok(Vec::new());
     }
+    // As SQLite orders the ids: by their bytes.
+    hashers.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
     // Children in a fixed order, each table read once (its rows for albums
-    // outside the map are skipped).
+    // outside the list are skipped).
     fold_child_rows(
         conn,
         "SELECT album_id, filename, fingerprint_impl, last_computed_at, \
@@ -191,17 +262,56 @@ pub fn album_digests(
         "history",
         &mut hashers,
     )?;
-    Ok(hashers.into_iter().map(|(id, h)| (id, h.hex())).collect())
+    Ok(hashers.into_iter().map(|(id, h)| (id, hex(h))).collect())
+}
+
+/// A check's part of its digests: a hash of what is the same for every album,
+/// which each album's digest goes on from.
+struct CheckHash(Sha256);
+
+impl CheckHash {
+    fn new(check_id: &str, extras: &str) -> Self {
+        let mut fields = Fields::default();
+        fields.str(INPUTS_VERSION);
+        fields.str(check_id);
+        fields.str(extras);
+        let mut hash = Sha256::new();
+        fields.hash_into(&mut hash);
+        CheckHash(hash)
+    }
+
+    /// The digest of a [`Granularity::Album`] check for the album with this
+    /// base digest. `room` is empty, and left so.
+    fn album(&self, base: &[u8], room: &mut Fields) -> Hex {
+        room.bytes(b's', base);
+        let mut hash = self.0.clone();
+        room.hash_into(&mut hash);
+        hex(hash)
+    }
+
+    /// The digest of a [`Granularity::Library`] check over every Present
+    /// album, by id.
+    fn library<'a>(self, bases: impl Iterator<Item = (&'a str, &'a [u8])>) -> Hex {
+        let mut hash = self.0;
+        let mut fields = Fields::default();
+        fields.str("library");
+        for (id, base) in bases {
+            fields.str(id);
+            fields.bytes(b's', base);
+            fields.hash_into(&mut hash);
+        }
+        fields.hash_into(&mut hash);
+        hex(hash)
+    }
+}
+
+fn each(bases: &[(String, Hex)]) -> impl Iterator<Item = (&str, &[u8])> {
+    bases.iter().map(|(id, b)| (id.as_str(), b.as_slice()))
 }
 
 /// A [`Granularity::Album`] check's digest for one album.
 pub fn album_check_digest(check_id: &str, extras: &str, base: &str) -> String {
-    let mut h = Hasher::new();
-    h.str(INPUTS_VERSION);
-    h.str(check_id);
-    h.str(extras);
-    h.str(base);
-    h.hex()
+    text(&CheckHash::new(check_id, extras).album(base.as_bytes(), &mut Fields::default()))
 }
 
 /// A [`Granularity::Library`] check's digest over every Present album.
@@ -210,16 +320,8 @@ pub fn library_check_digest(
     extras: &str,
     bases: &BTreeMap<String, String>,
 ) -> String {
-    let mut h = Hasher::new();
-    h.str(INPUTS_VERSION);
-    h.str(check_id);
-    h.str(extras);
-    h.str("library");
-    for (id, base) in bases {
-        h.str(id);
-        h.str(base);
-    }
-    h.hex()
+    let bases = bases.iter().map(|(id, b)| (id.as_str(), b.as_bytes()));
+    text(&CheckHash::new(check_id, extras).library(bases))
 }
 
 /// The `(album_id, digest)` rows a completed run of `check` over `scope`
@@ -244,17 +346,15 @@ pub fn run_digests(
                 return Ok(Some(Vec::new()));
             }
             let ids: Vec<String> = scope.albums.iter().map(|a| a.id.clone()).collect();
-            let bases = if scope.kind == ScopeKind::All {
-                album_digests(ctx.conn, &scope.library_path, None)?
-            } else {
-                album_digests(ctx.conn, &scope.library_path, Some(&ids))?
-            };
-            let extras = check.input_extras(ctx)?;
+            let only = (scope.kind != ScopeKind::All).then_some(&ids[..]);
+            let bases = bases(ctx.conn, &scope.library_path, only)?;
+            let hash = CheckHash::new(id, &check.input_extras(ctx)?);
+            let mut room = Fields::default();
             Ok(Some(
                 ids.into_iter()
                     .filter_map(|a| {
-                        let d = album_check_digest(id, &extras, bases.get(&a)?);
-                        Some((a, d))
+                        let (_, base) = &bases[find(&bases, &a)?];
+                        Some((a, text(&hash.album(base, &mut room))))
                     })
                     .collect(),
             ))
@@ -263,11 +363,11 @@ pub fn run_digests(
             if scope.kind != ScopeKind::All && !check.sees_whole_library() {
                 return Ok(None);
             }
-            let bases = album_digests(ctx.conn, &scope.library_path, None)?;
-            let extras = check.input_extras(ctx)?;
+            let bases = bases(ctx.conn, &scope.library_path, None)?;
+            let hash = CheckHash::new(id, &check.input_extras(ctx)?);
             Ok(Some(vec![(
                 LIBRARY_ROW.to_string(),
-                library_check_digest(id, &extras, &bases),
+                text(&hash.library(each(&bases))),
             )]))
         }
     }
@@ -298,6 +398,61 @@ impl StaleWork {
     }
 }
 
+/// What a check's recorded row says of the digest it would record now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    Fresh,
+    /// The same digest, past the check's refresh window.
+    Aged,
+    /// Another digest.
+    Outdated,
+}
+
+/// The oldest `checked_at` that still counts for `check` at `now`.
+fn cutoff(check: &dyn Check, now: SystemTime) -> Option<String> {
+    check
+        .refresh_after()
+        .and_then(|d| now.checked_sub(d))
+        .map(musaic_db::backup::iso_seconds)
+}
+
+/// `row` holds the digest and when it was recorded from column `from` on.
+fn judge(
+    row: &Row<'_>,
+    from: usize,
+    want: &Hex,
+    cutoff: Option<&str>,
+) -> rusqlite::Result<Verdict> {
+    if text_at(row, from)?.as_bytes() != want {
+        return Ok(Verdict::Outdated);
+    }
+    let at = text_at(row, from + 1)?;
+    Ok(match cutoff {
+        Some(oldest) if at < oldest => Verdict::Aged,
+        _ => Verdict::Fresh,
+    })
+}
+
+/// The recorded row of one check and album ([`LIBRARY_ROW`] for the library
+/// row); `None` without one.
+fn row_verdict(
+    conn: &Connection,
+    check_id: &str,
+    library_path: &str,
+    album_id: &str,
+    want: &Hex,
+    cutoff: Option<&str>,
+) -> rusqlite::Result<Option<Verdict>> {
+    conn.prepare_cached(
+        "SELECT digest, checked_at FROM check_inputs \
+         WHERE check_id = ?1 AND library_path = ?2 AND album_id = ?3",
+    )?
+    .query_row([check_id, library_path, album_id], |r| {
+        judge(r, 0, want, cutoff)
+    })
+    .optional()
+}
+
 /// Every registered check's stale work in `library_path` at `now`, in
 /// registry order (checks with nothing stale left out). Empty when the
 /// library has never been scanned. Missing albums are never stale: they
@@ -308,6 +463,12 @@ pub fn plan_stale(
     library_path: &str,
     now: SystemTime,
 ) -> Result<Vec<StaleWork>, CheckError> {
+    // One state of the database for all that is read: a run that ends
+    // meanwhile would otherwise look like a row that no longer matches.
+    let _snapshot = match conn.is_autocommit() {
+        true => Some(conn.unchecked_transaction()?),
+        false => None,
+    };
     let known: Option<i64> = conn
         .query_row(
             "SELECT 1 FROM libraries WHERE path = ?1",
@@ -318,54 +479,61 @@ pub fn plan_stale(
     if known.is_none() {
         return Ok(Vec::new());
     }
-    let bases = album_digests(conn, library_path, None)?;
-    let mut recorded: HashMap<(String, String), (String, String)> = HashMap::new();
-    for r in check_inputs::rows_for_library(conn, library_path)? {
-        recorded.insert((r.check_id, r.album_id), (r.digest, r.checked_at));
-    }
+    let bases = bases(conn, library_path, None)?;
+    let mut recorded = conn.prepare(
+        "SELECT album_id, digest, checked_at FROM check_inputs \
+         WHERE check_id = ?1 AND library_path = ?2 ORDER BY album_id",
+    )?;
     let ctx = CheckCtx::new(conn, env);
+    let mut room = Fields::default();
     let mut out = Vec::new();
     for check in env.registry.iter() {
         let id = check.meta().id;
-        let extras = check.input_extras(&ctx)?;
-        let cutoff = check
-            .refresh_after()
-            .and_then(|d| now.checked_sub(d))
-            .map(musaic_db::backup::iso_seconds);
-        let fresh = |album: &str, want: &str| {
-            recorded
-                .get(&(id.to_string(), album.to_string()))
-                .is_some_and(|(digest, at)| {
-                    digest == want && cutoff.as_deref().is_none_or(|c| at.as_str() >= c)
-                })
-        };
-        let mut outdated = Vec::new();
-        let mut stale = |album: &str, want: &str| {
-            if fresh(album, want) {
-                return false;
-            }
-            let row = recorded.get(&(id.to_string(), album.to_string()));
-            if row.is_some_and(|(digest, _)| digest != want) {
-                outdated.push(album.to_string());
-            }
-            true
-        };
+        let hash = CheckHash::new(id, &check.input_extras(&ctx)?);
+        let cutoff = cutoff(check.as_ref(), now);
+        let cutoff = cutoff.as_deref();
         let granularity = check.granularity();
-        let albums: Vec<String> = match granularity {
-            Granularity::Album => bases
-                .iter()
-                .filter(|(a, base)| stale(a, &album_check_digest(id, &extras, base)))
-                .map(|(a, _)| a.clone())
-                .collect(),
-            Granularity::Library => {
-                if !stale(LIBRARY_ROW, &library_check_digest(id, &extras, &bases)) {
+        let mut albums = Vec::new();
+        let mut outdated = Vec::new();
+        match granularity {
+            Granularity::Album => {
+                // Both lists are ordered by album id: one walk over the two.
+                let mut rows = recorded.query([id, library_path])?;
+                let mut row = rows.next()?;
+                for (album, base) in &bases {
+                    let mut found = None;
+                    while let Some(r) = row {
+                        match text_at(r, 0)?.cmp(album) {
+                            // Of an album that is not Present, or gone.
+                            Ordering::Less => row = rows.next()?,
+                            Ordering::Equal => {
+                                let want = hash.album(base, &mut room);
+                                found = Some(judge(r, 1, &want, cutoff)?);
+                                break;
+                            }
+                            Ordering::Greater => break,
+                        }
+                    }
+                    if found == Some(Verdict::Fresh) {
+                        continue;
+                    }
+                    if found == Some(Verdict::Outdated) {
+                        outdated.push(album.clone());
+                    }
+                    albums.push(album.clone());
+                }
+                if albums.is_empty() {
                     continue;
                 }
-                Vec::new()
             }
-        };
-        if granularity == Granularity::Album && albums.is_empty() {
-            continue;
+            Granularity::Library => {
+                let want = hash.library(each(&bases));
+                match row_verdict(conn, id, library_path, LIBRARY_ROW, &want, cutoff)? {
+                    Some(Verdict::Fresh) => continue,
+                    Some(Verdict::Outdated) => outdated.push(LIBRARY_ROW.to_string()),
+                    Some(Verdict::Aged) | None => {}
+                }
+            }
         }
         out.push(StaleWork {
             check_id: id,
@@ -376,33 +544,6 @@ pub fn plan_stale(
         });
     }
     Ok(out)
-}
-
-/// Whether `check_id`'s recorded row for `album_id` ([`LIBRARY_ROW`] for
-/// the library row) is still fresh for `want`.
-fn row_fresh(
-    conn: &Connection,
-    check: &dyn Check,
-    library_path: &str,
-    album_id: &str,
-    want: &str,
-    now: SystemTime,
-) -> Result<bool, CheckError> {
-    let row: Option<(String, String)> = conn
-        .query_row(
-            "SELECT digest, checked_at FROM check_inputs \
-             WHERE check_id = ?1 AND library_path = ?2 AND album_id = ?3",
-            rusqlite::params![check.meta().id, library_path, album_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    let cutoff = check
-        .refresh_after()
-        .and_then(|d| now.checked_sub(d))
-        .map(musaic_db::backup::iso_seconds);
-    Ok(row.is_some_and(|(digest, at)| {
-        digest == want && cutoff.as_deref().is_none_or(|c| at.as_str() >= c)
-    }))
 }
 
 /// Right before a planned batch runs: which of `albums` (a
@@ -422,25 +563,28 @@ pub fn still_stale(
     let Some(check) = env.registry.get(check_id) else {
         return Ok(None);
     };
-    let ctx = CheckCtx::new(conn, env);
-    let extras = check.input_extras(&ctx)?;
+    let hash = CheckHash::new(check_id, &check.input_extras(&CheckCtx::new(conn, env))?);
+    let cutoff = cutoff(check.as_ref(), now);
+    let fresh = |album: &str, want: &Hex| -> rusqlite::Result<bool> {
+        let row = row_verdict(conn, check_id, library_path, album, want, cutoff.as_deref())?;
+        Ok(row == Some(Verdict::Fresh))
+    };
     match albums {
         Some(ids) => {
-            let bases = album_digests(conn, library_path, Some(ids))?;
+            let bases = bases(conn, library_path, Some(ids))?;
+            let mut room = Fields::default();
             let mut left = Vec::new();
             for id in ids {
-                let Some(base) = bases.get(id) else { continue };
-                let want = album_check_digest(check_id, &extras, base);
-                if !row_fresh(conn, check.as_ref(), library_path, id, &want, now)? {
+                let Some(at) = find(&bases, id) else { continue };
+                if !fresh(id, &hash.album(&bases[at].1, &mut room))? {
                     left.push(id.clone());
                 }
             }
             Ok((!left.is_empty()).then_some(left))
         }
         None => {
-            let bases = album_digests(conn, library_path, None)?;
-            let want = library_check_digest(check_id, &extras, &bases);
-            let fresh = row_fresh(conn, check.as_ref(), library_path, LIBRARY_ROW, &want, now)?;
+            let bases = bases(conn, library_path, None)?;
+            let fresh = fresh(LIBRARY_ROW, &hash.library(each(&bases)))?;
             Ok((!fresh).then(Vec::new))
         }
     }

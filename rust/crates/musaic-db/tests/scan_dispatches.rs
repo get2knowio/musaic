@@ -253,6 +253,7 @@ fn a_waiting_reason_is_only_on_an_owed_row() {
     let t = T::new();
     t.owed("s1");
     for w in [
+        Waiting::ChecksRunning,
         Waiting::ChecksIncomplete,
         Waiting::LookingUp,
         Waiting::LookupsIncomplete,
