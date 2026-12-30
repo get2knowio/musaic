@@ -14,9 +14,9 @@
 
 use std::path::{Path, PathBuf};
 
-use musaic_tags::replace::RealDisk;
+use musaic_tags::replace::{RealDisk, create_dir_synced};
 
-use crate::fsutil::{create_dir_synced, move_noclobber};
+use crate::fsutil::move_noclobber;
 use crate::pyrepr::py_repr;
 
 /// The trash root under a config dir (`<config>/trash`).

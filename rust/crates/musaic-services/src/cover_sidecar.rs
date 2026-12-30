@@ -4,6 +4,8 @@
 use std::io::{self, Write};
 use std::path::Path;
 
+use musaic_tags::replace::SaveTemp;
+
 use crate::cover_eligibility::is_cover_file;
 
 #[derive(Debug, thiserror::Error)]
@@ -39,13 +41,12 @@ pub fn create_with(
     {
         return Err(SidecarError::Present);
     }
-    let tmp = dir.join(format!(".{NAME}.musaic-cover.tmp"));
-    let _ = std::fs::remove_file(&tmp);
+    let tmp = SaveTemp::claim_cover(&dir.join(NAME))?;
     let written = (|| {
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&tmp)?;
+            .open(&tmp.path)?;
         file.write_all(jpeg)?;
         file.sync_all()?;
         same_file::Handle::from_file(file)
@@ -54,13 +55,12 @@ pub fn create_with(
         if let Some(hook) = before_rename {
             hook();
         }
-        musaic_fsops::rename::move_in_place(&tmp, &dir.join(NAME))?;
+        musaic_fsops::rename::move_in_place(&tmp.path, &dir.join(NAME))?;
         Ok(entry)
     });
     let entry = match entry {
         Ok(entry) => entry,
         Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
             return Err(match e.kind() {
                 io::ErrorKind::AlreadyExists => SidecarError::Present,
                 _ => e.into(),

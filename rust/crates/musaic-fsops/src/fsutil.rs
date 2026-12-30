@@ -11,7 +11,7 @@ use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
-use musaic_tags::replace::{Disk, RealDisk, SaveTemp, put_new};
+use musaic_tags::replace::{Disk, RealDisk, SaveTemp, put_new, sync_folder};
 use unicode_normalization::UnicodeNormalization;
 
 /// How a name compares on a case- and normalisation-insensitive volume.
@@ -238,32 +238,16 @@ fn copy_whole(disk: &mut dyn Disk, src: &Path, tmp: &Path) -> io::Result<()> {
     disk.sync_file(&out)
 }
 
-/// Sync the folder of `path`. A filesystem that has no such sync is not a
-/// reason to refuse; one that failed is.
+/// Sync the folder of `path`.
 fn sync_names(disk: &mut dyn Disk, path: &Path) -> io::Result<()> {
-    let Some(dir) = path.parent() else {
-        return Ok(());
-    };
-    match disk.sync_dir(dir) {
-        Err(e) if matches!(e.kind(), ErrorKind::InvalidInput | ErrorKind::Unsupported) => Ok(()),
-        r => r,
-    }
-}
-
-/// `create_dir_all`, and sync the folder each new one is in: a file moved into
-/// a folder whose own name a power loss takes back would be lost with it.
-pub(crate) fn create_dir_synced(disk: &mut dyn Disk, dir: &Path) -> io::Result<()> {
-    let new: Vec<&Path> = dir.ancestors().take_while(|d| !d.exists()).collect();
-    fs::create_dir_all(dir)?;
-    for d in new {
-        let _ = sync_names(disk, d);
-    }
-    Ok(())
+    path.parent().map_or(Ok(()), |dir| sync_folder(disk, dir))
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+
+    use musaic_tags::replace::create_dir_synced;
 
     use super::*;
 

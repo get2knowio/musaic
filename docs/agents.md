@@ -262,7 +262,8 @@ Before an assistant's change writes anything, Musaic records the prior value (or
 every tag field it touches, the prior file and folder names, and, for a cover, a copy of
 all the prior cover art (the `cover.*` sidecar files and every picture embedded in each
 track), under `<config>/agent-changes/<id>/` (and in the database). The record is
-kept for 90 days. If it cannot be written the change is refused and nothing is written.
+kept for 90 days. It is on the disk, synced, before the change starts; if it cannot be
+written the change is refused and nothing is written.
 Once the change finishes, Musaic also notes what it left: each file's name now, the
 values of the same fields, and fingerprints of the cover art it wrote.
 
@@ -284,7 +285,8 @@ Undo refuses, and changes nothing, when:
 - the album is missing from disk (rescan once its folder is back);
 - a restore or other work is running (try again when it ends);
 - the change was already undone, wrote nothing, or is itself an undo;
-- its record is older than 90 days (pruned) or was made before Undo existed.
+- its record is older than 90 days (pruned) or was made before Undo existed;
+- a saved copy of the old cover art is missing or is not what was saved.
 
 An undo is recorded like a change (what it overwrote is kept), and shows in the pairing's
 activity as `undo`. Only you can undo: no assistant tool does it. Undo covers changes an
