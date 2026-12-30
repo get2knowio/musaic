@@ -205,6 +205,12 @@ Security.
 - A database restore is now also refused, with nothing changed, while another program (a
   database browser, say) is using the library database. Before, that program closing it at
   the wrong moment could lose what was written right after the restore.
+- A program that has the library database open without having read it yet, or opens it while a
+  restore runs, can no longer mix the old database and the restored one, which could damage
+  both. It waits, and then reads the restored one. A restore now writes into the database file
+  instead of putting another in its place, so the file is there at every moment, also after a
+  crash, and keeps its permissions. It needs free space of about twice the size of the current
+  database while it runs, for the copy it keeps and its journal.
 - Fingerprinting that a database restore interrupts goes on by itself, whether the restore
   succeeds or is refused, and a restored database gets the fingerprints it lacks. It used to
   wait for the next scan.

@@ -930,7 +930,7 @@ async fn a_bulk_run_that_is_not_the_confirmed_one_is_refused() {
 
     // Rows 1 and 2 are parsing, ahead of the restore gate; the restore's own
     // refusal carries no count.
-    let restore = run.w.state.gate().begin_restore().unwrap();
+    let restore = restore_gate(&run).await;
     let got = send("?album=abc").await;
     assert_eq!(got.status, 422, "{}", got.text());
     let got = send(&format!("?confirmed={open}")).await;
@@ -939,6 +939,22 @@ async fn a_bulk_run_that_is_not_the_confirmed_one_is_refused() {
     assert!(got.json().get("open").is_none(), "{}", got.text());
     drop(restore);
     unchanged("during a restore");
+}
+
+/// The restore gate, once the work the scan set off in the background (the
+/// post-scan check reruns) has let go of it: on a slow runner it can still be
+/// held for a moment, and a restore's caller would ask again.
+async fn restore_gate(run: &Run) -> impl Sized {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        match run.w.state.gate().begin_restore() {
+            Ok(g) => break g,
+            Err(_) if std::time::Instant::now() < deadline => {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            Err(e) => panic!("gate still busy after 30 s: {e}"),
+        }
+    }
 }
 
 /// One request per fix route, with a body that passes validation.
@@ -964,8 +980,8 @@ async fn fix_routes_take_the_restore_gate() {
     let ids = Ids::new(&run, &g);
     let reqs = fix_requests(&g);
     assert_eq!(reqs.len(), 5, "{reqs:#?}");
+    let restore = restore_gate(&run).await;
     let before = canon(&run.state());
-    let restore = run.w.state.gate().begin_restore().unwrap();
     for r in &reqs {
         // The recorded bulk request has no confirmed number; any does here.
         let mut request = ids.request(r);

@@ -347,6 +347,12 @@ take the guard before the meaning validation, listed per row and below).
   (reason `DatabaseInUse`, 409), as a restore refused by the guard is, and so is one that finds
   the database open in another program (waited for 2 seconds). Nothing was changed, so
   the same request can be made again.
+- A restore writes the restored content into the live file, in one transaction and with the file
+  locked, after copying the live database to `library.db.bak-<tag>`; the file itself is never
+  moved. Another program that opens the database meanwhile, or has it open without having read
+  it, is told by SQLite that it is busy, and then reads the restored one. One that reads the file
+  without SQLite's locks (a file copy, `immutable=1`) can get a mix while the content is
+  written, as during any other write.
 - A restore pauses fingerprinting. A pass it cut short runs again however the restore ends,
   and after a success one runs over the restored database in any case.
 - A failed patch can have written the fields before the refused one (secrets included) and

@@ -1,27 +1,23 @@
 //! Who may open a database file while a restore replaces it.
 //!
-//! A restore moves the live file aside and puts another in its place. An open
-//! in between would find no file, or the old one's WAL being moved away. A
-//! connection still open on the old file is in the way as well: Windows does
-//! not move a file with a handle on it, and elsewhere the last connection to
-//! close removes the WAL and its index by their names. SQLite looks whether the
-//! file was moved only before it folds the WAL, so a close under way while the
-//! files are replaced removes the restored database's WAL, and what was
-//! committed to it. Not every user of the database holds
-//! the app's locks over it (reads do not), so it is settled here, where every
-//! connection is made, in two steps:
+//! A restore writes the restored content over the live database and needs the
+//! file to itself for that ([`crate::backup::restore_from`]): SQLite tells every
+//! other connection that the database is busy meanwhile, and does not let the
+//! restore begin while one has the file open. Not every user of the database
+//! holds the app's locks over it (reads do not), so it is settled here, where
+//! every connection is made, in two steps:
 //!
-//! 1. The file is still whole, and the replacement waits for the connections
-//!    others have to close. A new open waits, except one by a thread that has a
-//!    connection already: it could not close that one before it has its answer.
-//! 2. Once they are closed, the file is replaced, and every open but the
+//! 1. The replacement waits for the connections others have to close. A new open
+//!    waits, except one by a thread that has a connection already: it could not
+//!    close that one before it has its answer.
+//! 2. Once they are closed, the content is replaced, and every open but the
 //!    replacing thread's own waits. If one is still open when [`DRAIN_BUDGET`]
 //!    is over, there is no second step: the restore is refused, with nothing
-//!    changed, on every platform.
+//!    changed.
 //!
 //! Only connections of this process are counted. Whether another program has the
-//! file open is asked of SQLite's locks once ours are closed (`held_elsewhere`
-//! in `backup.rs`).
+//! file open is asked of SQLite's locks once ours are closed (`take_alone` in
+//! `backup.rs`).
 //!
 //! Nothing waits here for good, whatever locks its thread holds: the first step
 //! is bounded, an open under way takes no lock of the app's, and the thread that
@@ -42,11 +38,10 @@ pub(crate) const DRAIN_BUDGET: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Step {
-    /// Waiting for connections to close; the file is whole, and stays so if
-    /// they do not.
+    /// Waiting for connections to close; nothing is touched if they do not.
     Draining,
-    /// There may be no file.
-    Moving,
+    /// The replacing thread has the file to itself.
+    Writing,
 }
 
 struct File {
@@ -65,7 +60,7 @@ impl File {
         match self.replacing {
             None => true,
             Some((_, Step::Draining)) => self.connections.contains(&thread),
-            Some((_, Step::Moving)) => false,
+            Some((_, Step::Writing)) => false,
         }
     }
 }
@@ -176,7 +171,7 @@ pub(crate) fn count(conn: &Connection, path: &Path) -> rusqlite::Result<()> {
     )
 }
 
-/// Held while the file is replaced.
+/// Held while the content of the file is replaced.
 pub(crate) struct Replacing(PathBuf);
 
 /// Keep new opens of `path` out. The file is not to be touched before
@@ -200,7 +195,7 @@ impl Replacing {
         loop {
             let file = entry(&mut files, &self.0);
             if file.opening == 0 && file.connections.len() <= own {
-                file.replacing = Some((me(), Step::Moving));
+                file.replacing = Some((me(), Step::Writing));
                 return true;
             }
             let left = deadline.saturating_duration_since(Instant::now());
