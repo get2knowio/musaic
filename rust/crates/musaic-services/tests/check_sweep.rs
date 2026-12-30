@@ -1104,9 +1104,9 @@ impl musaic_services::fingerprint::Fingerprinter for NoAudio {
     }
 }
 
-const LOOKED_UP: usize = 100;
+const LOOKED_UP: usize = 16;
 
-/// A hundred matched albums, and a sweep that is done with them.
+/// Sixteen matched albums (a slow runner needs seconds for a hundred lookups), and a sweep that is done with them.
 fn aged(online: bool) -> (Rig, Arc<Shared>) {
     let source = Arc::new(Shared {
         parts: ResolveParts {

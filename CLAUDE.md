@@ -274,7 +274,8 @@ the SSE relay). Callers never call those directly.
   `AlbumCoverChanged` under `in_bulk_run`; a run publishes one `BulkBatchCompleted` for what
   it wrote, and so does a restore. A restore rebuilds only the files the run's write left
   unchanged, and needs no consent. A track renamed since is found by its exact recorded
-  content among the plain files of the album's own folder; two with that content are both
+  content among the plain files of the album's own folder (not what a crash left of a write,
+  `is_save_temp`); two with that content are both
   left, and so is a renamed cover file. Pausing the rule or turning it off changes the consent
   file at once, also during a database restore, and never waits for one with the consent lock
   held; the waiting lists are ended once the file is there again, or at the next start
@@ -710,5 +711,15 @@ See `SECURITY.md`.
   same order: `musaic-services/src/cover_sidecar.rs`). A file moved
   to another volume is copied to a temporary name (`.<name>.musaic-move.tmp`), synced, given
   its name only if that is free, and the source is removed last (`musaic-fsops/src/fsutil.rs`).
-  `musaic_scan::is_save_temp` knows the temporary names a tag save and such a move can leave.
+  `musaic_scan::is_save_temp` is the one place that knows every temporary name such a write or
+  move can leave in an album folder: a new one is added there. The next write in the folder
+  removes those left by a crash (none while another write is under way there:
+  `UnderWay` in `replace.rs`), a multi-disc conversion treats them as clutter, and a cover
+  restore does not take one for a renamed track. Each only where it is a plain file.
+- What a change can be undone or recovered from is on the disk before the change starts: the
+  files of a record are written whole and synced, and so are the folders made for them
+  (`create_dir_synced` in `replace.rs`; `agent_changes::record_spec` also syncs every folder
+  up to the config dir and refuses the change when that fails). A saved copy is compared with
+  its digest before it is put back. An undo writes the saved cover files first and removes the
+  others after (`restore_cover_sidecars` in `musaic-tags/src/sidecar.rs`).
 - MusicBrainz is paced (one request per second) by `musaic-net`; do not bypass the client.

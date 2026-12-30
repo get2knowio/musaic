@@ -43,19 +43,45 @@ pub fn list_flacs(album_dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Whether `name` is the temporary one a tag save gives its new file
-/// (`musaic-tags`): `.<name>.flac.musaic-tags.tmp`, or 64 hex digits for the
-/// name where it was too long; or the one of any file moved from another volume
-/// (`musaic-fsops`), `.<name>.musaic-move.tmp`. Found while neither runs, it was
-/// left by a crash. The suffix is not `.flac`, so nothing lists it as a track.
+/// Whether `name` is a temporary one this app gives a file while it writes it
+/// into an album folder. Found while nothing is being written, it was left by a
+/// crash: the file it was for is whole under its own name, or the write never
+/// happened. This is the one place that knows them all:
+/// - `.<name>.flac.musaic-tags.tmp`: a tag save (`musaic-tags`);
+/// - `.<name>.flac.musaic-cover.tmp` and `.cover.jpg.musaic-cover.tmp`: the
+///   cover rule;
+/// - `.cover.jpg.tmp`: `cover.jpg` replaced;
+/// - `.cover.<ext>.restore.tmp`: a cover file put back by an undo, in the case
+///   it had;
+/// - `.media-manager-tags.json.tmp`: the track-tag file (`musaic-fsops`);
+/// - `.<name>.musaic-move.tmp`: any file moved from another volume.
+///
+/// Where a name was too long, 64 hex digits stand for it. No suffix is `.flac`,
+/// so nothing lists one as a track. The temporary names of a rename are not
+/// here: such a file is the track itself. Callers that act on a leftover check
+/// that it is a plain file.
 pub fn is_save_temp(name: &str) -> bool {
+    if matches!(
+        name,
+        ".cover.jpg.tmp" | ".cover.jpg.musaic-cover.tmp" | ".media-manager-tags.json.tmp"
+    ) {
+        return true;
+    }
     let Some(rest) = name.strip_prefix('.') else {
         return false;
     };
     if let Some(moved) = rest.strip_suffix(".musaic-move.tmp") {
         return !moved.is_empty();
     }
-    let Some(stem) = rest.strip_suffix(".musaic-tags.tmp") else {
+    if let Some(cover) = rest.strip_suffix(".restore.tmp") {
+        return ["cover.jpg", "cover.jpeg", "cover.png"]
+            .iter()
+            .any(|c| cover.eq_ignore_ascii_case(c));
+    }
+    let Some(stem) = rest
+        .strip_suffix(".musaic-tags.tmp")
+        .or_else(|| rest.strip_suffix(".musaic-cover.tmp"))
+    else {
         return false;
     };
     has_flac_suffix(stem)
@@ -183,7 +209,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_names_a_save_or_a_move_gives_are_leftovers() {
+    fn only_the_names_this_app_gives_are_leftovers() {
         let digest = "0a".repeat(32);
         for n in [
             ".01 - A.flac.musaic-tags.tmp".to_string(),
@@ -192,12 +218,19 @@ mod tests {
             ".01 - A.flac.musaic-move.tmp".into(),
             ".rip.log.musaic-move.tmp".into(),
             format!(".{digest}.musaic-move.tmp"),
+            ".01 - A.flac.musaic-cover.tmp".into(),
+            format!(".{digest}.musaic-cover.tmp"),
+            ".cover.jpg.musaic-cover.tmp".into(),
+            ".cover.jpg.tmp".into(),
+            ".cover.jpg.restore.tmp".into(),
+            ".Cover.JPEG.restore.tmp".into(),
+            ".cover.png.restore.tmp".into(),
+            ".media-manager-tags.json.tmp".into(),
         ] {
             assert!(is_save_temp(&n), "{n}");
         }
         for n in [
             "01 - A.flac.musaic-tags.tmp".to_string(),
-            ".01 - A.flac.musaic-cover.tmp".into(),
             ".01 - A.flac.musaic-tags.tmp.bak".into(),
             ".notes.txt.musaic-tags.tmp".into(),
             "..flac.musaic-tags.tmp".into(),
@@ -207,6 +240,23 @@ mod tests {
             format!(".{}.musaic-tags.tmp", &digest[1..]),
             format!(".{}.musaic-tags.tmp", digest.to_uppercase()),
             "01 - A.flac".into(),
+            // Close to a cover writer's, and the collector's own.
+            "cover.jpg.tmp".into(),
+            ".cover.jpg".into(),
+            ".cover.jpg.tmp.bak".into(),
+            ".Cover.jpg.tmp".into(),
+            ".cover.png.tmp".into(),
+            ".folder.jpg.tmp".into(),
+            "cover.jpg.restore.tmp".into(),
+            ".folder.jpg.restore.tmp".into(),
+            ".cover.gif.restore.tmp".into(),
+            ".restore.tmp".into(),
+            ".cover.png.musaic-cover.tmp".into(),
+            ".scan.jpg.musaic-cover.tmp".into(),
+            ".musaic-cover.tmp".into(),
+            "media-manager-tags.json.tmp".into(),
+            ".media-manager-tags.json".into(),
+            ".tmp".into(),
         ] {
             assert!(!is_save_temp(&n), "{n}");
         }

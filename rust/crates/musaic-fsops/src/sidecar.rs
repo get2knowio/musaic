@@ -119,9 +119,15 @@ mod tests {
 
     #[test]
     fn a_tag_file_that_cannot_be_synced_does_not_replace_the_old_one() {
-        struct Full;
+        struct Full(PathBuf);
         impl Disk for Full {
             fn sync_file(&mut self, _: &std::fs::File) -> std::io::Result<()> {
+                // A crash here leaves a name that is known as a leftover.
+                let temp = musaic_scan::dir_names(&self.0)?
+                    .into_iter()
+                    .find(|n| n != SIDECAR_FILENAME)
+                    .unwrap();
+                assert!(musaic_scan::is_save_temp(temp.to_str().unwrap()));
                 Err(std::io::ErrorKind::StorageFull.into())
             }
         }
@@ -129,7 +135,11 @@ mod tests {
         let tags = |tag: &str| BTreeMap::from([("a.flac".to_owned(), vec![tag.to_owned()])]);
         assert!(write_sidecar(t.path(), &tags("old")));
         let old = std::fs::read(sidecar_path(t.path())).unwrap();
-        assert!(!write_sidecar_on(&mut Full, t.path(), &tags("new")));
+        assert!(!write_sidecar_on(
+            &mut Full(t.path().into()),
+            t.path(),
+            &tags("new")
+        ));
         assert_eq!(std::fs::read(sidecar_path(t.path())).unwrap(), old);
         assert_eq!(std::fs::read_dir(t.path()).unwrap().count(), 1);
     }

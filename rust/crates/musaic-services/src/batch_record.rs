@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 
+use crate::album_save_names::sync_dir;
 use crate::album_save_record::{SaveRecord, SaveState, SaveStore, write_atomic};
 use crate::approval::Parts;
 use crate::batch_plan::{BatchKind, LeftOut, Totals};
@@ -305,7 +306,8 @@ impl BatchRecords {
             .create(true)
             .open(self.outcomes_path(id))?;
         // A line a stop cut short must not take this one with it.
-        if file.metadata()?.len() > 0 {
+        let first = file.metadata()?.len() == 0;
+        if !first {
             file.seek(SeekFrom::End(-1))?;
             let mut last = [0];
             file.read_exact(&mut last)?;
@@ -315,6 +317,10 @@ impl BatchRecords {
         }
         file.write_all(&bytes)?;
         file.sync_data()?;
+        if first {
+            // The file's own name must last as its lines do.
+            sync_dir(&self.dir);
+        }
         if let Some(r) = lock(&self.index).get_mut(id) {
             r.outcomes.insert(line.album_id.clone(), line);
         }

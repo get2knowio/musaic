@@ -13,6 +13,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use musaic_tags::replace::{RealDisk, create_dir_synced};
 use serde::{Deserialize, Serialize};
 
 pub use crate::album_write::StepGroup;
@@ -325,10 +326,11 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// A temporary file, flushed, then renamed over `path`.
+/// A temporary file, flushed, then renamed over `path`. The folders made for it
+/// last as it does.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
-    std::fs::create_dir_all(dir)?;
+    create_dir_synced(&mut RealDisk, dir)?;
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())

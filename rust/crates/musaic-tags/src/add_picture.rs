@@ -16,7 +16,7 @@ use crate::cover::{fits_picture_block, front_picture_block};
 use crate::flac::create_replacement;
 use crate::lead::{LayoutError, Lead, MAX_LEAD_TO_ADD_TO, PADDING, PICTURE, read_lead_from};
 use crate::preserve;
-use crate::replace::{self, RealDisk, Seen, hex, put_in_place};
+use crate::replace::{self, RealDisk, SaveTemp, Seen, hex, put_in_place};
 
 #[derive(Debug, thiserror::Error)]
 pub enum AddError {
@@ -57,7 +57,8 @@ pub fn temporary(path: &Path) -> PathBuf {
 #[derive(Debug)]
 pub struct Staged {
     path: PathBuf,
-    tmp: PathBuf,
+    /// Gone already after a commit.
+    tmp: SaveTemp,
     sha256: String,
     seen: Option<Seen>,
     /// What the new file could not keep, one sentence each.
@@ -72,13 +73,6 @@ impl Staged {
 
     pub fn warnings(&self) -> &[String] {
         &self.warnings
-    }
-}
-
-impl Drop for Staged {
-    fn drop(&mut self) {
-        // Gone already after a commit.
-        let _ = fs::remove_file(&self.tmp);
     }
 }
 
@@ -152,10 +146,8 @@ fn stage_with(
     let head = head(&lead)?;
     source.seek(SeekFrom::Start(lead.bytes.len() as u64))?;
 
-    let tmp = temporary(path);
-    // Left by a run that stopped here.
-    let _ = fs::remove_file(&tmp);
-    let mut out = create_replacement(path, &tmp)?;
+    let tmp = SaveTemp::claim_cover(path)?;
+    let mut out = create_replacement(path, &tmp.path)?;
     let mut staged = Staged {
         path: path.to_path_buf(),
         tmp,
@@ -192,7 +184,7 @@ pub fn commit(mut staged: Staged) -> Result<(), AddError> {
     let Some(seen) = staged.seen.take() else {
         return Err(AddError::Changed);
     };
-    if !put_in_place(&mut RealDisk, &staged.tmp, &staged.path, seen)? {
+    if !put_in_place(&mut RealDisk, &staged.tmp.path, &staged.path, seen)? {
         return Err(AddError::Changed);
     }
     Ok(())
