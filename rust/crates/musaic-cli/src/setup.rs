@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json, value::RawValue};
 
 use musaic_commands::claude_desktop::{self, Platform};
+use musaic_core::replace::{Disk, RealDisk, put_synced};
 
 use crate::commands::{EXIT_OK, EXIT_PROBLEMS, Outcome};
 
@@ -394,7 +395,12 @@ struct Written {
     backup: Option<PathBuf>,
 }
 
+/// Replace `path`, whole or not at all, also after a power loss.
 pub(crate) fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    write_atomic_on(&mut RealDisk, path, text)
+}
+
+fn write_atomic_on(disk: &mut dyn Disk, path: &Path, text: &str) -> std::io::Result<()> {
     // A host config kept as a symlink (dotfiles) is updated where it points,
     // not replaced by a plain file.
     let resolved;
@@ -414,7 +420,7 @@ pub(crate) fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     // others while it is written.
     let before = std::fs::metadata(path).ok().map(|m| m.permissions());
     let tmp = path.with_extension(format!("musaic-tmp-{}", std::process::id()));
-    let write = || -> std::io::Result<()> {
+    let write = |disk: &mut dyn Disk| -> std::io::Result<()> {
         use std::io::Write;
         let mut opts = std::fs::OpenOptions::new();
         opts.write(true).create(true).truncate(true);
@@ -423,13 +429,14 @@ pub(crate) fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(0o600);
         }
-        opts.open(&tmp)?.write_all(text.as_bytes())?;
+        let mut out = opts.open(&tmp)?;
+        out.write_all(text.as_bytes())?;
         if let Some(perms) = before {
             std::fs::set_permissions(&tmp, perms)?;
         }
-        std::fs::rename(&tmp, path)
+        put_synced(disk, out, &tmp, path)
     };
-    let result = write();
+    let result = write(disk);
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -582,6 +589,71 @@ fn failure_outcome(plans: &[HostPlan], why: &str) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Notes each step with what the file holds under its name.
+    struct Watched {
+        path: PathBuf,
+        steps: Vec<(&'static str, String)>,
+        fail_at: Option<&'static str>,
+    }
+
+    impl Watched {
+        fn at(&mut self, step: &'static str) -> std::io::Result<()> {
+            let held = std::fs::read_to_string(&self.path).unwrap();
+            self.steps.push((step, held));
+            if self.fail_at == Some(step) {
+                return Err(std::io::ErrorKind::StorageFull.into());
+            }
+            Ok(())
+        }
+    }
+
+    impl Disk for Watched {
+        fn sync_file(&mut self, file: &std::fs::File) -> std::io::Result<()> {
+            self.at("sync file")?;
+            RealDisk.sync_file(file)
+        }
+        fn rename(&mut self, from: &Path, to: &Path) -> std::io::Result<()> {
+            assert_eq!(std::fs::read_to_string(from).unwrap(), "new");
+            self.at("rename")?;
+            RealDisk.rename(from, to)
+        }
+        fn sync_dir(&mut self, dir: &Path) -> std::io::Result<()> {
+            assert_eq!(Some(dir), self.path.parent());
+            self.at("sync folder")?;
+            RealDisk.sync_dir(dir)
+        }
+    }
+
+    #[test]
+    fn a_host_config_is_synced_before_it_takes_its_name_and_the_folder_after() {
+        for fail_at in [None, Some("sync file"), Some("rename")] {
+            let t = tempfile::tempdir().unwrap();
+            let path = t.path().join("host.json");
+            std::fs::write(&path, "old").unwrap();
+            let mut disk = Watched {
+                path: path.clone(),
+                steps: Vec::new(),
+                fail_at,
+            };
+            let result = write_atomic_on(&mut disk, &path, "new");
+            assert_eq!(result.is_ok(), fail_at.is_none());
+            let all = [
+                ("sync file", "old"),
+                ("rename", "old"),
+                ("sync folder", "new"),
+            ];
+            let reached = match fail_at {
+                Some("sync file") => 1,
+                Some(_) => 2,
+                None => 3,
+            };
+            let seen: Vec<_> = disk.steps.iter().map(|(s, h)| (*s, h.as_str())).collect();
+            assert_eq!(seen, all[..reached]);
+            let left: Vec<_> = std::fs::read_dir(t.path()).unwrap().flatten().collect();
+            assert_eq!(left.len(), 1, "no temporary file: {left:?}");
+        }
+    }
 
     #[test]
     fn timestamps_are_utc_stamps() {

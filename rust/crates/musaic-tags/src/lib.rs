@@ -31,5 +31,6 @@ pub use apply::{
 pub use cover::{build_picture, normalize_to_jpeg};
 pub use flac::{FlacFile, Picture, SaveReport, VorbisComment};
 pub use sidecar::{
-    is_cover_sidecar_name, restore_cover_sidecars, save_cover_to_album_dir, write_cover_file,
+    RestoreStopped, is_cover_sidecar_name, restore_cover_sidecars, save_cover_to_album_dir,
+    write_cover_file,
 };

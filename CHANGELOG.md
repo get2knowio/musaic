@@ -180,6 +180,15 @@ Security.
   nothing, when one of them is missing or damaged; it could have put back an empty cover. It
   writes the old cover files before it removes the newer one, so the folder is never without
   a cover in between.
+- **A power loss while settings are saved no longer leaves an empty `config.json`,** with
+  which Musaic started without its library folder. The same goes for an assistant's own
+  configuration file when `musaic-cli setup` changes it.
+- An undo that fails while it puts cover files back now refreshes the cover shown, when it had
+  already changed one.
+- What a crash left of an assistant change's saved copies, when the change itself was never
+  recorded, is removed at a start after 90 days, like the copies of recorded changes.
+- An album can be written as soon as its save is shown as ended. Checking an interrupted save
+  could be refused in that moment, as if another change to the album were running.
 - Converting a multi-disc set no longer moves along the temporary files that a crash left while
   a cover or the track-tag file was written: they go to the trash with the other clutter. The
   next save in a folder removes them too.

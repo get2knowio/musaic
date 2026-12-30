@@ -986,7 +986,7 @@ fn interrupted(app: &App, batch_id: &str) {
     let saved_any = saves.peek().is_some();
     // Not running any more: to be accounted for from its files.
     for save in saves.filter(|s| s.state == SaveState::Running) {
-        unaccounted(app, &save.save_id);
+        unaccounted(app, &save.save_id, &mut None);
     }
     if let Err(e) = app
         .0

@@ -184,9 +184,10 @@ fn turn(
     if env.store.open_save(id).is_some() {
         return Ok(skip(member, "unfinished_save"));
     }
-    let Some(_slot) = control.gate.album_slot(&[id]) else {
+    let mut slot = control.gate.album_slot(&[id]);
+    if slot.is_none() {
         return Ok(skip(member, "busy"));
-    };
+    }
     if shared.contains(id) {
         return Ok(skip(member, "shared_folder"));
     }
@@ -251,7 +252,7 @@ fn turn(
         }
     };
     drop(_approving);
-    let save = album_save::run(env, prepared);
+    let save = album_save::run(env, prepared, &mut slot);
     if env.stop_at.is_some() && save.state.open() {
         return Ok(Turn::Died);
     }

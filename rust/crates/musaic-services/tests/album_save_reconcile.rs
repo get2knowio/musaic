@@ -201,7 +201,7 @@ impl World {
     fn stopped(&mut self, at: StopAt) -> String {
         let request = self.request.clone();
         let id = self.env(Some(at), |env| match begin(env, &request).unwrap() {
-            Begun::New(p) => run(env, p).save_id,
+            Begun::New(p) => run(env, p, &mut None).save_id,
             Begun::Existing(_) => panic!("a new key"),
         });
         self.store = SaveStore::open(&self.records);
@@ -373,7 +373,7 @@ fn a_tracks_own_tags_follow_its_file_through_a_swap() {
             None => {
                 let request = w.request.clone();
                 w.env(None, |env| match begin(env, &request).unwrap() {
-                    Begun::New(p) => run(env, p),
+                    Begun::New(p) => run(env, p, &mut None),
                     Begun::Existing(_) => panic!("a new key"),
                 });
             }

@@ -664,9 +664,13 @@ impl<'a> Aside<'a> {
             };
             let aside = Aside { live, suffix };
             let main = aside.path("");
-            match std::fs::File::create_new(&main) {
-                Ok(_) if aside.has_leftovers() => std::fs::remove_file(&main)?,
-                Ok(_) => return Ok(aside),
+            // The handle is closed before the name is looked at again: on
+            // Windows a file removed while it is open stays, pending, and
+            // another claim of that name is then denied instead of told it
+            // exists.
+            match std::fs::File::create_new(&main).map(drop) {
+                Ok(()) if aside.has_leftovers() => std::fs::remove_file(&main)?,
+                Ok(()) => return Ok(aside),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(e) => return Err(e),
             }

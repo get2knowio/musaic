@@ -32,7 +32,7 @@ docs/                    design notes (desktop.md: the shell, packaging, quittin
 
 | Crate | Role |
 |---|---|
-| `musaic-core` | Shared primitives: album ids (first 16 hex chars of the SHA-1 of the album's resolved path), config (`config.json`, config dir), the album-field accessors, Python-compatible string helpers the stored data depends on |
+| `musaic-core` | Shared primitives: album ids (first 16 hex chars of the SHA-1 of the album's resolved path), config (`config.json`, config dir), the album-field accessors, Python-compatible string helpers the stored data depends on; the synced replacement of a small settings file (`replace.rs`, also used by `musaic-cli`) |
 | `musaic-log` | Small logging facade for the lower crates; `musaic-app` installs the sink that writes `server.log` |
 | `musaic-db` | Opens, creates and migrates the SQLite database (schema v32; a v16 file from the Python app is backed up, then migrated; a v17+ file is first copied to a snapshot at startup, `musaic-services/src/startup.rs`; v24 folds the old job table into the delegated-work store, keeping each old job as a `research_history` row; v25 marks a match the collector approved, `albums.mb_anchor_chosen`; v26 adds what each album's last lookup found (`local_attempts.rs`), a batch's origin and the digest a request was made from; v27 adds when a pairing last listened, `last_listened_at`; v28 adds what each committed scan found, `scan_commits.rs`, and which albums a check run could not look at; v29 adds where a scan was started from, what each scan with new albums still owes research or why nothing was sent, `scan_dispatches.rs`, a batch's scan and the digest a question was asked from; v30 adds who confirmed an album's release, `release_confirmations.rs`, and the automation rule's runs and each album's decision, `automation_runs.rs`; v31 adds the cover rule's runs and each listed album, `cover_runs.rs`; v32 adds the waiting reason `checks_running` to `scan_dispatches`); the albums "Research all" reads (`research_scope.rs`); all SQL for albums, findings, check inputs, fingerprints, tags, backups and snapshots, delegated work and its batches (`delegated_work.rs`, `work_batches`), the one consistent read behind Review (`review.rs`), and for folding the rows of a multi-disc set into one (`merge.rs`) |
 | `musaic-secrets` | API keys in the OS keyring (`keyring` crate), the one-time move of keys out of the settings table, the in-memory test store |
@@ -252,7 +252,9 @@ the SSE relay). Callers never call those directly.
   `AlbumMbAnchorSet`). A save is the one writer of its album while it runs
   (`WorkGate::album_slot`; every other writer of that album is refused), writes exactly the
   list the collector approved (`musaic-services/src/album_write.rs`), and nothing before
-  the approval's digests match what is on disk (`approval.rs`).
+  the approval's digests match what is on disk (`approval.rs`). It gives the place back in the
+  same step that makes its end readable (`SaveStore::end`), before the event: the UI accounts
+  for an unfinished save as soon as it reads of one.
 - `AutomationChanged(run_id)` is the same kind of report for a run of the automation rule
   (spec 020): no rerun subscriber. A run is owed by the snapshot save, works one album at a
   time on the research dispatcher's thread, and confirms a release (`AlbumMbAnchorSet` with
@@ -723,4 +725,9 @@ See `SECURITY.md`.
   up to the config dir and refuses the change when that fails). A saved copy is compared with
   its digest before it is put back. An undo writes the saved cover files first and removes the
   others after (`restore_cover_sidecars` in `musaic-tags/src/sidecar.rs`).
+- `config.json` and a host's configuration file are replaced in the same order as a FLAC,
+  through `musaic-core/src/replace.rs` (neither crate can use `musaic-tags`).
+- A change record's folder without a row is removed at startup only once everything in it is
+  older than the time rows are kept (`agent_changes::remove_orphans`): the row can be in
+  another copy of the database until then.
 - MusicBrainz is paced (one request per second) by `musaic-net`; do not bypass the client.

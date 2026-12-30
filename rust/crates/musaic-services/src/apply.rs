@@ -706,7 +706,13 @@ fn run(
     {
         match musaic_tags::restore_cover_sidecars(album_dir, saved) {
             Ok(changed) => had_art_change |= changed,
-            Err(e) => sidecar_error = Some(format!("the cover files could not be put back: {e}")),
+            Err(stopped) => {
+                had_art_change |= stopped.changed;
+                sidecar_error = Some(format!(
+                    "the cover files could not be put back: {}",
+                    stopped.error
+                ));
+            }
         }
     }
 

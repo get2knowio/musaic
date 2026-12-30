@@ -20,7 +20,7 @@
 //! synced, and so is every folder down to it, before the row is written and the
 //! apply may start, so that a power loss cannot leave an album changed whose
 //! copies are gone. Rows older than 90 days are pruned with their directories
-//! (at startup).
+//! (at startup), and so are directories as old that have no row ([`remove_orphans`]).
 //!
 //! Once the change finished, its after-image is stored beside it
 //! (`after.json` and the row's `after`): for every file it touched, the name
@@ -32,6 +32,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
 
 use musaic_commands::auth::random_hex;
 use musaic_commands::tools::fix::{FixDiff, ProposedPatch};
@@ -601,6 +602,78 @@ pub fn finish(conn: &Connection, id: &str, state: &str, outcome: &str) -> Result
 /// The directory of one change's record.
 pub fn change_dir(config_dir: &Path, id: &str) -> PathBuf {
     config_dir.join(DIR).join(id)
+}
+
+/// Whether `name` is an id as [`record_spec`] makes them.
+fn is_change_id(name: &str) -> bool {
+    name.strip_prefix("ch_").is_some_and(|hex| {
+        hex.len() == 16 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+/// Remove the directories a crash left without a row, once everything in them
+/// was last written before `cutoff`, the time before which rows are pruned too.
+/// Called at startup, after that pruning. Returns the ids removed.
+///
+/// The age is what makes a missing row safe to go by after a restore. A row is
+/// written after its directory, and the row's time is that of the change: were
+/// the row of a directory this old in any other copy of the database, the next
+/// start with that copy would prune it, directory and all. A younger directory
+/// may have its row in one, and stays.
+///
+/// Only plain directories with the exact name of a change are looked at, never
+/// through a link; one that holds a link or cannot be read in full stays.
+pub fn remove_orphans(conn: &Connection, config_dir: &Path, cutoff: SystemTime) -> Vec<String> {
+    let root = config_dir.join(DIR);
+    let mut removed = Vec::new();
+    if !std::fs::symlink_metadata(&root).is_ok_and(|m| m.is_dir()) {
+        return removed;
+    }
+    for entry in std::fs::read_dir(&root).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let Some(id) = name.to_str().filter(|n| is_change_id(n)) else {
+            continue;
+        };
+        let result = match all_before(&entry.path(), cutoff) {
+            Ok(true) => match musaic_db::agent::get_change(conn, id) {
+                Ok(None) => std::fs::remove_dir_all(entry.path()).map_err(|e| e.to_string()),
+                Ok(Some(_)) => continue,
+                Err(e) => Err(e.to_string()),
+            },
+            Ok(false) => continue,
+            Err(e) => Err(e.to_string()),
+        };
+        match result {
+            Ok(()) => removed.push(id.to_owned()),
+            Err(_) => musaic_log::warning(
+                "musaic.agent",
+                &format!("the leftover change record {id} could not be removed"),
+            ),
+        }
+    }
+    removed
+}
+
+/// Whether `dir` is a plain directory holding only plain files and directories,
+/// it and all of them last modified before `cutoff`.
+fn all_before(dir: &Path, cutoff: SystemTime) -> io::Result<bool> {
+    let meta = std::fs::symlink_metadata(dir)?;
+    if !meta.is_dir() || meta.modified()? >= cutoff {
+        return Ok(false);
+    }
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        let meta = std::fs::symlink_metadata(&path)?;
+        let old = if meta.is_dir() {
+            all_before(&path, cutoff)?
+        } else {
+            meta.is_file() && meta.modified()? < cutoff
+        };
+        if !old {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 // ------------------------------------------------------------- after-image
