@@ -1205,4 +1205,12 @@ describe("research after a scan, in Activity (spec 019)", () => {
     expect(entry(3)).toHaveTextContent("Not sent to research yet: the lookups could not finish");
     expect(entry(4)).toHaveTextContent("Nothing sent to research. Left out: 3 settled.");
   });
+
+  it("tells checks still to run from checks that could not finish", async () => {
+    const owed = (waitingReason: string) => ({ state: "owed", waitingReason, queued: 0, leftOut: none });
+    const { entry } = await open([owed("checks_running"), owed("checks_incomplete"), owed("the_moon")]);
+    expect(entry(0)).toHaveTextContent("Not sent to research yet: some checks have not finished.");
+    expect(entry(1)).toHaveTextContent("Not sent to research yet: some checks could not finish.");
+    expect(entry(2)).toHaveTextContent("Not sent to research yet.");
+  });
 });

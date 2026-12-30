@@ -136,17 +136,10 @@ pub const V28_OBJECTS: &[(&str, &str, &str)] = &[
 ];
 
 /// The v29 objects in `sqlite_master` order, after [`V28_OBJECTS`] (the added
-/// columns add no row).
+/// columns add no row; `scan_dispatches` was made again in v32).
 #[allow(dead_code)]
-pub const V29_OBJECTS: &[(&str, &str, &str)] = &[
-    ("table", "scan_dispatches", "scan_dispatches"),
-    (
-        "index",
-        "sqlite_autoindex_scan_dispatches_1",
-        "scan_dispatches",
-    ),
-    ("index", "delegated_work_album_kind", "delegated_work"),
-];
+pub const V29_OBJECTS: &[(&str, &str, &str)] =
+    &[("index", "delegated_work_album_kind", "delegated_work")];
 
 /// The v30 objects in `sqlite_master` order, after [`V29_OBJECTS`].
 #[allow(dead_code)]
@@ -204,4 +197,16 @@ pub const V31_OBJECTS: &[(&str, &str, &str)] = &[
         "cover_run_albums",
     ),
     ("index", "cover_run_albums_album", "cover_run_albums"),
+];
+
+/// The v32 objects in `sqlite_master` order, after [`V31_OBJECTS`]: a v29
+/// table made again.
+#[allow(dead_code)]
+pub const V32_OBJECTS: &[(&str, &str, &str)] = &[
+    ("table", "scan_dispatches", "scan_dispatches"),
+    (
+        "index",
+        "sqlite_autoindex_scan_dispatches_1",
+        "scan_dispatches",
+    ),
 ];

@@ -567,6 +567,7 @@ fn delegation_tables(conn: &Connection) -> Vec<(String, i64)> {
         .chain(delegation_schema::V29_OBJECTS)
         .chain(delegation_schema::V30_OBJECTS)
         .chain(delegation_schema::V31_OBJECTS)
+        .chain(delegation_schema::V32_OBJECTS)
         .filter(|(ty, name, _)| *ty == "table" && *name != "research_history")
         .map(|(_, table, _)| {
             let expected = match *table {

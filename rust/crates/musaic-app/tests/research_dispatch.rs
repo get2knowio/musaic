@@ -502,26 +502,53 @@ fn the_app_can_be_dropped_while_the_dispatcher_sleeps() {
     drop(scratch);
 }
 
+/// It is held back while a check is unfinished, and says whether one is still
+/// to come or could not do its work.
 #[test]
-fn unfinished_checks_hold_it_back_until_a_retry_makes_them_final() {
-    let w = World::on();
-    w.add(&[ONE]);
-    // One check of the scan failed before it was looked at. No later run may
-    // take its place: the fingerprints' own rerun can come after the checks
-    // already count as finished.
-    let scan = w.scan_then(|w| {
-        w.checked();
-        w.quiet();
-        w.sql(
+fn unfinished_checks_hold_it_back_until_they_are_final() {
+    for (what, change, why) in [
+        (
+            "one failed",
             "UPDATE check_runs SET status = 'failed' WHERE id =
-                 (SELECT MAX(id) FROM check_runs WHERE check_id = 'no-cover-art')",
-        );
-    });
-    w.waiting(&scan, Waiting::ChecksIncomplete);
-    assert!(w.asked().is_empty());
-    until("the retry", || w.app.ops().scan().retry_checks(&scan).ok());
-    assert_eq!(w.ended(&scan).queued, 1);
-    assert_eq!(w.asked(), [ONE]);
+                 (SELECT MAX(id) FROM check_runs WHERE check_id = 'track-gaps')",
+            Waiting::ChecksIncomplete,
+        ),
+        (
+            "one could not look at the album",
+            "UPDATE check_runs SET unevaluated_json = (SELECT json_array(id) FROM albums)
+             WHERE id = (SELECT MAX(id) FROM check_runs WHERE check_id = 'track-gaps')",
+            Waiting::ChecksIncomplete,
+        ),
+        (
+            "one is still to run",
+            "DELETE FROM check_runs WHERE check_id = 'track-gaps'",
+            Waiting::ChecksRunning,
+        ),
+    ] {
+        let w = World::on();
+        w.add(&[ONE]);
+        // Changed before the scan is looked at. No later run may take its
+        // place: the fingerprints' own rerun can come after the checks already
+        // count as finished.
+        let scan = w.scan_then(|w| {
+            w.checked();
+            w.quiet();
+            w.sql(change);
+        });
+        w.waiting(&scan, why);
+        w.passes();
+        assert_eq!(w.row(&scan).unwrap().waiting, Some(why), "{what}");
+        assert!(w.asked().is_empty(), "{what}");
+        if why == Waiting::ChecksIncomplete {
+            until("the retry", || w.app.ops().scan().retry_checks(&scan).ok());
+        } else {
+            until("the check", || {
+                w.app.ops().checks().run("track-gaps", "all", None).ok()
+            });
+        }
+        assert_eq!(w.ended(&scan).queued, 1, "{what}");
+        assert_eq!(w.asked(), [ONE], "{what}");
+    }
 }
 
 #[test]

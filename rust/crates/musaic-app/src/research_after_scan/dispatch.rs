@@ -631,7 +631,8 @@ impl Worker {
         let (checks, present) = app.ops().scan().checks_of(conn, &record)?;
         match checks.state {
             CheckState::Running => {
-                return Self::wait(app, conn, scan_id, None, soon).map(Some);
+                let why = Some(Waiting::ChecksRunning);
+                return Self::wait(app, conn, scan_id, why, soon).map(Some);
             }
             // Only a retry changes this, and a retry wakes.
             CheckState::Incomplete => {
@@ -654,11 +655,12 @@ impl Worker {
             Lookups::Ended(looked) => return Ok(Some(looked)),
         }
         // Asked from findings a check is about to change, a question could be
-        // the wrong one.
+        // the wrong one. One that could not look at an album is not waited for
+        // once nothing can still bring it there.
         let library_path = &record.library_path;
         let rest = &app.0.checks_rest;
         if !present.is_empty() && rest.still_to_come(app, conn, library_path, &present, soon)? {
-            let why = Some(Waiting::ChecksIncomplete);
+            let why = Some(Waiting::ChecksRunning);
             return Self::wait(app, conn, scan_id, why, soon).map(Some);
         }
         self.ask(app, conn, library, row, &record, &new).map(Some)
