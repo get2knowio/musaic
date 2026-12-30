@@ -11,9 +11,12 @@ use std::path::Path;
 use common::{AgentWorld, agent_world_scanned};
 use musaic_commands::{Decision, PermissionKind as K};
 use musaic_scan::flacmeta;
-use musaic_services::agent_changes::{ALBUM_PREFIX, BeforeImage, TRACK_PREFIX};
+use musaic_services::agent_changes::{
+    ALBUM_PREFIX, BeforeImage, ChangeInput, ImageSpec, TRACK_PREFIX, record_spec_on,
+};
 use musaic_tags::apply::{FIELD_TO_VORBIS, TRACK_FIELD_TO_VORBIS};
 use musaic_tags::flac::{FlacFile, Picture};
+use musaic_tags::replace::{Disk, RealDisk};
 use serde_json::json;
 
 const ALL: &[K] = &[
@@ -350,6 +353,148 @@ fn a_cover_apply_is_undone_by_restoring_the_sidecars_and_every_embedded_picture(
         musaic_db::agent::prune_changes(&conn, "2099-01-01T00:00:00Z").unwrap(),
         [id]
     );
+}
+
+/// The disk a record is written to: what was asked of it, in order, and one
+/// kind of step that fails from its `n`th time on.
+struct Traced {
+    conn: rusqlite::Connection,
+    root: std::path::PathBuf,
+    steps: Vec<String>,
+    fail: Option<(&'static str, usize)>,
+}
+
+impl Traced {
+    fn at(&mut self, step: &'static str, path: &Path) -> std::io::Result<()> {
+        // The apply starts when the record is there: not before all this.
+        assert!(
+            musaic_db::agent::list_changes(&self.conn)
+                .unwrap()
+                .is_empty()
+        );
+        let path = path.strip_prefix(&self.root).unwrap();
+        let path = path.to_string_lossy().replace('\\', "/");
+        self.steps.push(format!("{step} {path}"));
+        if let Some((at, n)) = &mut self.fail
+            && *at == step
+        {
+            if *n == 0 {
+                return Err(std::io::ErrorKind::StorageFull.into());
+            }
+            *n -= 1;
+        }
+        Ok(())
+    }
+}
+
+impl Disk for Traced {
+    fn sync_file(&mut self, file: &std::fs::File) -> std::io::Result<()> {
+        let root = self.root.clone();
+        self.at("file", &root)?;
+        RealDisk.sync_file(file)
+    }
+    fn rename(&mut self, from: &Path, to: &Path) -> std::io::Result<()> {
+        self.at("rename", to)?;
+        RealDisk.rename(from, to)
+    }
+    fn sync_dir(&mut self, dir: &Path) -> std::io::Result<()> {
+        self.at("folder", dir)?;
+        RealDisk.sync_dir(dir)
+    }
+}
+
+#[test]
+fn a_record_is_on_the_disk_before_the_change_may_start() {
+    let c = case();
+    let dir = Path::new(&c.path);
+    std::fs::write(dir.join("cover.jpg"), b"prior sidecar").unwrap();
+    let first = tag_state(dir).keys().next().unwrap().clone();
+    let mut f = FlacFile::open(&dir.join(first)).unwrap();
+    f.clear_pictures();
+    f.add_picture(picture(3, "image/png", "front", b"prior picture"));
+    f.save().unwrap();
+    let art = art_state(dir);
+    let conn = musaic_db::open_connection(c.w.app.db_path()).unwrap();
+    let lib = c.w.app.library_dir();
+    let row = musaic_services::agent_read::cached_row(&conn, lib.as_deref(), &c.album).unwrap();
+    let config = c.w.app.config_dir();
+    let record = |fail| {
+        let mut disk = Traced {
+            conn: musaic_db::open_connection(c.w.app.db_path()).unwrap(),
+            root: config.to_path_buf(),
+            steps: Vec::new(),
+            fail,
+        };
+        let result = record_spec_on(
+            &mut disk,
+            &conn,
+            config,
+            &ChangeInput {
+                pairing_id: Some(&c.p.pairing_id),
+                proposal_id: "pr_x",
+                approval_id: None,
+                now: "2027-01-15T08:00:00Z",
+            },
+            &row,
+            &ImageSpec {
+                cover: true,
+                ..Default::default()
+            },
+            None,
+        );
+        (result, disk.steps)
+    };
+
+    // Any step that fails refuses the change and leaves nothing.
+    for (step, n) in [
+        ("file", 0),
+        ("file", 1),
+        ("rename", 0),
+        ("rename", 2),
+        ("folder", 0),
+    ] {
+        let (result, _) = record(Some((step, n)));
+        assert!(result.is_err(), "{step} {n}");
+        assert!(musaic_db::agent::list_changes(&conn).unwrap().is_empty());
+        let left = std::fs::read_dir(config.join("agent-changes")).unwrap();
+        assert_eq!(left.count(), 0, "{step} {n}");
+        assert_eq!(art_state(dir), art);
+    }
+
+    let (result, steps) = record(None);
+    let own = format!("agent-changes/{}", result.unwrap());
+    // Every file is synced before it has its name.
+    let named: Vec<&str> = steps
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| Some((i, s.strip_prefix("rename ")?)))
+        .inspect(|(i, _)| assert_eq!(steps[i - 1], "file "))
+        .map(|(_, path)| path)
+        .collect();
+    let mut on_disk = Vec::new();
+    for sub in ["sidecars", "pictures", ""] {
+        for e in std::fs::read_dir(config.join(&own).join(sub)).unwrap() {
+            let e = e.unwrap();
+            if e.path().is_file() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                on_disk.push(format!("{own}/{sub}/{name}").replace("//", "/"));
+            }
+        }
+    }
+    on_disk.sort();
+    let mut sorted = named.clone();
+    sorted.sort_unstable();
+    assert_eq!(sorted, on_disk);
+    assert_eq!(*named.last().unwrap(), format!("{own}/before.json"));
+    // Then every folder a copy is reached by.
+    let folders = [
+        format!("folder {own}/sidecars"),
+        format!("folder {own}/pictures"),
+        format!("folder {own}"),
+        "folder agent-changes".to_owned(),
+        "folder ".to_owned(),
+    ];
+    assert_eq!(steps[steps.len() - folders.len()..], folders);
 }
 
 #[cfg(unix)]

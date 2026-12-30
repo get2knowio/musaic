@@ -175,6 +175,14 @@ Security.
   and the file that holds an album's track tags are now fully on the disk before they replace
   the old ones. A file moved to a trash on another drive gets its name there only once the copy
   is complete, and the original is removed after that.
+- **Undoing an assistant's change is safe against a crash or power loss.** The copies Undo
+  needs are now fully on the disk before the album is changed, and Undo refuses, changing
+  nothing, when one of them is missing or damaged; it could have put back an empty cover. It
+  writes the old cover files before it removes the newer one, so the folder is never without
+  a cover in between.
+- Converting a multi-disc set no longer moves along the temporary files that a crash left while
+  a cover or the track-tag file was written: they go to the trash with the other clutter. The
+  next save in a folder removes them too.
 - Offline, **Tags don't match canonical** never ran and Review did not say so. It now checks
   the albums that have no MusicBrainz match, whose missing tags and sort names need no
   lookup, and Review says for how many others it has not run. Those keep their findings and
@@ -194,6 +202,12 @@ Security.
 - A database restore is now also refused, with nothing changed, while another program (a
   database browser, say) is using the library database. Before, that program closing it at
   the wrong moment could lose what was written right after the restore.
+- A program that has the library database open without having read it yet, or opens it while a
+  restore runs, can no longer mix the old database and the restored one, which could damage
+  both. It waits, and then reads the restored one. A restore now writes into the database file
+  instead of putting another in its place, so the file is there at every moment, also after a
+  crash, and keeps its permissions. It needs free space of about twice the size of the current
+  database while it runs, for the copy it keeps and its journal.
 - Fingerprinting that a database restore interrupts goes on by itself, whether the restore
   succeeds or is refused, and a restored database gets the fingerprints it lacks. It used to
   wait for the next scan.

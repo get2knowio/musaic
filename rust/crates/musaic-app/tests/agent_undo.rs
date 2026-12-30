@@ -708,3 +708,72 @@ fn a_held_album_is_neither_applied_to_nor_undone() {
     assert_eq!(agent_err_code(&c.undo(&id).unwrap_err()), "BUSY");
     assert_eq!(digest(dir), after);
 }
+
+/// What a power loss can leave of a copy the record needs: nothing, an empty
+/// file or a part of it. The undo refuses, and restores no empty cover.
+#[test]
+fn a_saved_copy_that_is_not_whole_refuses_the_undo_and_writes_nothing() {
+    let c = case();
+    let dir = Path::new(&c.path);
+    std::fs::write(dir.join("cover.jpg"), b"prior sidecar").unwrap();
+    let mut f = FlacFile::open(&dir.join(&flacs(dir)[0])).unwrap();
+    f.clear_pictures();
+    f.add_picture(picture(3, "image/png", "front", b"prior picture"));
+    f.save().unwrap();
+    rescan(&c.w);
+    let before = art_state(dir);
+    c.apply(json!({"cover": {"source": "url", "url": "https://covers.example.com/front.jpg"}}));
+    let id = c.change_id();
+    let files = digest(dir);
+    let conn = musaic_db::open_connection(c.w.app.db_path()).unwrap();
+    let row = musaic_db::agent::get_change(&conn, &id).unwrap().unwrap();
+    let image: musaic_services::agent_changes::BeforeImage =
+        serde_json::from_str(&row.before).unwrap();
+    let cover = image.cover.unwrap();
+    let mut saved = vec![cover.sidecars[0].saved_as.clone()];
+    saved.extend(
+        cover
+            .embedded
+            .values()
+            .flatten()
+            .map(|p| p.saved_as.clone()),
+    );
+    assert!(saved.len() >= 2, "{saved:?}");
+
+    let refused = |what: &str| {
+        let e = c.undo(&id).unwrap_err();
+        assert_eq!(agent_err_code(&e), "CONFLICT", "{what}: {e:?}");
+        assert!(format!("{e:?}").contains("missing or damaged"), "{e:?}");
+        assert_eq!(digest(dir), files, "{what}");
+        assert_eq!(musaic_db::agent::list_changes(&conn).unwrap().len(), 1);
+    };
+    for copy in &saved {
+        let path = c.w.app.config_dir().join(copy);
+        let whole = std::fs::read(&path).unwrap();
+        for left in [None, Some(&whole[..0]), Some(&whole[..5])] {
+            match left {
+                Some(bytes) => std::fs::write(&path, bytes).unwrap(),
+                None => std::fs::remove_file(&path).unwrap(),
+            }
+            refused(&format!("{copy}: {left:?}"));
+        }
+        std::fs::write(&path, whole).unwrap();
+    }
+
+    // A record made before it held the digests of the cover files.
+    let mut old: serde_json::Value = serde_json::from_str(&row.before).unwrap();
+    for s in old["cover"]["sidecars"].as_array_mut().unwrap() {
+        assert!(s.as_object_mut().unwrap().remove("sha256").is_some());
+    }
+    conn.execute(
+        "UPDATE agent_changes SET before = ?1 WHERE id = ?2",
+        [&old.to_string(), &id],
+    )
+    .unwrap();
+    let path = c.w.app.config_dir().join(&saved[0]);
+    std::fs::write(&path, b"").unwrap();
+    refused("an older record");
+    std::fs::write(&path, b"prior sidecar").unwrap();
+    assert!(c.undo(&id).unwrap().complete);
+    assert_eq!(art_state(dir), before);
+}

@@ -274,7 +274,8 @@ the SSE relay). Callers never call those directly.
   `AlbumCoverChanged` under `in_bulk_run`; a run publishes one `BulkBatchCompleted` for what
   it wrote, and so does a restore. A restore rebuilds only the files the run's write left
   unchanged, and needs no consent. A track renamed since is found by its exact recorded
-  content among the plain files of the album's own folder; two with that content are both
+  content among the plain files of the album's own folder (not what a crash left of a write,
+  `is_save_temp`); two with that content are both
   left, and so is a renamed cover file. Pausing the rule or turning it off changes the consent
   file at once, also during a database restore, and never waits for one with the consent lock
   held; the waiting lists are ended once the file is there again, or at the next start
@@ -284,18 +285,26 @@ the SSE relay). Callers never call those directly.
   and turned off in the same way (`App::database_now`).
 - Every connection to the library database is opened through `musaic_db::open_connection` or
   `Db::open`, never `Connection::open`: neither creates a file (only `Db::open_or_create`
-  does), and both wait while a restore replaces the file (`musaic-db/src/file.rs`). The
+  does), and both wait while a restore replaces its content (`musaic-db/src/file.rs`). The
   replacement first waits, at most 10 seconds, for every other open connection to
-  close, the file still whole; meanwhile a thread that has a connection may open another, so
+  close; meanwhile a thread that has a connection may open another, so
   the two never wait for each other. If one is still open then, the restore is refused on
   every platform (`RestoreError::InUse`, `Busy` with the reason `DatabaseInUse`) with nothing
-  changed: a connection whose close is under way while the files are swapped would remove the
-  restored database's WAL by its name. Another program's connection is not counted: once ours
+  changed. Another program's connection is not counted: once ours
   are closed, the last one takes the live file out of WAL mode, which SQLite allows only to
   the sole user of a file, and after 2 seconds of being refused that the restore is refused in
-  the same way (`held_elsewhere` in `musaic-db/src/backup.rs`). A leftover WAL nobody holds is
-  folded into the file by the same step, so what is set aside is whole, in rollback-journal
-  mode. So no connection is held over a network request without
+  the same way (`take_alone` in `musaic-db/src/backup.rs`). A leftover WAL nobody holds is
+  folded into the file by the same step. The exclusive lock that step takes is kept until the
+  restored content is complete. Under it the live database is copied to
+  `library.db.bak-<tag>`, whole and in rollback-journal mode, and the content is then written
+  over it by SQLite, in one transaction. **The live file is never moved, and no other takes its
+  name:** SQLite finds a journal by name, so a program with the old file open would use the
+  restored database's WAL as its own. A program that opened the file and has not read it holds
+  no lock and is not seen; it is told that the database is busy, and then reads the restored
+  one. While the lock is held, nothing in the app opens the live file but through SQLite: on
+  Unix, closing any other handle on it drops the lock. Not covered: a program that reads the
+  file without SQLite's locks (a file copy, `immutable=1`) while the content is written, or a
+  file system without working locks. So no connection is held over a network request without
   the work guard, unless a restore suspends its thread. An open's wait
   comes last in every lock order and can be made with any lock held: the replacing thread
   takes no lock while it lasts, and it ends before the restore does. A connection is not kept
@@ -703,5 +712,15 @@ See `SECURITY.md`.
   same order: `musaic-services/src/cover_sidecar.rs`). A file moved
   to another volume is copied to a temporary name (`.<name>.musaic-move.tmp`), synced, given
   its name only if that is free, and the source is removed last (`musaic-fsops/src/fsutil.rs`).
-  `musaic_scan::is_save_temp` knows the temporary names a tag save and such a move can leave.
+  `musaic_scan::is_save_temp` is the one place that knows every temporary name such a write or
+  move can leave in an album folder: a new one is added there. The next write in the folder
+  removes those left by a crash (none while another write is under way there:
+  `UnderWay` in `replace.rs`), a multi-disc conversion treats them as clutter, and a cover
+  restore does not take one for a renamed track. Each only where it is a plain file.
+- What a change can be undone or recovered from is on the disk before the change starts: the
+  files of a record are written whole and synced, and so are the folders made for them
+  (`create_dir_synced` in `replace.rs`; `agent_changes::record_spec` also syncs every folder
+  up to the config dir and refuses the change when that fails). A saved copy is compared with
+  its digest before it is put back. An undo writes the saved cover files first and removes the
+  others after (`restore_cover_sidecars` in `musaic-tags/src/sidecar.rs`).
 - MusicBrainz is paced (one request per second) by `musaic-net`; do not bypass the client.

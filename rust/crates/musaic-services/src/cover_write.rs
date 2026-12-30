@@ -428,6 +428,12 @@ pub struct Restored {
     pub damaged: bool,
 }
 
+/// Whether a file of this name can be one a run wrote and the collector renamed
+/// since: what a crash left of a write can hold the same bytes and is neither.
+fn can_be_renamed(name: &std::ffi::OsStr) -> bool {
+    !name.to_str().is_some_and(musaic_scan::is_save_temp)
+}
+
 /// The plain files directly in `dir`, by name, and their digests: no link is
 /// followed. Those `read` has are not read again.
 fn plain_files(dir: &Path, read: &BTreeMap<&str, Option<String>>) -> Vec<(OsString, String)> {
@@ -437,6 +443,7 @@ fn plain_files(dir: &Path, read: &BTreeMap<&str, Option<String>>) -> Vec<(OsStri
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
         .map(|e| e.file_name())
+        .filter(|n| can_be_renamed(n))
         .collect();
     names.sort();
     // Read under a name the folder spells another way.
@@ -710,8 +717,9 @@ fn renamed_cover(dir: &Path, album: &AlbumRecord, sidecar: &SidecarRecord) -> bo
             .flatten()
             .any(|e| {
                 // The size first, so that no track is read.
-                e.metadata()
-                    .is_ok_and(|m| m.is_file() && m.len() == album.image_bytes)
+                can_be_renamed(&e.file_name())
+                    && e.metadata()
+                        .is_ok_and(|m| m.is_file() && m.len() == album.image_bytes)
                     && digest(&e.path()).as_deref() == Some(sidecar.sha256.as_str())
             })
 }
@@ -931,5 +939,29 @@ mod tests {
         let (names, read) = located(&record);
         assert_eq!(names, [at("2"), at("1"), None]);
         assert_eq!(read, ["1.flac", "2.flac", "3.flac", "notes.txt"]);
+    }
+
+    #[test]
+    fn what_a_crash_left_of_a_write_is_no_copy_of_a_renamed_track() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let mut record = album(dir);
+        std::fs::rename(dir.join("1.flac"), dir.join("one.flac")).unwrap();
+        for left in [".1.flac.musaic-cover.tmp", ".1.flac.musaic-move.tmp"] {
+            std::fs::write(dir.join(left), b"1").unwrap();
+        }
+        assert_eq!(located(&record).0[0], Some("one.flac".into()));
+
+        let album = &mut record.albums[0];
+        album.image_bytes = 5;
+        let sidecar = SidecarRecord {
+            name: "cover.jpg".into(),
+            sha256: sha256(b"image"),
+            state: FileState::Written,
+        };
+        std::fs::write(dir.join(".cover.jpg.tmp"), b"image").unwrap();
+        assert!(!renamed_cover(dir, album, &sidecar));
+        std::fs::write(dir.join("my cover.jpg"), b"image").unwrap();
+        assert!(renamed_cover(dir, album, &sidecar));
     }
 }

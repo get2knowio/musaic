@@ -98,10 +98,12 @@ pub fn is_cover_sidecar_name(name: &str) -> bool {
 }
 
 /// Put the folder's cover sidecars back to exactly `saved` (bare name, bytes
-/// byte for byte): a cover sidecar the folder lists that is not among them
-/// by name is deleted, then each saved one is written (through a temporary
-/// name, synced, renamed over). Returns whether anything changed on disk. Used by an
-/// undo; an empty `saved` leaves the folder without any cover sidecar.
+/// byte for byte): each saved one is written (through a temporary name, synced,
+/// renamed over), and only then is a cover sidecar the folder lists that is not
+/// among them deleted, so that a crash in between leaves at least the saved
+/// ones written so far, and a write that fails leaves every other cover.
+/// Returns whether anything changed on disk. Used by an undo; an empty `saved`
+/// leaves the folder without any cover sidecar.
 pub fn restore_cover_sidecars(album_dir: &Path, saved: &[(String, Vec<u8>)]) -> io::Result<bool> {
     restore_cover_sidecars_on(&mut RealDisk, album_dir, saved)
 }
@@ -115,17 +117,7 @@ pub fn restore_cover_sidecars_on(
     saved: &[(String, Vec<u8>)],
 ) -> io::Result<bool> {
     let mut changed = false;
-    let listed: Vec<String> = fs::read_dir(album_dir)?
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| is_cover_sidecar_name(n) && album_dir.join(n).is_file())
-        .collect();
-    for name in &listed {
-        if !saved.iter().any(|(s, _)| s == name) {
-            fs::remove_file(album_dir.join(name))?;
-            changed = true;
-        }
-    }
+    let listed = listed_cover_sidecars(album_dir)?;
     for (name, bytes) in saved {
         let target = album_dir.join(name);
         if listed.contains(name) && fs::read(&target).is_ok_and(|b| b == *bytes) {
@@ -135,5 +127,42 @@ pub fn restore_cover_sidecars_on(
         write_whole(disk, &tmp, &target, bytes)?;
         changed = true;
     }
+    // As the folder lists them after the writes.
+    let listed = listed_cover_sidecars(album_dir)?;
+    for name in &listed {
+        if saved.iter().any(|(s, _)| s == name) {
+            continue;
+        }
+        let path = album_dir.join(name);
+        // A volume that ignores case can go on listing a file just written
+        // under the spelling it had before. A saved name that is listed itself
+        // has no other spelling: one file under both is then a link.
+        let mut other_spelling = None;
+        for (s, _) in saved.iter().filter(|(s, _)| !listed.contains(s)) {
+            let target = album_dir.join(s);
+            if disk.same_file(&path, &target)? {
+                other_spelling = Some(target);
+                break;
+            }
+        }
+        match other_spelling {
+            // The content is there; only the spelling is lost when this fails.
+            Some(target) => {
+                let _ = disk.rename(&path, &target);
+            }
+            None => {
+                disk.remove(&path)?;
+                changed = true;
+            }
+        }
+    }
     Ok(changed)
+}
+
+fn listed_cover_sidecars(album_dir: &Path) -> io::Result<Vec<String>> {
+    Ok(fs::read_dir(album_dir)?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| is_cover_sidecar_name(n) && album_dir.join(n).is_file())
+        .collect())
 }

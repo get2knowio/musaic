@@ -12,21 +12,22 @@
 //! * a snapshot name is a bare file name: empty, containing `/` or `\`, or
 //!   starting with `.` is rejected before touching the disk, and a name whose
 //!   resolved path leaves the snapshot dir (a symlink) is rejected after;
-//! * restore validates the upload first, moves `library.db` (+ `-wal`,
-//!   `-shm`) aside as `<name>.bak-<tag>` (a same-second clash adding `.1`,
-//!   `.2`, ...), copies the upload into place and reopens.
+//! * restore validates the upload first, sets `library.db` aside as
+//!   `<name>.bak-<tag>` (a same-second clash adding `.1`, `.2`, ...) and puts
+//!   the upload's content in its place.
 //!
 //! Differences from the Python app, all deliberate:
 //!
-//! * restore takes the live [`Db`] by value, folds its WAL and closes it
-//!   before moving files, so the aside copy is complete on its own (and in
-//!   rollback-journal mode, as a backup is; opening it as a library sets WAL). The
-//!   Python app moves the files under open connections; here a restore waits
-//!   for them to close, and is refused if one does not (`file.rs`).
+//! * the live file is never moved: a restore writes the new content into it, in
+//!   one transaction, while it has the file to itself ([`restore_from`] says why).
+//!   What is set aside is a copy, complete on its own (and in rollback-journal
+//!   mode, as a backup is; opening it as a library sets WAL). The Python app
+//!   moves the files under open connections; here a restore waits for them to
+//!   close, and is refused if one does not (`file.rs`).
 //! * a second restore in the same second gets names of its own for what it
 //!   sets aside (the Python app overwrites the first one's).
-//! * if the restored file cannot be opened, the previous database is put back
-//!   (the Python app leaves the broken file live and reports an error).
+//! * if the upload cannot be opened, the live database is not touched (the
+//!   Python app leaves the broken file live and reports an error).
 //! * an upload older than v16 is accepted and migrated on reopen, as
 //!   the Python app migrates it (only a version below `OLDEST_SCHEMA_VERSION` is
 //!   refused); the newest accepted version is this build's, not
@@ -50,6 +51,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, OpenFlags};
 
 use crate::{Db, OLDEST_SCHEMA_VERSION, Opened, SCHEMA_VERSION};
@@ -198,8 +200,17 @@ pub enum RestoreError {
     InUse,
     #[error("Couldn't replace live DB: {0}")]
     Swap(std::io::Error),
-    #[error("The restored database could not be opened ({0}); the previous database was put back.")]
+    /// Found on a copy of the upload, before the live database is touched.
+    #[error(
+        "The restored database could not be opened ({0}); the library database was not changed."
+    )]
     OpenFailed(crate::Error),
+    /// The content is in place, but the disk refused what comes after it.
+    #[error(
+        "The database was restored but could not be opened again ({error}). The previous one is in {}.",
+        aside.display()
+    )]
+    NotReopened { error: crate::Error, aside: PathBuf },
     #[error(transparent)]
     Db(#[from] crate::Error),
 }
@@ -393,13 +404,13 @@ pub struct RestoreInfo {
     pub size_bytes: u64,
     pub counts: Counts,
     pub restored_at: String,
-    /// Where the previous `library.db` (and any `-wal` / `-shm`) went.
+    /// Where the copy of the previous `library.db` is.
     pub aside_paths: Vec<PathBuf>,
     /// What reopening did (an older upload is migrated to [`SCHEMA_VERSION`]).
     pub opened: Opened,
 }
 
-/// A failed restore. `db` is the live database, open again, whenever it could
+/// A failed restore. `db` is the live database, still open, whenever it could
 /// be reopened (always, unless the disk itself is failing).
 pub struct RestoreFailed {
     pub error: RestoreError,
@@ -419,21 +430,38 @@ impl std::fmt::Debug for RestoreFailed {
 /// files (`library.db.bak-<tag>`, or `library.db.bak-<tag>.1` and so on when
 /// that is taken), `now` stamps `restored_at`.
 ///
-/// Order: validate (nothing touched on failure) -> wait for every other
-/// connection to close (nothing touched, and [`RestoreError::InUse`], when one
-/// stays open, one of another program's included) -> fold the WAL into the live
-/// file, take it out of WAL mode and close it -> move `library.db` (and a `-wal`
-/// or `-shm`, were there one) aside -> copy the upload in -> open it (migrating an older file to [`SCHEMA_VERSION`]). A failure after the move puts
-/// the previous files back and reopens them.
+/// Order: validate, and open and migrate a copy of the upload (nothing touched
+/// on failure) -> wait for every other connection to close, and take the live
+/// file for this one alone (nothing touched, and [`RestoreError::InUse`], when
+/// one stays open, one of another program's included) -> copy the live database
+/// to the name it is set aside under -> write the restored content over it.
+///
+/// The live file is written to, never moved or replaced by another. SQLite finds
+/// a database's journals by name, so a program that has the old file open after
+/// another took its name would use the restored database's WAL as its own:
+/// read a mix of the two, and write into it. No lock prevents that, as it would
+/// have to be held for as long as that program runs. With one file there is
+/// nothing to mix. The exclusive lock is held from the check that nobody else
+/// uses the file until the restored content is complete and in WAL mode, so
+/// another program reads the database before or after, never in between, and
+/// what is set aside is exactly what was replaced.
+///
+/// What SQLite's locks do not reach stays open: a program that reads the file
+/// without them (a plain file copy, an `immutable=1` or `nolock=1` connection)
+/// while the content is written gets a mix, as it can during any other write,
+/// and so can any program on a file system whose locks do not work.
+///
+/// The content is written in one transaction with a rollback journal. When it
+/// fails, or the app stops in the middle, the previous database is still the
+/// live one (after a crash the next open rolls it back). The disk needs room for
+/// the copy set aside and for that journal, each the size of the live database.
 ///
 /// No extra copy is taken for the migration of an older upload, because the
 /// pre-upgrade guarantee (a copy of what is being upgraded exists, and the
-/// upgrade does not run without it) already holds here: the file migrated is
-/// `upload`'s copy at the live path, never `upload` itself (a snapshot in the
-/// backup folder, or the user's own file), which stays as it was, and the
-/// live database it replaces is set aside as `.bak-<tag>` first. A failed
-/// migration puts that file back. Each of those is a copy of the database as
-/// it was before the step.
+/// upgrade does not run without it) already holds here: the file migrated is a
+/// scratch copy of `upload`, never `upload` itself (a snapshot in the backup
+/// folder, or the user's own file), which stays as it was, and the live database
+/// is replaced only once the migration succeeded, and set aside first.
 ///
 /// Secrets: an upload written by the Python app may carry API keys in its
 /// settings table. The caller must run the secrets migration (musaic-secrets)
@@ -444,18 +472,27 @@ pub fn restore_from(
     tag: &str,
     now: SystemTime,
 ) -> Result<(Db, RestoreInfo), Box<RestoreFailed>> {
-    restore_from_with(db, upload, tag, now, crate::file::DRAIN_BUDGET, &|| {})
+    restore_from_with(db, upload, tag, now, crate::file::DRAIN_BUDGET, &|_| {})
+}
+
+/// Where a restore is when it calls a test's hook. It has the file to itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum At {
+    /// The live database is copied, and still what it was.
+    SetAside,
+    /// The live file has the restored content.
+    Replaced,
 }
 
 /// [`restore_from`], with how long it waits for other connections and a test's
-/// hook while no file is at the live path.
+/// hook.
 fn restore_from_with(
     db: Db,
     upload: &Path,
     tag: &str,
     now: SystemTime,
     wait: Duration,
-    no_file: &dyn Fn(),
+    hook: &dyn Fn(At),
 ) -> Result<(Db, RestoreInfo), Box<RestoreFailed>> {
     let info = match validate_upload(upload) {
         Ok(i) => i,
@@ -467,8 +504,8 @@ fn restore_from_with(
         }
     };
     let live = db.path().to_path_buf();
-    // Prepare the restored epoch before its database can ever become the
-    // live file. A crash immediately after the rename cannot resurrect old
+    // Prepare the restored epoch before its content can ever become the
+    // live one. A crash immediately after the replacement cannot resurrect old
     // task handles, leases or outbox announcements.
     let prepared = (|| -> Result<_, RestoreError> {
         let scratch = tempfile::tempdir_in(live.parent().unwrap_or(Path::new(".")))?;
@@ -481,9 +518,14 @@ fn restore_from_with(
             .as_millis() as i64;
         crate::delegated_work::rotate_restored_epoch(restored.connection(), ms)
             .map_err(RestoreError::OpenFailed)?;
-        close_checkpointed(restored)?;
-        Ok((scratch, staged, opened))
+        // The header is copied with the rest: one that says WAL would have the
+        // live connection open a WAL while it keeps everyone else out.
+        if !leave_wal(restored.connection())? {
+            return Err(std::io::Error::other("the copy of the upload is in use").into());
+        }
+        Ok((scratch, restored, opened))
     })();
+    // Dropped in the other order: the copy is closed before its folder goes.
     let (_scratch, staged, opened) = match prepared {
         Ok(result) => result,
         Err(error) => {
@@ -493,11 +535,10 @@ fn restore_from_with(
             }));
         }
     };
-    // From here until a database is at `live` again nobody else opens it, but
-    // for a thread that has to before it can close the connection it has.
+    // From here on nobody else opens the live file, but for a thread that has to
+    // before it can close the connection it has.
     let replacing = crate::file::replacing(&live);
-    // `db` is the one of our own. With another open, the swap would fail on
-    // Windows and could lose the restored database's WAL elsewhere.
+    // `db` is the one of our own.
     if !replacing.drain(1, wait) {
         return Err(Box::new(RestoreFailed {
             error: RestoreError::InUse,
@@ -505,81 +546,101 @@ fn restore_from_with(
         }));
     }
     // Another program's connection is in no count of ours.
-    match held_elsewhere(&db, wait.min(FOREIGN_BUDGET)) {
-        Ok(false) => {}
-        Ok(true) => {
+    match take_alone(&db.conn, wait.min(FOREIGN_BUDGET)) {
+        Ok(true) => {}
+        Ok(false) => {
             return Err(Box::new(RestoreFailed {
                 error: RestoreError::InUse,
                 db: Some(db),
             }));
         }
         Err(e) => {
-            drop(db);
             return Err(Box::new(RestoreFailed {
                 error: e.into(),
-                db: Db::open(&live).ok().map(|(d, _)| d),
+                db: share_again(db).ok(),
             }));
         }
     }
-    if let Err((_, e)) = db.conn.close() {
-        return Err(Box::new(RestoreFailed {
-            error: e.into(),
-            db: Db::open(&live).ok().map(|(d, _)| d),
-        }));
-    }
 
-    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let swap = (|| -> std::io::Result<()> {
-        if let Some(parent) = live.parent() {
-            std::fs::create_dir_all(parent)?;
+    // While the lock is held nothing here may open the live file but SQLite: on
+    // Unix, closing any other handle on it drops the lock.
+    let mut db = db;
+    let aside = match replace_content(&mut db.conn, staged.connection(), &live, tag, hook) {
+        Ok(aside) => aside,
+        Err(e) => {
+            return Err(Box::new(RestoreFailed {
+                error: RestoreError::Swap(e),
+                db: share_again(db).ok(),
+            }));
         }
-        let aside = Aside::claim(&live, tag)?;
-        for ext in ["", "-wal", "-shm"] {
-            let src = PathBuf::from(format!("{}{ext}", live.display()));
-            let dst = aside.path(ext);
-            // Out of WAL mode and closed, the database left none to move.
-            match rename_when_free(&src, &dst) {
-                Ok(()) => moved.push((src, dst)),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => aside.release(&moved),
-                Err(e) => {
-                    aside.release(&moved);
-                    return Err(e);
-                }
-            }
-        }
-        no_file();
-        rename_when_free(&staged, &live)?;
-        Ok(())
-    })();
-    if let Err(e) = swap {
-        // The restored file came last, so what is at `live` is still its own.
-        move_back(&moved);
-        return Err(Box::new(RestoreFailed {
-            error: RestoreError::Swap(e),
-            db: Db::open(&live).ok().map(|(d, _)| d),
-        }));
-    }
-
-    match Db::open(&live) {
-        Ok((db, _)) => Ok((
+    };
+    match share_again(db) {
+        Ok(db) => Ok((
             db,
             RestoreInfo {
                 schema_version: info.schema_version,
                 size_bytes: info.size_bytes,
                 counts: info.counts,
                 restored_at: iso_seconds(now),
-                aside_paths: moved.into_iter().map(|(_, d)| d).collect(),
+                aside_paths: vec![aside],
                 opened,
             },
         )),
-        Err(e) => {
-            remove_restored(&live);
-            move_back(&moved);
-            Err(Box::new(RestoreFailed {
-                error: RestoreError::OpenFailed(e),
-                db: Db::open(&live).ok().map(|(d, _)| d),
-            }))
+        Err(error) => Err(Box::new(RestoreFailed {
+            error: RestoreError::NotReopened { error, aside },
+            db: None,
+        })),
+    }
+}
+
+/// Copy the live database to a name of its own, which is returned, and write
+/// `new` over it. `conn` has the live file to itself ([`take_alone`]). After an
+/// error the live database is what it was and nothing is set aside.
+fn replace_content(
+    conn: &mut Connection,
+    new: &Connection,
+    live: &Path,
+    tag: &str,
+    hook: &dyn Fn(At),
+) -> std::io::Result<PathBuf> {
+    let aside = Aside::claim(live, tag)?.path("");
+    let replaced = (|| {
+        // The copy is for no more eyes than the database.
+        let permissions = std::fs::metadata(live)?.permissions();
+        if std::fs::metadata(&aside)?.permissions() != permissions {
+            std::fs::set_permissions(&aside, permissions)?;
         }
+        copy_to_file(conn, &aside).map_err(std::io::Error::other)?;
+        hook(At::SetAside);
+        copy_content(new, conn).map_err(std::io::Error::other)
+    })();
+    if let Err(e) = replaced {
+        let _ = remove_db_with_sidecars(&aside);
+        return Err(e);
+    }
+    hook(At::Replaced);
+    Ok(aside)
+}
+
+/// Copy the database of `from` into the empty file at `path`, synced to the disk.
+fn copy_to_file(from: &Connection, path: &Path) -> rusqlite::Result<()> {
+    let flags = OpenFlags::default() & !OpenFlags::SQLITE_OPEN_CREATE;
+    let mut to = Connection::open_with_flags(path, flags)?;
+    to.pragma_update(None, "synchronous", "FULL")?;
+    copy_content(from, &mut to)?;
+    to.close().map_err(|(_, e)| e)
+}
+
+/// Make the database of `to` a copy of the one of `from`, page by page and in one
+/// transaction: all of it or, after an error, nothing.
+fn copy_content(from: &Connection, to: &mut Connection) -> rusqlite::Result<()> {
+    match Backup::new(from, to)?.step(-1)? {
+        StepResult::Done => Ok(()),
+        // All pages were asked for at once, so it is a lock that is missing.
+        _ => Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+            None,
+        )),
     }
 }
 
@@ -592,8 +653,8 @@ struct Aside<'a> {
 
 impl<'a> Aside<'a> {
     /// The first names nothing has: `<live>.bak-<tag>`, then with `.1`, `.2`,
-    /// ... after it. Creating the main one, empty, is what takes them: a
-    /// rename replaces whatever is there, so looking first is not enough.
+    /// ... after it. Creating the main one, empty, is what takes them: between a
+    /// look and the copy another could.
     fn claim(live: &'a Path, tag: &str) -> std::io::Result<Self> {
         let mut clash = 0u32;
         loop {
@@ -632,61 +693,6 @@ impl<'a> Aside<'a> {
             )
             .any(|p| std::fs::symlink_metadata(p).is_ok())
     }
-
-    /// Give the claimed name back, unless the database is there by now.
-    fn release(&self, moved: &[(PathBuf, PathBuf)]) {
-        let main = self.path("");
-        if moved.iter().all(|(_, dst)| *dst != main) {
-            let _ = std::fs::remove_file(main);
-        }
-    }
-}
-
-/// How long a rename waits for another handle on the file to close.
-const SWAP_BUSY_BUDGET: Duration = Duration::from_secs(10);
-const SWAP_BUSY_STEP: Duration = Duration::from_millis(50);
-
-/// Windows refuses to rename a file while any handle to it is open. The app's
-/// own connections are closed by now (`file.rs`), but others are not waited
-/// for there: a scanner can hold the file for a moment. Its end is what is
-/// waited for, so the rename is retried for a bounded time rather than failing a
-/// restore the user can do nothing about. Elsewhere a rename never fails
-/// that way and is tried once.
-fn rename_when_free(from: &Path, to: &Path) -> std::io::Result<()> {
-    retry_while_busy(
-        is_sharing_violation,
-        SWAP_BUSY_BUDGET,
-        SWAP_BUSY_STEP,
-        || std::fs::rename(from, to),
-    )
-}
-
-#[cfg(windows)]
-fn is_sharing_violation(e: &std::io::Error) -> bool {
-    // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION.
-    matches!(e.raw_os_error(), Some(5 | 32 | 33))
-}
-
-#[cfg(not(windows))]
-fn is_sharing_violation(_: &std::io::Error) -> bool {
-    false
-}
-
-fn retry_while_busy<T>(
-    busy: impl Fn(&std::io::Error) -> bool,
-    budget: Duration,
-    step: Duration,
-    mut op: impl FnMut() -> std::io::Result<T>,
-) -> std::io::Result<T> {
-    let deadline = std::time::Instant::now() + budget;
-    loop {
-        match op() {
-            Err(e) if busy(&e) && std::time::Instant::now() < deadline => {
-                std::thread::sleep(step);
-            }
-            r => return r,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -696,13 +702,16 @@ mod replacement_tests {
 
     const LONG: Duration = Duration::from_secs(30);
 
-    /// Ask for a connection while no file is there, and for nothing else until
+    /// Ask for a connection while the file is replaced, and for nothing else until
     /// it waits (or, were it not kept out, has its answer).
     fn opened_in_between(path: &Path, upload: &Path, db: Db) -> (bool, crate::Result<i64>) {
         std::thread::scope(|s| {
             let asked = std::cell::RefCell::new(None);
             let tag = "20300101-000000Z";
-            let restored = restore_from_with(db, upload, tag, UNIX_EPOCH, LONG, &|| {
+            let restored = restore_from_with(db, upload, tag, UNIX_EPOCH, LONG, &|at| {
+                if at != At::SetAside {
+                    return;
+                }
                 let open = s.spawn(|| {
                     let conn = open_connection(path)?;
                     Ok(conn.query_row("SELECT COUNT(*) FROM albums", [], |r| r.get(0))?)
@@ -730,9 +739,8 @@ mod replacement_tests {
     }
 
     /// A thread with a connection asks for a second one once the restore has
-    /// begun. Both read the same database, and the file is moved only when both
-    /// are closed: a wait for each other would end the restore refused where a
-    /// file in use cannot be moved.
+    /// begun. Both read the same database, and the file is replaced only when both
+    /// are closed: a wait for each other would end the restore refused.
     #[test]
     fn a_restore_waits_for_a_thread_that_opens_a_second_connection() {
         let dir = tempfile::tempdir().unwrap();
@@ -762,11 +770,11 @@ mod replacement_tests {
             is_open.recv().unwrap();
             let waited = std::cell::Cell::new(false);
             let tag = "20300101-000000Z";
-            let restored = restore_from_with(db, &copy, tag, UNIX_EPOCH, LONG, &|| {
+            let restored = restore_from_with(db, &copy, tag, UNIX_EPOCH, LONG, &|_| {
                 waited.set(closed.load(std::sync::atomic::Ordering::SeqCst));
             });
             assert!(reader.join().unwrap(), "the second read another database");
-            assert!(waited.get(), "the file was moved under a connection");
+            assert!(waited.get(), "the file was replaced under a connection");
             let db = restored.unwrap_or_else(|e| panic!("{:?}", e.error)).0;
             assert!(!has_only_before(db.connection()));
         });
@@ -838,8 +846,8 @@ mod replacement_tests {
         let wal = std::fs::read(dir.path().join("library.db-wal")).unwrap();
 
         let wait = Duration::from_millis(20);
-        let failed = restore_from_with(db, &copy, tag, UNIX_EPOCH, wait, &|| {
-            panic!("the file was moved")
+        let failed = restore_from_with(db, &copy, tag, UNIX_EPOCH, wait, &|_| {
+            panic!("the file was replaced")
         })
         .err()
         .expect("refused");
@@ -881,8 +889,8 @@ mod replacement_tests {
         let before = names_in(dir.path());
 
         let wait = Duration::from_millis(20);
-        let failed = restore_from_with(db, &copy, tag, UNIX_EPOCH, wait, &|| {
-            panic!("the file was moved")
+        let failed = restore_from_with(db, &copy, tag, UNIX_EPOCH, wait, &|_| {
+            panic!("the file was replaced")
         })
         .err()
         .expect("refused");
@@ -921,7 +929,7 @@ mod replacement_tests {
         let (db, _) = Db::open_or_create(&path).unwrap();
         let foreign = Connection::open(&path).unwrap();
         assert!(!has_only_before(&foreign));
-        assert!(held_elsewhere(&db, Duration::ZERO).unwrap());
+        assert!(!take_alone(&db.conn, Duration::ZERO).unwrap());
         let closing = std::sync::atomic::AtomicBool::new(false);
         std::thread::scope(|s| {
             s.spawn(|| {
@@ -929,31 +937,9 @@ mod replacement_tests {
                 closing.store(true, std::sync::atomic::Ordering::SeqCst);
                 drop(foreign);
             });
-            assert!(!held_elsewhere(&db, LONG).unwrap());
+            assert!(take_alone(&db.conn, LONG).unwrap());
             assert!(closing.load(std::sync::atomic::Ordering::SeqCst));
         });
-    }
-
-    /// A program that opens the database once it was found free, and closes it
-    /// after the restore, takes nothing of the restored one with it. Windows
-    /// does not move a file that is open.
-    #[cfg(unix)]
-    #[test]
-    fn a_program_that_opens_the_database_late_removes_no_journal() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("library.db");
-        let (db, _) = Db::open_or_create(&path).unwrap();
-        let copy = make_backup_in(&db, dir.path(), "20300101-000000Z").unwrap();
-        assert!(!held_elsewhere(&db, Duration::ZERO).unwrap());
-        let foreign = Connection::open(&path).unwrap();
-        assert!(!has_only_before(&foreign));
-        let (db, _) = restore_from(db, &copy, "20300102-000000Z", UNIX_EPOCH).unwrap();
-        db.connection()
-            .execute_batch("CREATE TABLE only_before (x)")
-            .unwrap();
-        drop(foreign);
-        assert!(dir.path().join("library.db-wal").exists());
-        assert!(has_only_before(&open_connection(&path).unwrap()));
     }
 
     /// A WAL that a crash left, which nobody holds, refuses nothing, and what
@@ -1027,10 +1013,9 @@ mod replacement_tests {
         assert_eq!(names_in(dir.path()).len(), 10);
     }
 
-    /// The live file could not be moved, so nothing was: it is not taken for
-    /// the restored one and removed.
+    /// The live database could not be set aside, so it was not replaced.
     #[test]
-    fn a_restore_that_cannot_move_the_live_file_leaves_it_and_lets_opens_in() {
+    fn a_restore_that_cannot_set_the_database_aside_leaves_it_and_lets_opens_in() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("library.db");
         let (db, _) = Db::open_or_create(&path).unwrap();
@@ -1038,7 +1023,7 @@ mod replacement_tests {
         db.connection()
             .execute_batch("CREATE TABLE only_before (x)")
             .unwrap();
-        // Nothing can be moved to a folder that is not there.
+        // Nothing can be made in a folder that is not there.
         let failed = restore_from(db, &copy, "no-folder/x", UNIX_EPOCH)
             .err()
             .expect("refused");
@@ -1097,70 +1082,456 @@ mod replacement_tests {
     }
 }
 
+/// Another program that has the database open, whenever it opens it and
+/// whatever it does: `rusqlite::Connection::open` stands in for it, which nothing
+/// here counts, and in one test it is another process.
 #[cfg(test)]
-mod swap_retry_tests {
+mod other_program_tests {
+    use std::cell::RefCell;
+    use std::io::{BufRead, BufReader, Write};
+
     use super::*;
+    use crate::open_connection;
 
-    fn busy() -> std::io::Error {
-        std::io::Error::other("busy")
+    const LONG: Duration = Duration::from_secs(30);
+    const TAG: &str = "20300102-000000Z";
+
+    /// A live database and an upload, of several hundred pages each and with
+    /// nothing in common but the schema.
+    struct Scene {
+        dir: tempfile::TempDir,
+        _kept: tempfile::TempDir,
+        live: PathBuf,
+        upload: PathBuf,
+        db: Db,
+        before: Content,
     }
 
+    type Content = BTreeMap<String, Vec<String>>;
+
+    fn fill(conn: &Connection, table: &str, rows: i64) {
+        conn.execute_batch(&format!(
+            "CREATE TABLE {table} (n INTEGER PRIMARY KEY, x TEXT);
+             WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < {rows})
+             INSERT INTO {table} SELECT n, '{table} ' || n || hex(zeroblob(400)) FROM c"
+        ))
+        .unwrap();
+    }
+
+    fn scene() -> Scene {
+        let kept = tempfile::tempdir().unwrap();
+        let (other, _) = Db::open_or_create(kept.path().join("other.db")).unwrap();
+        fill(other.connection(), "only_in_backup", 900);
+        let upload = make_backup_in(&other, kept.path(), "20300101-000000Z").unwrap();
+        drop(other);
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join("library.db");
+        let (db, _) = Db::open_or_create(&live).unwrap();
+        fill(db.connection(), "only_before", 700);
+        let before = content(db.connection());
+        Scene {
+            dir,
+            _kept: kept,
+            live,
+            upload,
+            db,
+            before,
+        }
+    }
+
+    /// Every row of every table, but for the epoch, which a restore renews, and
+    /// where it says so.
+    fn content(conn: &Connection) -> Content {
+        let mut tables = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+            .unwrap();
+        let tables: Vec<String> = tables
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let rows = |table: &String| {
+            let mut stmt = conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
+            let columns = stmt.column_count();
+            stmt.query_map([], |r| {
+                let row: Result<Vec<rusqlite::types::Value>, _> =
+                    (0..columns).map(|c| r.get(c)).collect();
+                Ok(format!("{:?}", row?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+        };
+        tables
+            .into_iter()
+            .filter(|t| {
+                !["library_epoch", "delegation_audit", "delegation_outbox"].contains(&t.as_str())
+            })
+            .map(|t| (t.clone(), rows(&t)))
+            .collect()
+    }
+
+    fn integrity(conn: &Connection) -> String {
+        conn.query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn program(path: &Path) -> Connection {
+        let conn = Connection::open(path).unwrap();
+        conn.busy_timeout(Duration::ZERO).unwrap();
+        conn
+    }
+
+    fn count(conn: &Connection, table: &str) -> rusqlite::Result<i64> {
+        conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+    }
+
+    fn is_busy<T>(answer: rusqlite::Result<T>) -> bool {
+        answer.err().and_then(|e| e.sqlite_error_code()) == Some(rusqlite::ErrorCode::DatabaseBusy)
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Does {
+        Nothing,
+        Reads,
+        Writes,
+        SwitchesToWal,
+        FoldsTheWal,
+    }
+
+    fn act(conn: &Connection, does: Does) -> rusqlite::Result<()> {
+        match does {
+            Does::Nothing => Ok(()),
+            Does::Reads => read_schema(conn),
+            Does::Writes => conn.execute_batch("CREATE TABLE theirs (x)"),
+            Does::SwitchesToWal => set_pragma(conn, "journal_mode = WAL").map(drop),
+            Does::FoldsTheWal => conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())),
+        }
+    }
+
+    /// Whenever another program opened the database without reading it first,
+    /// and whatever it does from then on, both databases stay whole and
+    /// themselves, and it reads the restored one.
     #[test]
-    fn waits_until_the_file_is_free() {
-        let mut left = 3;
-        let r = retry_while_busy(
-            |e| e.to_string() == "busy",
-            Duration::from_secs(5),
-            Duration::from_millis(1),
-            || {
-                if left > 0 {
-                    left -= 1;
-                    Err(busy())
-                } else {
-                    Ok(7)
+    fn a_program_with_the_file_open_mixes_nothing() {
+        for opens_at in [None, Some(At::SetAside), Some(At::Replaced)] {
+            for does in [
+                Does::Nothing,
+                Does::Reads,
+                Does::Writes,
+                Does::SwitchesToWal,
+                Does::FoldsTheWal,
+            ] {
+                let what = format!("opens at {opens_at:?}, {does:?}");
+                let s = scene();
+                let theirs = RefCell::new(None);
+                if opens_at.is_none() {
+                    theirs.replace(Some(program(&s.live)));
                 }
-            },
-        );
-        assert_eq!(r.unwrap(), 7);
+                let restored = restore_from_with(s.db, &s.upload, TAG, UNIX_EPOCH, LONG, &|at| {
+                    if opens_at == Some(at) {
+                        theirs.replace(Some(program(&s.live)));
+                    }
+                    if let Some(theirs) = &*theirs.borrow() {
+                        let _ = act(theirs, does);
+                    }
+                });
+                let (db, info) = restored.unwrap_or_else(|e| panic!("{what}: {:?}", e.error));
+                let mut want = content(&Connection::open(&s.upload).unwrap());
+
+                // Ours goes first, so that there is a WAL to take for its own.
+                db.connection()
+                    .execute_batch("CREATE TABLE ours (x)")
+                    .unwrap();
+                want.insert("ours".into(), vec![]);
+                let theirs = theirs.take().unwrap();
+                theirs.busy_timeout(LONG).unwrap();
+                act(&theirs, does).unwrap_or_else(|e| panic!("{what}: {e}"));
+                if does == Does::Writes {
+                    want.insert("theirs".into(), vec![]);
+                }
+                assert!(content(&theirs) == want, "{what}: it reads something else");
+                assert!(content(db.connection()) == want, "{what}: the live one");
+                assert_eq!(integrity(db.connection()), "ok", "{what}");
+                drop(theirs);
+                drop(db);
+                let again = open_connection(&s.live).unwrap();
+                assert!(content(&again) == want, "{what}: opened again");
+                assert_eq!(integrity(&again), "ok", "{what}");
+                drop(again);
+
+                // Alone, it is the whole of what was replaced.
+                let aside = Connection::open(&info.aside_paths[0]).unwrap();
+                assert!(content(&aside) == s.before, "{what}: what was set aside");
+                assert_eq!(integrity(&aside), "ok", "{what}");
+                assert_eq!(set_pragma(&aside, "journal_mode").unwrap(), "delete");
+                drop(aside);
+                let left = ["library.db".to_owned(), format!("library.db.bak-{TAG}")];
+                assert_eq!(names_in(s.dir.path()), left, "{what}");
+            }
+        }
     }
 
+    /// While the restore has the file, another program is told that it is busy.
     #[test]
-    fn gives_up_after_the_budget() {
-        let r: std::io::Result<()> = retry_while_busy(
-            |_| true,
-            Duration::from_millis(20),
-            Duration::from_millis(1),
-            || Err(busy()),
-        );
-        assert!(r.is_err());
+    fn a_program_is_kept_out_until_the_content_is_complete() {
+        let s = scene();
+        let early = program(&s.live);
+        let calls = RefCell::new(Vec::new());
+        let restored = restore_from_with(s.db, &s.upload, TAG, UNIX_EPOCH, LONG, &|at| {
+            calls.borrow_mut().push(at);
+            let late = program(&s.live);
+            for conn in [&early, &late] {
+                for does in [Does::Reads, Does::Writes, Does::SwitchesToWal] {
+                    assert!(is_busy(act(conn, does)), "{at:?}: {does:?}");
+                }
+            }
+        });
+        let (db, _) = restored.unwrap_or_else(|e| panic!("{:?}", e.error));
+        assert_eq!(calls.take(), [At::SetAside, At::Replaced]);
+        // And no longer.
+        assert_eq!(count(&early, "only_in_backup").unwrap(), 900);
+        act(&early, Does::Writes).unwrap();
+        assert_eq!(count(db.connection(), "theirs").unwrap(), 0);
     }
 
+    /// Another connection takes the pages it remembers for good as long as the
+    /// change counter is the one it read them with. It never goes back to one
+    /// the live file had, whatever counter the restored content came with.
     #[test]
-    fn other_errors_are_not_retried() {
-        let mut calls = 0;
-        let r: std::io::Result<()> = retry_while_busy(
-            |_| false,
-            Duration::from_secs(5),
-            Duration::from_millis(1),
-            || {
-                calls += 1;
-                Err(busy())
-            },
+    fn a_restore_never_turns_the_change_counter_back() {
+        let counter = |path: &Path| {
+            let bytes = std::fs::read(path).unwrap();
+            u32::from_be_bytes(bytes[24..28].try_into().unwrap())
+        };
+        let s = scene();
+        assert_eq!(
+            set_pragma(&s.db.conn, "journal_mode = DELETE").unwrap(),
+            "delete"
         );
-        assert!(r.is_err());
-        assert_eq!(calls, 1);
+        for n in 0..50 {
+            s.db.conn.pragma_update(None, "user_version", n).unwrap();
+        }
+        s.db.conn.pragma_update(None, "user_version", 0).unwrap();
+        let theirs = program(&s.live);
+        drop(s.db);
+        // Remembered, with no lock held: the file is in no WAL mode.
+        let _ = count(&theirs, "only_before").unwrap();
+        let before = counter(&s.live);
+        assert!(before > counter(&s.upload) + 40);
+        let (db, _) = Db::open(&s.live).unwrap();
+        let (db, _) = restore_from(db, &s.upload, TAG, UNIX_EPOCH).unwrap();
+        assert_eq!(count(&theirs, "only_in_backup").unwrap(), 900);
+        drop((theirs, db));
+        assert!(counter(&s.live) > before);
     }
-}
 
-/// Fold the WAL into the main file and close, so the main file alone is the
-/// whole database.
-fn close_checkpointed(db: Db) -> Result<(), RestoreError> {
-    let Db { conn, .. } = db;
-    let mode: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
-    if mode.eq_ignore_ascii_case("wal") {
-        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    /// Out of room half-way (here the file may not grow), the live database is
+    /// as it was, and everyone's again.
+    #[test]
+    fn a_replacement_that_fails_leaves_the_live_database() {
+        let mut s = scene();
+        fill(&s.db.conn, "more", 10);
+        s.before = content(&s.db.conn);
+        let pages: i64 = {
+            let c = Connection::open(&s.upload).unwrap();
+            c.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap()
+        };
+        s.db.conn
+            .pragma_update(None, "max_page_count", pages - 5)
+            .unwrap();
+        let failed = restore_from(s.db, &s.upload, TAG, UNIX_EPOCH)
+            .err()
+            .expect("the upload does not fit");
+        assert!(matches!(failed.error, RestoreError::Swap(_)), "{failed:?}");
+        let db = failed.db.expect("still open");
+        assert!(content(db.connection()) == s.before);
+        assert_eq!(set_pragma(db.connection(), "journal_mode").unwrap(), "wal");
+        act(&program(&s.live), Does::Writes).unwrap();
+        assert_eq!(count(db.connection(), "theirs").unwrap(), 0);
+        assert_eq!(integrity(db.connection()), "ok");
+        drop(db);
+        assert_eq!(names_in(s.dir.path()), ["library.db"]);
     }
-    conn.close().map_err(|(_, e)| RestoreError::from(e))
+
+    /// What is set aside is for the same eyes as the database.
+    #[cfg(unix)]
+    #[test]
+    fn what_is_set_aside_has_the_permissions_of_the_database() {
+        use std::os::unix::fs::PermissionsExt;
+        let s = scene();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        std::fs::set_permissions(&s.live, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let (_db, info) = restore_from(s.db, &s.upload, TAG, UNIX_EPOCH).unwrap();
+        assert_eq!(mode(&info.aside_paths[0]), 0o600);
+        assert_eq!(mode(&s.live), 0o600);
+    }
+
+    const OTHER_PROCESS: &str = "MUSAIC_TEST_OTHER_PROCESS";
+
+    /// Not a test: what [`OtherProcess`] runs. It opens the database it is told
+    /// and answers each line of SQL with the first value, or the error's code.
+    #[test]
+    fn other_process() {
+        let Some(path) = std::env::var_os(OTHER_PROCESS) else {
+            return;
+        };
+        let conn = program(Path::new(&path));
+        println!("\nanswer: open");
+        for sql in std::io::stdin().lines() {
+            let answer = conn.query_row(&sql.unwrap(), [], |r| r.get::<_, i64>(0));
+            match answer {
+                Ok(n) => println!("\nanswer: {n}"),
+                Err(rusqlite::Error::QueryReturnedNoRows) => println!("\nanswer: done"),
+                Err(e) => println!("\nanswer: {:?}", e.sqlite_error_code()),
+            }
+        }
+    }
+
+    const CRASH_AT: &str = "MUSAIC_TEST_CRASH_AT";
+
+    /// Not a test: a restore in a process of its own, which ends without a word
+    /// where it is told to.
+    #[test]
+    fn crashing_process() {
+        let Some(crash_at) = std::env::var_os(CRASH_AT) else {
+            return;
+        };
+        let path = |name: &str| PathBuf::from(std::env::var_os(name).unwrap());
+        let (db, _) = Db::open(path("MUSAIC_TEST_LIVE")).unwrap();
+        let upload = path("MUSAIC_TEST_UPLOAD");
+        let _ = restore_from_with(db, &upload, TAG, UNIX_EPOCH, LONG, &|at| {
+            if crash_at == *format!("{at:?}") {
+                std::process::exit(77);
+            }
+        });
+    }
+
+    /// Whenever the app is gone, the live file is there and is one of the two.
+    #[test]
+    fn a_crash_leaves_the_one_database_or_the_other() {
+        for at in [At::SetAside, At::Replaced] {
+            let s = scene();
+            drop(s.db);
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "backup::other_program_tests::crashing_process"])
+                .env(CRASH_AT, format!("{at:?}"))
+                .env("MUSAIC_TEST_LIVE", &s.live)
+                .env("MUSAIC_TEST_UPLOAD", &s.upload)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert_eq!(status.code(), Some(77), "{at:?}");
+            let (db, _) = Db::open(&s.live).unwrap();
+            let want = match at {
+                At::SetAside => s.before.clone(),
+                At::Replaced => content(&Connection::open(&s.upload).unwrap()),
+            };
+            assert!(content(db.connection()) == want, "{at:?}");
+            assert_eq!(integrity(db.connection()), "ok", "{at:?}");
+            assert_eq!(set_pragma(db.connection(), "journal_mode").unwrap(), "wal");
+            drop(db);
+            assert!(!names_in(s.dir.path()).contains(&"library.db-journal".to_owned()));
+            let aside = s.dir.path().join(format!("library.db.bak-{TAG}"));
+            assert!(content(&Connection::open(aside).unwrap()) == s.before);
+        }
+    }
+
+    struct OtherProcess {
+        child: std::process::Child,
+        output: BufReader<std::process::ChildStdout>,
+    }
+
+    impl OtherProcess {
+        fn open(path: &Path) -> Self {
+            let name = "backup::other_program_tests::other_process";
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name, "--nocapture", "--test-threads=1"])
+                .env(OTHER_PROCESS, path)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let output = BufReader::new(child.stdout.take().unwrap());
+            let mut it = Self { child, output };
+            assert_eq!(it.answer(), "open");
+            it
+        }
+
+        fn answer(&mut self) -> String {
+            let mut line = String::new();
+            loop {
+                line.clear();
+                assert!(self.output.read_line(&mut line).unwrap() > 0, "it ended");
+                if let Some(answer) = line.strip_prefix("answer: ") {
+                    return answer.trim_end().to_owned();
+                }
+            }
+        }
+
+        fn ask(&mut self, sql: &str) -> String {
+            writeln!(self.child.stdin.as_mut().unwrap(), "{sql}").unwrap();
+            self.answer()
+        }
+    }
+
+    impl Drop for OtherProcess {
+        fn drop(&mut self) {
+            // The end of its input ends it.
+            drop(self.child.stdin.take());
+            let _ = self.child.wait();
+        }
+    }
+
+    /// The locks between processes are the system's, not SQLite's own within one:
+    /// a handle closed at the wrong moment would lose them on Unix.
+    #[test]
+    fn another_process_is_kept_out_and_then_reads_the_restored_database() {
+        const BUSY: &str = "Some(DatabaseBusy)";
+        let s = scene();
+        let theirs = RefCell::new(OtherProcess::open(&s.live));
+        let restored = restore_from_with(s.db, &s.upload, TAG, UNIX_EPOCH, LONG, &|at| {
+            let mut late = OtherProcess::open(&s.live);
+            for it in [&mut *theirs.borrow_mut(), &mut late] {
+                assert_eq!(it.ask("SELECT COUNT(*) FROM albums"), BUSY, "{at:?}");
+                assert_eq!(it.ask("CREATE TABLE theirs (x)"), BUSY, "{at:?}");
+            }
+        });
+        let (db, info) = restored.unwrap_or_else(|e| panic!("{:?}", e.error));
+        db.connection()
+            .execute_batch("CREATE TABLE ours (x)")
+            .unwrap();
+        let mut theirs = theirs.into_inner();
+        assert_eq!(theirs.ask("SELECT COUNT(*) FROM only_in_backup"), "900");
+        assert_eq!(theirs.ask("SELECT COUNT(*) FROM ours"), "0");
+        assert_eq!(theirs.ask("CREATE TABLE theirs (x)"), "done");
+        assert_eq!(theirs.ask("PRAGMA wal_checkpoint(TRUNCATE)"), "0");
+        assert_eq!(count(db.connection(), "theirs").unwrap(), 0);
+        // It has read, so the next restore sees it.
+        let failed = restore_from_with(db, &s.upload, TAG, UNIX_EPOCH, Duration::ZERO, &|_| {
+            panic!("it was not seen")
+        })
+        .err()
+        .expect("refused");
+        assert!(matches!(failed.error, RestoreError::InUse), "{failed:?}");
+        let db = failed.db.expect("still open");
+        assert_eq!(theirs.ask("INSERT INTO theirs VALUES (1)"), "done");
+        assert_eq!(count(db.connection(), "theirs").unwrap(), 1);
+        drop(theirs);
+        assert_eq!(integrity(db.connection()), "ok");
+        let aside = Connection::open(&info.aside_paths[0]).unwrap();
+        assert!(content(&aside) == s.before);
+        assert_eq!(integrity(&aside), "ok");
+    }
 }
 
 /// How long a restore waits for another program to close the database. Shorter
@@ -1169,28 +1540,28 @@ fn close_checkpointed(db: Db) -> Result<(), RestoreError> {
 const FOREIGN_BUDGET: Duration = Duration::from_secs(2);
 const FOREIGN_STEP: Duration = Duration::from_millis(50);
 
-/// Whether anything but `db` has the live database open after `wait`, another
-/// program included. The caller has seen every other connection of ours close.
+/// Take the live database for `conn` alone: until [`share_again`] every read and
+/// write of another connection, of another program too, is told that it is busy.
+/// `false` when one still has it after `wait`; then nothing was written. The
+/// caller has seen every other connection of ours close.
 ///
-/// Asked of SQLite's own locks, by leaving WAL mode: that needs the whole file
-/// to itself, and every connection that has read a WAL database holds a shared
-/// lock on it until it closes. A `-wal` file says less, since a crash leaves one
-/// that nobody holds; [`Db::open`] has read that one already, and it is folded
-/// here. When the answer is `true` nothing was written. When it is `false` the
-/// main file is the whole database, with no WAL beside it. A program that
-/// opens it from now on finds a rollback-journal database, so when it closes it
-/// has no WAL to remove by name.
+/// It is taken by leaving WAL mode. That needs the whole file to itself, and
+/// every connection that has read a WAL database holds a shared lock on it until
+/// it closes. A `-wal` file says less, since a crash leaves one that nobody
+/// holds; [`Db::open`] has read that one already, and it is folded here. The
+/// lock that leaving WAL mode takes is the one that is kept, so nobody comes
+/// in between.
 ///
-/// Not seen: a program that opened the file and has never read from it, which
-/// holds no lock.
-fn held_elsewhere(db: &Db, wait: Duration) -> rusqlite::Result<bool> {
-    let conn = db.connection();
+/// A program that opened the file and has not read from it holds no lock and is
+/// not seen. It need not be: its first read waits for the lock, and then finds
+/// the restored database in the same file.
+fn take_alone(conn: &Connection, wait: Duration) -> rusqlite::Result<bool> {
     // The wait is this loop's: SQLite asks for that lock once only.
     conn.busy_timeout(Duration::ZERO)?;
     let deadline = std::time::Instant::now() + wait;
     loop {
-        match leave_wal(conn) {
-            Ok(true) => return Ok(false),
+        match try_alone(conn) {
+            Ok(true) => return Ok(true),
             Ok(false) => {}
             Err(e)
                 if matches!(
@@ -1199,35 +1570,64 @@ fn held_elsewhere(db: &Db, wait: Duration) -> rusqlite::Result<bool> {
                 ) => {}
             Err(e) => return Err(e),
         }
+        // A lock the attempt did get goes with the next read.
+        set_pragma(conn, "locking_mode = NORMAL")?;
+        let _ = read_schema(conn);
         if std::time::Instant::now() >= deadline {
             conn.busy_timeout(crate::BUSY_TIMEOUT)?;
-            return Ok(true);
+            return Ok(false);
         }
         std::thread::sleep(FOREIGN_STEP);
     }
 }
 
+fn try_alone(conn: &Connection) -> rusqlite::Result<bool> {
+    // From now on a lock is kept once it is taken.
+    set_pragma(conn, "locking_mode = EXCLUSIVE")?;
+    if !leave_wal(conn)? {
+        return Ok(false);
+    }
+    // Takes the lock if there was no WAL mode to leave.
+    conn.execute_batch("BEGIN EXCLUSIVE; COMMIT")?;
+    Ok(true)
+}
+
+/// End what [`take_alone`] began: the database is in WAL mode, for everyone.
+fn share_again(db: Db) -> crate::Result<Db> {
+    let shared = (|| {
+        db.conn.busy_timeout(crate::BUSY_TIMEOUT)?;
+        // Read with the lock still kept, so that the change of mode, which needs
+        // the schema, is what lets it go: the file is in WAL mode by then.
+        read_schema(&db.conn)?;
+        set_pragma(&db.conn, "locking_mode = NORMAL")?;
+        set_pragma(&db.conn, "journal_mode = WAL")?;
+        read_schema(&db.conn)
+    })();
+    match shared {
+        Ok(()) => Ok(db),
+        Err(_) => {
+            let path = db.path.clone();
+            drop(db);
+            Db::open(path).map(|(db, _)| db)
+        }
+    }
+}
+
+/// `PRAGMA <change>`, and the value it answers.
+fn set_pragma(conn: &Connection, change: &str) -> rusqlite::Result<String> {
+    conn.query_row(&format!("PRAGMA {change}"), [], |r| r.get(0))
+}
+
+fn read_schema(conn: &Connection) -> rusqlite::Result<()> {
+    conn.query_row("SELECT COUNT(*) FROM sqlite_master", [], |_| Ok(()))
+}
+
 /// Whether the file is in rollback-journal mode now. The answer to the change
 /// is the connection's; only after a read is it what the file says.
 fn leave_wal(conn: &Connection) -> rusqlite::Result<bool> {
-    let mode = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, String>(0));
-    mode("PRAGMA journal_mode = DELETE")?;
-    conn.query_row("SELECT COUNT(*) FROM sqlite_master", [], |_| Ok(()))?;
-    Ok(mode("PRAGMA journal_mode")?.eq_ignore_ascii_case("delete"))
-}
-
-/// Drop the restored file, once it is at `live`, and the WAL/SHM made for it.
-fn remove_restored(live: &Path) {
-    for ext in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(format!("{}{ext}", live.display()));
-    }
-}
-
-/// Undo what was moved aside.
-fn move_back(moved: &[(PathBuf, PathBuf)]) {
-    for (src, dst) in moved.iter().rev() {
-        let _ = std::fs::rename(dst, src);
-    }
+    set_pragma(conn, "journal_mode = DELETE")?;
+    read_schema(conn)?;
+    Ok(set_pragma(conn, "journal_mode")?.eq_ignore_ascii_case("delete"))
 }
 
 // ------------------------------------------------------------------ snapshots

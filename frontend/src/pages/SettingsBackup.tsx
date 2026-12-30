@@ -577,7 +577,7 @@ function RestoreConfirm({
             <div className="px-4 py-3.5 space-y-3 text-sm">
               <p className="text-fg-2">
                 This will overwrite your current library database with the
-                source below. The existing file will be moved aside as{" "}
+                source below. The existing one will be copied to{" "}
                 <code className="mono text-fg">library.db.bak-…</code> first,
                 so this is recoverable. Musaic reloads itself once the restore is done.
               </p>

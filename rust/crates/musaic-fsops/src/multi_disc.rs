@@ -1293,7 +1293,8 @@ pub fn gather_member(album_id: &str, folder: &Path, folder_disc: Option<i64>) ->
         // A link is not followed: only a regular file is ever moved.
         let regular = std::fs::symlink_metadata(folder.join(&name)).is_ok_and(|m| m.is_file());
         let kind = match entry_kind_of(&name) {
-            Some(EntryKind::Other) if !regular => EntryKind::Folder,
+            // Only a file is clutter: a folder of such a name is theirs.
+            Some(EntryKind::Other | EntryKind::Junk) if !regular => EntryKind::Folder,
             Some(k) => k,
             None => match std::fs::read(folder.join(&name)) {
                 Ok(bytes) => EntryKind::Cover(bytes),
@@ -3584,6 +3585,56 @@ mod tests {
         // Disc 3 continues after disc 1's two tracks.
         assert_eq!(p.tracks[2].new_track, Some(3));
         assert_eq!(p.target_name.as_deref(), Some("Band - Record [FLAC]"));
+    }
+
+    /// What a crash left of a write is not moved along with the collector's
+    /// files; what only looks like it is theirs.
+    #[test]
+    fn leftovers_of_a_write_are_clutter_and_look_alikes_are_not() {
+        let tmp = tempfile::tempdir().unwrap();
+        let digest = format!(".{}.musaic-cover.tmp", "0a".repeat(32));
+        let ours = [
+            ".cover.jpg.tmp",
+            ".Cover.PNG.restore.tmp",
+            ".media-manager-tags.json.tmp",
+            ".cover.jpg.musaic-cover.tmp",
+            ".01 - A.flac.musaic-cover.tmp",
+            &digest,
+        ];
+        let theirs = ["cover.jpg.tmp", ".scan.jpg.musaic-cover.tmp"];
+        for n in ours.iter().chain(&theirs) {
+            std::fs::write(tmp.path().join(n), b"x").unwrap();
+        }
+        let folder = ".cover.jpeg.restore.tmp";
+        std::fs::create_dir(tmp.path().join(folder)).unwrap();
+        let mut disc = gather_member("b", tmp.path(), Some(2));
+        let kind = |name: &str| disc.entries.iter().find(|e| e.name == name).unwrap();
+        for n in ours {
+            assert_eq!(kind(n).kind, EntryKind::Junk, "{n}");
+        }
+        for n in theirs {
+            assert_eq!(kind(n).kind, EntryKind::Other, "{n}");
+        }
+        assert_eq!(kind(folder).kind, EntryKind::Folder);
+        // In the plan: thrown away with the emptied folder, and not moved.
+        disc.files = vec![file("01 A.flac", "1", "A", Some(2))];
+        let members = [member("d1", 1, 1), disc];
+        let p = plan_conversion(&PlanInput {
+            members: &members,
+            target_row: &target_row(),
+            templates: &templates(),
+        });
+        let plan = &p.folders[1];
+        let names = |v: Vec<&String>| v.into_iter().cloned().collect::<BTreeSet<_>>();
+        assert_eq!(
+            names(plan.junk.iter().map(|(n, _)| n).collect()),
+            ours.iter().map(|n| n.to_string()).collect()
+        );
+        assert_eq!(
+            names(plan.strays.iter().map(|s| &s.name).collect()),
+            theirs.iter().map(|n| n.to_string()).collect()
+        );
+        assert_eq!(plan.other_files, [folder]);
     }
 
     #[test]

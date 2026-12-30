@@ -16,8 +16,11 @@
 //! (state `recorded`, then `applied`, `partial` or `failed`, and `undone`
 //! once the desktop user undid it) and a `before.json` beside the copy, so it
 //! survives a restart and a lost database row alike. If any part cannot be
-//! recorded the apply is refused and nothing is written. Rows older than 90
-//! days are pruned with their directories (at startup).
+//! recorded the apply is refused and nothing is written: every file of it is
+//! synced, and so is every folder down to it, before the row is written and the
+//! apply may start, so that a power loss cannot leave an album changed whose
+//! copies are gone. Rows older than 90 days are pruned with their directories
+//! (at startup).
 //!
 //! Once the change finished, its after-image is stored beside it
 //! (`after.json` and the row's `after`): for every file it touched, the name
@@ -27,6 +30,7 @@
 //! differs, so it never overwrites a later edit.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use musaic_commands::auth::random_hex;
@@ -41,6 +45,7 @@ use crate::agent_read::file_facts;
 use crate::albums::AlbumRow;
 use crate::apply::RestoreRequest;
 use musaic_tags::flac::{FlacFile, Picture};
+use musaic_tags::replace::{Disk, RealDisk, sync_folder, write_whole};
 use sha2::{Digest, Sha256};
 
 /// The directory holding every change's record.
@@ -99,6 +104,9 @@ pub struct SidecarBefore {
     /// `agent-changes/<id>/sidecars/<name>`, relative to the config dir.
     #[serde(rename = "savedAs")]
     pub saved_as: String,
+    /// Of the saved bytes. Records made before this was kept have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
 }
 
 /// One prior PICTURE block of a FLAC file: its fields, and its image data
@@ -394,7 +402,18 @@ fn read_prior(album_dir: &str, spec: &ImageSpec) -> Result<(Priors, Priors), Too
     Ok((files, aliases))
 }
 
+/// Write one file of a record, whole and synced.
+fn write_saved(disk: &mut dyn Disk, dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    write_whole(
+        disk,
+        &dir.join(format!(".{name}.tmp")),
+        &dir.join(name),
+        bytes,
+    )
+}
+
 fn cover_copy(
+    disk: &mut dyn Disk,
     dir: &Path,
     change_id: &str,
     album_dir: &Path,
@@ -412,10 +431,12 @@ fn cover_copy(
     sidecar_names.sort();
     for name in sidecar_names {
         let bytes = std::fs::read(album_dir.join(&name)).map_err(refuse)?;
-        std::fs::create_dir_all(dir.join("sidecars")).map_err(refuse)?;
-        std::fs::write(dir.join("sidecars").join(&name), &bytes).map_err(refuse)?;
+        let sidecars = dir.join("sidecars");
+        std::fs::create_dir_all(&sidecars).map_err(refuse)?;
+        write_saved(disk, &sidecars, &name, &bytes).map_err(refuse)?;
         out.sidecars.push(SidecarBefore {
             saved_as: format!("{DIR}/{change_id}/sidecars/{name}"),
+            sha256: Some(hex(&Sha256::digest(&bytes))),
             name,
         });
     }
@@ -425,13 +446,12 @@ fn cover_copy(
         let mut saved = Vec::new();
         for p in flac.pictures() {
             // Named by content: one copy per distinct picture across files.
-            let digest = Sha256::digest(&p.data);
-            let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
-            let file = format!("{hex}.{}", ext_of(&p.mime));
+            let digest = hex(&Sha256::digest(&p.data)[..8]);
+            let file = format!("{digest}.{}", ext_of(&p.mime));
             let target = pictures.join(&file);
             if !target.is_file() {
                 std::fs::create_dir_all(&pictures).map_err(refuse)?;
-                std::fs::write(&target, &p.data).map_err(refuse)?;
+                write_saved(disk, &pictures, &file, &p.data).map_err(refuse)?;
             }
             saved.push(PictureBefore {
                 saved_as: format!("{DIR}/{change_id}/pictures/{file}"),
@@ -479,6 +499,20 @@ pub fn record_spec(
     spec: &ImageSpec,
     undoes: Option<&str>,
 ) -> Result<String, ToolError> {
+    record_spec_on(&mut RealDisk, conn, config_dir, input, row, spec, undoes)
+}
+
+/// [`record_spec`] with the disk given, for the tests of what a crash leaves.
+#[doc(hidden)]
+pub fn record_spec_on(
+    disk: &mut dyn Disk,
+    conn: &Connection,
+    config_dir: &Path,
+    input: &ChangeInput<'_>,
+    row: &AlbumRow,
+    spec: &ImageSpec,
+    undoes: Option<&str>,
+) -> Result<String, ToolError> {
     let id = format!("ch_{}", random_hex(8));
     let dir: PathBuf = config_dir.join(DIR).join(&id);
     let result = (|| -> Result<(), ToolError> {
@@ -493,13 +527,31 @@ pub fn record_spec(
             aliases,
             renames: spec.renames.clone(),
             cover: if spec.cover {
-                Some(cover_copy(&dir, &id, Path::new(&row.album.path), &names)?)
+                Some(cover_copy(
+                    disk,
+                    &dir,
+                    &id,
+                    Path::new(&row.album.path),
+                    &names,
+                )?)
             } else {
                 None
             },
         };
         let text = serde_json::to_string(&before).map_err(refuse)?;
-        std::fs::write(dir.join("before.json"), &text).map_err(refuse)?;
+        write_saved(disk, &dir, "before.json", text.as_bytes()).map_err(refuse)?;
+        // The names too, up to the config dir: what a copy is reached by.
+        for folder in [
+            dir.join("sidecars"),
+            dir.join("pictures"),
+            dir.clone(),
+            config_dir.join(DIR),
+            config_dir.to_path_buf(),
+        ] {
+            if folder.is_dir() {
+                sync_folder(disk, &folder).map_err(refuse)?;
+            }
+        }
         musaic_db::agent::insert_change(
             conn,
             &musaic_db::agent::ChangeRow {
@@ -589,8 +641,12 @@ pub struct AfterImage {
     pub sidecars: Option<BTreeMap<String, String>>,
 }
 
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 fn hex16(bytes: &[u8]) -> String {
-    bytes[..16].iter().map(|b| format!("{b:02x}")).collect()
+    hex(&bytes[..16])
 }
 
 /// A digest of a PICTURE block: its fields and its data.
@@ -738,7 +794,12 @@ pub fn save_after(conn: &Connection, config_dir: &Path, id: &str, after: &AfterI
             return;
         }
     };
-    let _ = std::fs::write(change_dir(config_dir, id).join("after.json"), &text);
+    let _ = write_saved(
+        &mut RealDisk,
+        &change_dir(config_dir, id),
+        "after.json",
+        text.as_bytes(),
+    );
     if let Err(e) = musaic_db::agent::set_change_after(conn, id, &text) {
         musaic_log::error(
             "musaic.agent",
@@ -813,16 +874,46 @@ fn saved_path(config_dir: &Path, saved_as: &str) -> Option<PathBuf> {
     inside.then(|| config_dir.join(rel))
 }
 
-fn read_saved(config_dir: &Path, saved_as: &str) -> Result<Vec<u8>, String> {
+/// A saved copy whose content `is_whole` accepts, given its SHA-256.
+fn read_saved(
+    config_dir: &Path,
+    saved_as: &str,
+    is_whole: impl Fn(&str) -> bool,
+) -> Result<Vec<u8>, String> {
     let path = saved_path(config_dir, saved_as)
         .ok_or_else(|| format!("{saved_as} is not a path of a change record"))?;
-    std::fs::read(&path).map_err(|e| format!("{saved_as} could not be read: {e}"))
+    let bytes = std::fs::read(&path).map_err(|e| format!("{saved_as} could not be read: {e}"))?;
+    if !is_whole(&hex(&Sha256::digest(&bytes))) {
+        return Err(format!("{saved_as} is not what was saved"));
+    }
+    Ok(bytes)
+}
+
+fn read_picture(config_dir: &Path, saved: &PictureBefore) -> Result<Vec<u8>, String> {
+    // Named by the start of its digest.
+    let name = saved.saved_as.rsplit('/').next().unwrap_or_default();
+    let start = name.split('.').next().unwrap_or_default();
+    read_saved(config_dir, &saved.saved_as, |digest| {
+        !start.is_empty() && digest.starts_with(start)
+    })
+}
+
+fn read_sidecar(config_dir: &Path, saved: &SidecarBefore) -> Result<Vec<u8>, String> {
+    let bytes = read_saved(config_dir, &saved.saved_as, |digest| {
+        saved.sha256.as_deref().is_none_or(|want| want == digest)
+    })?;
+    // An older record cannot tell; empty is what a power loss left of a copy.
+    if saved.sha256.is_none() && bytes.is_empty() {
+        return Err(format!("{} is empty", saved.saved_as));
+    }
+    Ok(bytes)
 }
 
 /// What putting `before` back writes, by the files' names before the change
 /// (an undo renames them back first): every recorded key set to its
 /// recorded values, every recorded picture and sidecar written back byte for
-/// byte from the record's copies.
+/// byte from the record's copies. An error when a copy is missing or not whole:
+/// nothing may be written then.
 pub fn restore_request(config_dir: &Path, before: &BeforeImage) -> Result<RestoreRequest, String> {
     let mut tags: BTreeMap<String, BTreeMap<String, Vec<String>>> = BTreeMap::new();
     for (file, fields) in &before.files {
@@ -856,13 +947,13 @@ pub fn restore_request(config_dir: &Path, before: &BeforeImage) -> Result<Restor
         for (file, pictures) in &cover.embedded {
             let mut blocks = Vec::new();
             for p in pictures {
-                blocks.push(p.to_picture(read_saved(config_dir, &p.saved_as)?));
+                blocks.push(p.to_picture(read_picture(config_dir, p)?));
             }
             req.tags.pictures.push((file.clone(), blocks));
         }
         let mut sidecars = Vec::new();
         for s in &cover.sidecars {
-            sidecars.push((s.name.clone(), read_saved(config_dir, &s.saved_as)?));
+            sidecars.push((s.name.clone(), read_sidecar(config_dir, s)?));
         }
         req.sidecars = Some(sidecars);
     }

@@ -13,7 +13,7 @@
 //!   two is not certain for a save that ended just before.
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -43,9 +43,14 @@ pub trait Disk {
         fs::hard_link(from, to)
     }
 
-    /// Remove the file that was moved.
+    /// Remove the file that was moved, or a cover file that is not to stay.
     fn remove(&mut self, path: &Path) -> io::Result<()> {
         fs::remove_file(path)
+    }
+
+    /// Whether two names lead to one file, as on a volume that ignores case.
+    fn same_file(&mut self, a: &Path, b: &Path) -> io::Result<bool> {
+        same_file::is_same_file(a, b)
     }
 
     fn sync_dir(&mut self, dir: &Path) -> io::Result<()> {
@@ -170,10 +175,41 @@ pub fn put_new(disk: &mut dyn Disk, tmp: &Path, path: &Path) -> io::Result<()> {
     }
 }
 
+/// Sync `dir`, for the names in it. A filesystem that has no such sync is not a
+/// reason to refuse; one that failed is.
+pub fn sync_folder(disk: &mut dyn Disk, dir: &Path) -> io::Result<()> {
+    match disk.sync_dir(dir) {
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+            ) =>
+        {
+            Ok(())
+        }
+        r => r,
+    }
+}
+
+/// `create_dir_all`, and sync the folder each new one is in: a file written
+/// into a folder whose own name a power loss takes back would be lost with it.
+pub fn create_dir_synced(disk: &mut dyn Disk, dir: &Path) -> io::Result<()> {
+    let new: Vec<&Path> = dir.ancestors().take_while(|d| !d.exists()).collect();
+    fs::create_dir_all(dir)?;
+    for d in new {
+        if let Some(parent) = d.parent() {
+            let _ = sync_folder(disk, parent);
+        }
+    }
+    Ok(())
+}
+
 /// Make `bytes` the whole content of `path`, replacing what is there: written
 /// to `tmp` beside it, synced, renamed over it, and the folder synced. On a
-/// failure `path` is as it was and `tmp` is gone.
+/// failure `path` is as it was and `tmp` is gone. What an earlier crash left in
+/// the folder is removed first, as for a tag save.
 pub fn write_whole(disk: &mut dyn Disk, tmp: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let _under_way = UnderWay::enter(tmp, false)?;
     let written = (|| {
         let mut out = File::create(tmp)?;
         out.write_all(bytes)?;
@@ -192,22 +228,69 @@ pub fn write_whole(disk: &mut dyn Disk, tmp: &Path, path: &Path, bytes: &[u8]) -
     written
 }
 
-/// The saves under way in this process, by folder.
+/// The writes under way in this process, by folder.
 static UNDER_WAY: Mutex<BTreeMap<PathBuf, Vec<OsString>>> = Mutex::new(BTreeMap::new());
 
-/// The temporary file of one tag save, or of one file moved from another
-/// volume. Dropped, the file is removed; after the rename there is none.
+/// One temporary file that is no leftover while this lives.
 #[derive(Debug)]
-pub struct SaveTemp {
-    pub path: PathBuf,
+struct UnderWay {
     folder: PathBuf,
     name: OsString,
 }
 
+impl UnderWay {
+    /// Say that `tmp` is about to be written. What an earlier crash left in the
+    /// folder is removed first: each can be as large as a track. Only names
+    /// this app gives are touched, and none while another write works there.
+    /// With `alone`, a name that is being written already is refused.
+    fn enter(tmp: &Path, alone: bool) -> io::Result<UnderWay> {
+        let folder = tmp.parent().unwrap_or(Path::new("")).to_path_buf();
+        // One key per folder however it was reached.
+        let folder = fs::canonicalize(&folder).unwrap_or(folder);
+        let name = tmp.file_name().unwrap_or_default().to_os_string();
+        let mut under_way = UNDER_WAY.lock().unwrap_or_else(PoisonError::into_inner);
+        let here = under_way.entry(folder.clone()).or_default();
+        if alone && here.contains(&name) {
+            return Err(io::Error::new(
+                io::ErrorKind::ResourceBusy,
+                "the file is being written already",
+            ));
+        }
+        if here.is_empty() {
+            remove_leftovers(&folder, &name);
+        }
+        here.push(name.clone());
+        Ok(UnderWay { folder, name })
+    }
+}
+
+impl Drop for UnderWay {
+    fn drop(&mut self) {
+        let mut under_way = UNDER_WAY.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(here) = under_way.get_mut(&self.folder) {
+            if let Some(i) = here.iter().position(|n| *n == self.name) {
+                here.remove(i);
+            }
+            if here.is_empty() {
+                under_way.remove(&self.folder);
+            }
+        }
+    }
+}
+
+/// The temporary file of one tag save, of a cover the cover rule adds, or of
+/// one file moved from another volume. Dropped, the file is removed; after the
+/// rename there is none.
+#[derive(Debug)]
+pub struct SaveTemp {
+    pub path: PathBuf,
+    /// Dropped after the file is removed.
+    _under_way: UnderWay,
+}
+
 impl SaveTemp {
-    /// Claim the temporary name of `target`. What an earlier crash left in
-    /// the folder is removed first: each is as large as a track. Only names
-    /// this app gives are touched, and none while another save works there.
+    /// Claim the temporary name of `target`, and remove what an earlier crash
+    /// left in the folder ([`UnderWay::enter`]).
     pub(crate) fn claim(target: &Path) -> io::Result<SaveTemp> {
         SaveTemp::claim_for(target, "musaic-tags")
     }
@@ -217,53 +300,39 @@ impl SaveTemp {
         SaveTemp::claim_for(target, "musaic-move")
     }
 
+    /// [`SaveTemp::claim`] for a file the cover rule writes.
+    pub fn claim_cover(target: &Path) -> io::Result<SaveTemp> {
+        SaveTemp::claim_for(target, "musaic-cover")
+    }
+
     fn claim_for(target: &Path, purpose: &str) -> io::Result<SaveTemp> {
         let path = temporary(target, purpose);
-        let folder = target.parent().unwrap_or(Path::new("")).to_path_buf();
-        // One key per folder however it was reached.
-        let folder = fs::canonicalize(&folder).unwrap_or(folder);
-        let name = path.file_name().unwrap_or_default().to_os_string();
-        let mut under_way = UNDER_WAY.lock().unwrap_or_else(PoisonError::into_inner);
-        let here = under_way.entry(folder.clone()).or_default();
-        if here.contains(&name) {
-            return Err(io::Error::new(
-                io::ErrorKind::ResourceBusy,
-                "the file is being written already",
-            ));
-        }
-        if here.is_empty() {
-            remove_leftovers(&folder);
-        }
+        let under_way = UnderWay::enter(&path, true)?;
         // Never reused: it may carry attributes of its own.
         let _ = fs::remove_file(&path);
-        here.push(name.clone());
-        Ok(SaveTemp { path, folder, name })
+        Ok(SaveTemp {
+            path,
+            _under_way: under_way,
+        })
     }
 }
 
 impl Drop for SaveTemp {
     fn drop(&mut self) {
-        let mut under_way = UNDER_WAY.lock().unwrap_or_else(PoisonError::into_inner);
         let _ = fs::remove_file(&self.path);
-        if let Some(here) = under_way.get_mut(&self.folder) {
-            here.retain(|p| *p != self.name);
-            if here.is_empty() {
-                under_way.remove(&self.folder);
-            }
-        }
     }
 }
 
-fn remove_leftovers(folder: &Path) {
+/// `own` is left to the write that is about to use it.
+fn remove_leftovers(folder: &Path, own: &OsStr) {
     let Ok(entries) = fs::read_dir(folder) else {
         return;
     };
     for entry in entries.flatten() {
         // Not a link's target, nor a folder of that name.
-        if entry
-            .file_name()
-            .to_str()
-            .is_some_and(musaic_scan::is_save_temp)
+        let name = entry.file_name();
+        if name != own
+            && name.to_str().is_some_and(musaic_scan::is_save_temp)
             && entry.file_type().is_ok_and(|t| t.is_file())
         {
             let _ = fs::remove_file(entry.path());
