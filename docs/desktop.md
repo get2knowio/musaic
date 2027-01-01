@@ -379,7 +379,9 @@ It builds the UI (`npm ci` only when `frontend/node_modules` is missing),
 writes `rust/target/desktop-notices/NOTICES.txt` with
 `scripts/desktop_notices.py` (third-party licences: Rust crates via
 cargo-about, the npm packages bundled into the UI, the bundled fonts, SQLite and
-the Chromaprint notice), then runs, in `rust/crates/musaic-desktop/`,
+the Chromaprint notice; a crate whose licence file cargo-about does not recognise
+gets that file itself, one that ships none is listed as such, and the run fails when
+a text still has a template's "<year> <owner>" elsewhere), then runs, in `rust/crates/musaic-desktop/`,
 `CI=true cargo tauri build --ci --bundles app,dmg --config tauri.bundle.conf.json`
 with every Apple / Tauri signing variable unset. Output:
 

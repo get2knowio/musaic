@@ -137,7 +137,9 @@ scripts/package_macos.sh       # unsigned Musaic.app + .dmg under rust/target/re
 ```
 
 The script builds the UI, writes `rust/target/desktop-notices/NOTICES.txt`
-(`scripts/desktop_notices.py`, via cargo-about), then runs
+(`scripts/desktop_notices.py`, via cargo-about; it fails on a licence text that names a
+template's `<year> <owner>` instead of the holder; tests: `python3 scripts/test_desktop_notices.py`,
+run by the bundle workflows), then runs
 `cargo tauri build --bundles app,dmg --config tauri.bundle.conf.json` in
 `rust/crates/musaic-desktop/`. `.github/workflows/release.yml` does the same per platform
 (AppImage + deb on Linux, NSIS on Windows), after running the Rust tests (`rust-tests.yml`) on each
