@@ -311,6 +311,8 @@ pub fn pki(names: &[&str]) -> TestPki {
 
 /// A TLS server on 127.0.0.1 that presents `pki`'s certificate and answers
 /// every request with a 200 and a small JSON body.
+// ring, as the transport under test (src/live.rs says why).
+#[allow(deprecated)]
 pub fn serve_tls(pki: &TestPki) -> SocketAddr {
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),

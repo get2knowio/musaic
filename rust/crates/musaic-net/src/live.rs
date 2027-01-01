@@ -77,7 +77,7 @@ pub const DEFAULT_MAX_BODY: u64 = 32 * 1024 * 1024;
 pub fn trust() -> &'static Trust {
     static TRUST: OnceLock<Trust> = OnceLock::new();
     TRUST.get_or_init(|| {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = ring_provider();
         match rustls_platform_verifier::Verifier::new(provider) {
             Ok(_) => Trust::System,
             Err(e) => {
@@ -92,6 +92,14 @@ pub fn trust() -> &'static Trust {
             }
         }
     })
+}
+
+/// The TLS crypto provider. rustls marks ring deprecated because it offers no
+/// post-quantum key exchange; its replacement, aws-lc-rs, is a C library and
+/// changes what a build needs, which a dependency update does not decide.
+#[allow(deprecated)]
+fn ring_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
 }
 
 /// Which roots verify server certificates ([`trust`]).
@@ -314,8 +322,14 @@ impl LiveTransport {
             Trust::System => RootCerts::PlatformVerifier,
             Trust::Bundled => RootCerts::WebPki,
         };
+        // ureq is built without a provider of its own (Cargo.toml) and panics
+        // on the first handshake if none is named.
+        let tls = TlsConfig::builder()
+            .root_certs(roots)
+            .unversioned_rustls_crypto_provider(ring_provider())
+            .build();
         let mut config = ureq::Agent::config_builder()
-            .tls_config(TlsConfig::builder().root_certs(roots).build())
+            .tls_config(tls)
             .http_status_as_error(false)
             // Redirects are followed here, hop by hop, so each is checked.
             .max_redirects(0)
