@@ -262,7 +262,11 @@ validation and signatures, replay protection, delivery expiry and audit.
 - An event's content is `data` and its type is `name` (the earlier Musaic notes called these
   `payload` and `type`).
 - Skills are fetched by the URI of `SKILL.md`, not by name.
-- rmcp 3.11.0 implements Skills; Events are implemented here through custom requests.
+- rmcp 3.17.1 implements Skills; Events are implemented here through custom requests.
+- A `tools/call` whose parameters do not match the schema is answered `-32602` with the reason
+  in `error.data.detail`, on both profiles. That includes `"arguments": null`: leave
+  `arguments` out instead. (With rmcp 3.11.0 the null was read as no arguments, and other
+  malformed parameters were answered `-32601`.)
 - Both halves were checked field by field against the extension specifications:
   `modelcontextprotocol/ext-events` at `c77b84395eff0ae32f53b0516c2214fe276ed050`
   (`specification/beta/events/events.mdx`), and `modelcontextprotocol/ext-skills` at
