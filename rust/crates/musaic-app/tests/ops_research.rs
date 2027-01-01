@@ -7,7 +7,7 @@ mod common;
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::sync::{Arc, Barrier, Mutex};
+use std::sync::Barrier;
 
 use common::{FakeClock, Scratch, app_with, hold_restore};
 use musaic_app::App;
@@ -19,7 +19,7 @@ use musaic_app::ops::review::{Filter, FilterKind};
 use musaic_app::ops::{Listening, OpError, error::Details};
 use musaic_commands::{Decision, PermissionKind};
 use musaic_db::local_attempts::{self, Attempt, Outcome};
-use musaic_events::{AgentWhat, Event, EventKind, Subscriber, Topic};
+use musaic_events::Event;
 use musaic_services::research_classify::{QuestionKind, Reason};
 use rusqlite::{Connection, params};
 
@@ -918,37 +918,11 @@ fn a_run_that_loses_its_listener_stops_and_confirming_again_completes_it() {
 #[test]
 fn a_long_run_publishes_by_the_page_and_stops_when_the_assistants_change() {
     let (w, _) = World::with_albums(130);
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let sink = seen.clone();
-    w.app.bus().register(
-        Topic::Kind(EventKind::AgentStateChanged),
-        Subscriber::from_fn(move |event| {
-            if let Event::AgentStateChanged {
-                what: AgentWhat::Work,
-                ids,
-            } = event
-            {
-                sink.lock().unwrap().push(ids.len());
-            }
-            Ok(())
-        })
-        .key("research-work-events")
-        .name("research-work-events"),
-    );
+    let work = common::WorkEvents::from_now(&w.app);
     let p = w.preview(Scope::All);
     assert_eq!(w.confirm(&p).queued, 130);
-    // One event per page of the outbox, not one per request: all 130 requests
-    // are named, by a handful of events, none naming more than a page (128).
-    // The exact split is not fixed: the notice left by setting the library
-    // folder may or may not be unsent when the run starts, and the 30-second
-    // background tick publishes whatever is pending when it fires, which on a
-    // slow machine happens in the middle of the run.
-    let seen = seen.lock().unwrap().clone();
-    assert_eq!(seen.iter().sum::<usize>(), 130, "{seen:?}");
-    assert!(
-        seen.len() <= 8 && seen.iter().all(|n| *n <= 128),
-        "{seen:?}"
-    );
+    assert_eq!(w.requests().len(), 130);
+    work.assert_one_run_by_the_page(&w.app);
 
     let (w, helper) = World::with_albums(6);
     let p = w.preview(Scope::All);

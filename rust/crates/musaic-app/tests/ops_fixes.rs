@@ -770,29 +770,6 @@ fn a_missing_albums_finding_counts_and_is_still_skipped() {
 
 mod bulk {
     use super::*;
-    use musaic_events::{AgentWhat, Event, EventKind, Subscriber, Topic};
-
-    /// Every `AgentStateChanged(work)` id list published from now on.
-    pub fn work_events(app: &App) -> Arc<Mutex<Vec<Vec<String>>>> {
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let sink = seen.clone();
-        app.bus().register(
-            Topic::Kind(EventKind::AgentStateChanged),
-            Subscriber::from_fn(move |event| {
-                if let Event::AgentStateChanged {
-                    what: AgentWhat::Work,
-                    ids,
-                } = event
-                {
-                    sink.lock().unwrap().push(ids.clone());
-                }
-                Ok(())
-            })
-            .key("bulk-research-work-events")
-            .name("bulk-research-work-events"),
-        );
-        seen
-    }
 
     pub fn run(app: &App, check: &str, research: bool) -> (Vec<QuickFixEvent>, QuickFixEnd) {
         let mut seen = Vec::new();
@@ -963,9 +940,8 @@ fn a_thousand_unsettled_albums_make_one_batch_of_a_thousand() {
     let (app, s) = checked();
     let lib = s.tmp.path().join("library");
     common::clone_finding_albums(&app, &lib, "no-cover-art", N - 1);
-    let work = bulk::work_events(&app);
+    let work = common::WorkEvents::from_now(&app);
     let feed = app.ops().system().library_events();
-    let started = Instant::now();
     // Offline every MusicBrainz request fails, and a resolution reached
     // that way is never memoized (the next call asks again), so the memo hit
     // of the request's second resolve is not observable here; the run's
@@ -985,16 +961,7 @@ fn a_thousand_unsettled_albums_make_one_batch_of_a_thousand() {
     assert_eq!(summary.summary.size, N as i64);
     assert_eq!(summary.items.len(), N);
     // Deferred publishing: a handful of relay events, not one per request.
-    // The run publishes once per full page and once at its end. The app's
-    // 30-second upkeep publishes what is pending too, so each time it ran
-    // meanwhile it split one page in two: one more event per 30 seconds of
-    // the run, which on a slow machine is more than one.
-    let events = work.lock().unwrap().clone();
-    let upkeep_runs = started.elapsed().as_secs() as usize / 30 + 1;
-    let most = N.div_ceil(128) + upkeep_runs;
-    assert!(events.len() <= most, "{} work events", events.len());
-    assert!(events.iter().all(|ids| ids.len() <= 128));
-    assert_eq!(events.iter().map(Vec::len).sum::<usize>(), N);
+    work.assert_one_run_by_the_page(&app);
     assert_eq!(count(&names(&feed), "BulkBatchCompleted"), 1);
 }
 

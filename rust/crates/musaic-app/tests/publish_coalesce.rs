@@ -23,23 +23,23 @@ fn a_thousand_outbox_rows_are_a_handful_of_events_and_none_is_lost() {
         .map(|i| format!("00000000-0000-4000-8000-{i:012}"))
         .collect();
     let albums: Vec<String> = (0..N).map(|i| format!("{i:016x}")).collect();
-    for (id, album) in ids.iter().zip(&albums) {
-        db::enqueue(
-            &conn,
-            &[NewWork {
-                id,
-                group_id: id,
-                kind: "metadata.identify",
-                album_id: album,
-                base_revision: "rev",
-                input_json: "{}",
-                input_digest: id,
-                max_attempts: 3,
-            }],
-            1_000,
-        )
-        .unwrap();
-    }
+    // In one transaction: a thousand of them take long enough on a slow machine
+    // for the app's 30-second upkeep to publish some before the sweep below.
+    let work: Vec<NewWork<'_>> = ids
+        .iter()
+        .zip(&albums)
+        .map(|(id, album)| NewWork {
+            id,
+            group_id: id,
+            kind: "metadata.identify",
+            album_id: album,
+            base_revision: "rev",
+            input_json: "{}",
+            input_digest: id,
+            max_attempts: 3,
+        })
+        .collect();
+    db::enqueue(&conn, &work, 1_000).unwrap();
     let seen: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
     let uncommitted = Arc::new(Mutex::new(0usize));
     let (sink, missing) = (seen.clone(), uncommitted.clone());
