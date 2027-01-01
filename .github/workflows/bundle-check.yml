@@ -28,6 +28,7 @@ on:
       - "scripts/stage_cli_sidecar.sh"
       - "scripts/check_bundled_cli.sh"
       - "scripts/desktop_notices.py"
+      - "scripts/test_desktop_notices.py"
       - ".github/actions/desktop-bundle/**"
       - ".github/workflows/release.yml"
       - ".github/workflows/bundle-check.yml"

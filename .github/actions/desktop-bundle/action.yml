@@ -91,6 +91,7 @@ runs:
         # a Windows code page.
         PYTHONUTF8: "1"
       run: |
+        python scripts/test_desktop_notices.py
         (cd rust && cargo fetch --locked)
         python scripts/desktop_notices.py --target "$TARGET"
 

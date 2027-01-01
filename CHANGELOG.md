@@ -232,6 +232,9 @@ Security.
 - A bulk fix started from a narrowed Review view acted on the whole library.
 - Pressing Enter could write tags or add a tag nobody typed.
 - `quick-fix-all` ignored query parameters it did not know; it now refuses them.
+- The third-party notices shipped with the app (`NOTICES.txt`) name the copyright holders of
+  components for which they showed a licence template ("<year> <owner>"). Components that ship
+  no licence file are listed as such, with the authors and repository they state.
 
 ## [0.2.0-rc.2] - 2026-11-21
 
