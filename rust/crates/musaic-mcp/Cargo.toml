@@ -8,7 +8,9 @@ rust-version.workspace = true
 
 [dependencies]
 musaic-commands = { path = "../musaic-commands" }
-rmcp = { version = "=3.11.0", default-features = false, features = ["server", "transport-io"] }
+# Pinned exactly: rmcp does the negotiation and the framing, so a new version can change what
+# a host sees. Compare the answers on both profiles before moving it.
+rmcp = { version = "=3.17.1", default-features = false, features = ["server", "transport-io"] }
 tokio = { version = "1", features = ["rt", "io-std", "io-util", "macros"] }
 serde_json.workspace = true
 

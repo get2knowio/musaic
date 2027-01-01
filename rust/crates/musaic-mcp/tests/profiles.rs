@@ -221,6 +221,43 @@ async fn unknown_tool_is_a_protocol_error_and_domain_error_is_is_error() {
     assert_eq!(r["result"]["structuredContent"]["message"], "nothing here");
 }
 
+/// Malformed `tools/call` parameters are `-32602` on both profiles and never
+/// reach the backend. An explicit null is malformed too: the schema lets
+/// `arguments` be left out, not be null.
+#[tokio::test]
+async fn malformed_tool_call_params_are_invalid_params_on_both_profiles() {
+    for legacy in [true, false] {
+        let mut c = start();
+        if legacy {
+            c.request("initialize", json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"1"}}))
+                .await;
+            c.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
+                .await;
+        }
+        for bad in [
+            json!({"name":"musaic_capabilities","arguments":null}),
+            json!({"name":"musaic_capabilities","arguments":[1]}),
+            json!({"arguments":{}}),
+        ] {
+            let mut params = bad.clone();
+            if !legacy {
+                params["_meta"] = modern_meta("2026-07-28");
+            }
+            let r = c.request("tools/call", params).await;
+            assert_eq!(r["error"]["code"], -32602, "legacy {legacy}, {bad}: {r}");
+        }
+        assert!(c.backend.calls.lock().unwrap().is_empty());
+
+        // Leaving the arguments out is fine, and the session goes on.
+        let mut params = json!({"name":"musaic_capabilities"});
+        if !legacy {
+            params["_meta"] = modern_meta("2026-07-28");
+        }
+        let ok = c.request("tools/call", params).await;
+        assert_eq!(ok["result"]["isError"], false, "{ok}");
+    }
+}
+
 #[tokio::test]
 async fn initialize_switches_to_legacy_for_the_process() {
     let mut c = start();
