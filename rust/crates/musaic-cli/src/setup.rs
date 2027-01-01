@@ -401,6 +401,48 @@ pub(crate) fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
 }
 
 fn write_atomic_on(disk: &mut dyn Disk, path: &Path, text: &str) -> std::io::Result<()> {
+    put_bytes_on(disk, path, text.as_bytes())
+}
+
+/// An owner-only new file at `path`, so that what is written is never readable
+/// by others before it has the permissions it is to keep.
+fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)
+}
+
+/// Copy `from` to the new name `to`, with its permissions, and have the copy
+/// on the disk before returning: the file it is a backup of is replaced next,
+/// and after a power loss the backup must not be the emptier of the two.
+fn copy_synced(disk: &mut dyn Disk, from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::io::Write;
+    let bytes = std::fs::read(from)?;
+    let perms = std::fs::metadata(from)?.permissions();
+    let copy = |disk: &mut dyn Disk| -> std::io::Result<()> {
+        let mut out = create_private(to)?;
+        out.write_all(&bytes)?;
+        std::fs::set_permissions(to, perms)?;
+        disk.sync_file(&out)?;
+        drop(out);
+        match to.parent() {
+            Some(dir) => disk.sync_dir(dir),
+            None => Ok(()),
+        }
+    };
+    let result = copy(disk);
+    if result.is_err() {
+        let _ = std::fs::remove_file(to);
+    }
+    result
+}
+
+fn put_bytes_on(disk: &mut dyn Disk, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     // A host config kept as a symlink (dotfiles) is updated where it points,
     // not replaced by a plain file.
     let resolved;
@@ -422,15 +464,8 @@ fn write_atomic_on(disk: &mut dyn Disk, path: &Path, text: &str) -> std::io::Res
     let tmp = path.with_extension(format!("musaic-tmp-{}", std::process::id()));
     let write = |disk: &mut dyn Disk| -> std::io::Result<()> {
         use std::io::Write;
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut out = opts.open(&tmp)?;
-        out.write_all(text.as_bytes())?;
+        let mut out = create_private(&tmp)?;
+        out.write_all(bytes)?;
         if let Some(perms) = before {
             std::fs::set_permissions(&tmp, perms)?;
         }
@@ -446,8 +481,11 @@ fn write_atomic_on(disk: &mut dyn Disk, path: &Path, text: &str) -> std::io::Res
 fn rollback(done: &[Written]) {
     for w in done.iter().rev() {
         match &w.backup {
+            // Put back as it was replaced: whole or not at all.
             Some(b) => {
-                let _ = std::fs::copy(b, &w.path);
+                if let Ok(bytes) = std::fs::read(b) {
+                    let _ = put_bytes_on(&mut RealDisk, &w.path, &bytes);
+                }
             }
             None => {
                 let _ = std::fs::remove_file(&w.path);
@@ -507,7 +545,7 @@ pub fn run(opts: &Options) -> Outcome {
             let path = PathBuf::from(&p.path);
             let backup = if p.existed {
                 let b = PathBuf::from(format!("{}.musaic-backup-{}", p.path, stamp()));
-                if std::fs::copy(&path, &b).is_err() {
+                if copy_synced(&mut RealDisk, &path, &b).is_err() {
                     rollback(&done);
                     return failure_outcome(&plans, &format!("{} could not be backed up", p.path));
                 }
@@ -653,6 +691,100 @@ mod tests {
             let left: Vec<_> = std::fs::read_dir(t.path()).unwrap().flatten().collect();
             assert_eq!(left.len(), 1, "no temporary file: {left:?}");
         }
+    }
+
+    /// Notes the order of the steps only.
+    #[derive(Default)]
+    struct Order {
+        steps: Vec<&'static str>,
+        fail_at: Option<&'static str>,
+    }
+
+    impl Order {
+        fn at(&mut self, step: &'static str) -> std::io::Result<()> {
+            self.steps.push(step);
+            if self.fail_at == Some(step) {
+                return Err(std::io::ErrorKind::StorageFull.into());
+            }
+            Ok(())
+        }
+    }
+
+    impl Disk for Order {
+        fn sync_file(&mut self, file: &std::fs::File) -> std::io::Result<()> {
+            self.at("sync file")?;
+            RealDisk.sync_file(file)
+        }
+        fn sync_dir(&mut self, dir: &Path) -> std::io::Result<()> {
+            self.at("sync folder")?;
+            RealDisk.sync_dir(dir)
+        }
+    }
+
+    #[test]
+    fn a_backup_is_whole_and_synced_with_its_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("host.json");
+        std::fs::write(&path, "old").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        }
+        let backup = t.path().join("host.json.musaic-backup-x");
+        let mut disk = Order::default();
+        copy_synced(&mut disk, &path, &backup).unwrap();
+        assert_eq!(disk.steps, ["sync file", "sync folder"]);
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), "old");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&backup).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o640);
+        }
+    }
+
+    #[test]
+    fn a_backup_that_cannot_be_synced_is_not_kept() {
+        for fail_at in ["sync file", "sync folder"] {
+            let t = tempfile::tempdir().unwrap();
+            let path = t.path().join("host.json");
+            std::fs::write(&path, "old").unwrap();
+            let backup = t.path().join("host.json.musaic-backup-x");
+            let mut disk = Order {
+                fail_at: Some(fail_at),
+                ..Order::default()
+            };
+            assert!(copy_synced(&mut disk, &path, &backup).is_err());
+            assert!(!backup.exists(), "{fail_at}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+        }
+    }
+
+    #[test]
+    fn a_rollback_puts_the_backup_back_and_leaves_no_temporary_file() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("host.json");
+        std::fs::write(&path, "new").unwrap();
+        let backup = t.path().join("host.json.musaic-backup-x");
+        std::fs::write(&backup, "old").unwrap();
+        let fresh = t.path().join("made.json");
+        std::fs::write(&fresh, "new").unwrap();
+        rollback(&[
+            Written {
+                path: path.clone(),
+                backup: Some(backup),
+            },
+            Written {
+                path: fresh.clone(),
+                backup: None,
+            },
+        ]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+        assert!(!fresh.exists());
+        let left = std::fs::read_dir(t.path()).unwrap().count();
+        assert_eq!(left, 2, "the file and its backup");
     }
 
     #[test]
