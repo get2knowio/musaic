@@ -16,7 +16,8 @@ Sections, in order:
 3. Rust crates linked into the binary for --target: `cargo about generate
    --frozen --fail --format json` with notices/about.toml (normal
    dependencies of musaic-desktop only, workspace crates skipped). Each
-   distinct licence text once, with the crates it covers. `--frozen`: no
+   distinct licence text once, with the crates it covers, then the whole
+   licence file of the crates in WHOLE_LICENCE. `--frozen`: no
    network; run `cargo fetch --locked` (crates.io) first on a fresh
    machine. A licence not in about.toml's `accepted` list fails the run.
 4. npm packages bundled into the SPA: every non-dev package in
@@ -45,6 +46,11 @@ NOTICES_DIR = CRATE / "notices"
 FRONTEND = ROOT / "frontend"
 DEFAULT_OUT = ROOT / "rust" / "target" / "desktop-notices" / "NOTICES.txt"
 RULE = "=" * 78
+# Crates whose one LICENSE file gathers several licences and copyright holders
+# (AWS-LC: OpenSSL, BoringSSL, Jitter Entropy and others). cargo-about matches
+# no single licence in it and prints a template with "<owner>" instead of the
+# names the BSD and ISC terms ask for, so the file is added as it is.
+WHOLE_LICENCE = ("aws-lc-rs", "aws-lc-sys")
 
 
 def cargo_about() -> str:
@@ -80,6 +86,11 @@ def rust_section(target: str) -> tuple[list[str], int]:
     for b in sorted(by_text.values(), key=lambda b: (b["id"], sorted(b["used"]))):
         lines += ["-" * 78, f'{b["name"]} ({b["id"]})', "Used by: " + ", ".join(sorted(b["used"])), "",
                   b["text"], ""]
+    for c in sorted(data["crates"], key=lambda c: c["package"]["name"]):
+        p = c["package"]
+        if p["name"] in WHOLE_LICENCE:
+            text = (Path(p["manifest_path"]).parent / "LICENSE").read_text(encoding="utf-8")
+            lines += ["-" * 78, f'{p["name"]} {p["version"]}: its LICENSE file', "", text.strip(), ""]
     return lines, len(crates)
 
 
