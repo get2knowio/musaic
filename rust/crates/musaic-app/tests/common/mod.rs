@@ -3,8 +3,9 @@
 //! it at, and a held restore guard.
 #![allow(dead_code)]
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use musaic_app::ops::checks::FindingsQuery;
 use musaic_app::ops::fixes::BulkRun;
@@ -147,7 +148,6 @@ pub fn wait_for_fingerprints(app: &App) {
 
 // ------------------------------------------------------------ agent bridge
 
-use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 use musaic_app::ops::agent::{AgentError, CreatedPairing, Principal};
@@ -409,5 +409,94 @@ pub fn bulk_run(app: &App, check: &str, research: bool) -> BulkRun {
     BulkRun {
         research,
         confirmed: open_count(app, check),
+    }
+}
+
+/// The thread of the app's 30-second upkeep (`agent::start_expiry_ticker`).
+const UPKEEP_THREAD: &str = "agent-expiry";
+
+/// One `AgentStateChanged(work)` event.
+#[derive(Debug, Clone)]
+struct WorkEvent {
+    by_upkeep: bool,
+    ids: Vec<String>,
+}
+
+/// The `AgentStateChanged(work)` events published since it was made, each with
+/// whether the app's upkeep published it. A bus subscriber runs on the thread
+/// that publishes, so the thread's name tells.
+pub struct WorkEvents(Arc<Mutex<Vec<WorkEvent>>>);
+
+impl WorkEvents {
+    /// Publishes what is pending first, so that a run's pages hold only its own
+    /// requests.
+    pub fn from_now(app: &App) -> WorkEvents {
+        use musaic_events::{AgentWhat, Event, EventKind, Subscriber, Topic};
+
+        app.ops().agent().sweep_delegation();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        app.bus().register(
+            Topic::Kind(EventKind::AgentStateChanged),
+            Subscriber::from_fn(move |event| {
+                if let Event::AgentStateChanged {
+                    what: AgentWhat::Work,
+                    ids,
+                } = event
+                {
+                    sink.lock().unwrap().push(WorkEvent {
+                        by_upkeep: std::thread::current().name() == Some(UPKEEP_THREAD),
+                        ids: ids.clone(),
+                    });
+                }
+                Ok(())
+            })
+            .key("test-work-events")
+            .name("test-work-events"),
+        );
+        WorkEvents(seen)
+    }
+
+    /// One run made every request there is, and published them by the page (128)
+    /// and not one by one.
+    ///
+    /// The upkeep publishes what is pending too, twice each time it runs, and
+    /// each time splits a page of the run: how many events there are in all
+    /// depends on how long the run takes. How many the run itself publishes
+    /// does not. It publishes after every 128th request and at its end, and each
+    /// time leaves nothing pending, so each time it finds at most one page,
+    /// less what the upkeep took. Without the upkeep that is exactly
+    /// `div_ceil(128)` events, since fewer could not name every request.
+    ///
+    /// Everything the upkeep did not publish is counted as the run's. The two can
+    /// both name a request when they read the outbox at the same moment, so
+    /// only the run's own events are held to naming each once.
+    pub fn assert_one_run_by_the_page(&self, app: &App) {
+        const PAGE: usize = 128;
+        let events = self.0.lock().unwrap().clone();
+        let sizes: Vec<(bool, usize)> = events.iter().map(|e| (e.by_upkeep, e.ids.len())).collect();
+        let conn = musaic_db::open_connection(app.db_path()).unwrap();
+        let made: BTreeSet<String> = conn
+            .prepare("SELECT id FROM delegated_work")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(
+            events.iter().all(|e| (1..=PAGE).contains(&e.ids.len())),
+            "(by the upkeep, requests): {sizes:?}"
+        );
+        let named: BTreeSet<String> = events.iter().flat_map(|e| e.ids.clone()).collect();
+        assert_eq!(named, made, "every request is named, and nothing else");
+
+        let of_run: Vec<&WorkEvent> = events.iter().filter(|e| !e.by_upkeep).collect();
+        assert!(
+            of_run.len() <= made.len().div_ceil(PAGE),
+            "(by the upkeep, requests): {sizes:?}"
+        );
+        let ids: Vec<&String> = of_run.iter().flat_map(|e| &e.ids).collect();
+        let once: BTreeSet<&String> = ids.iter().copied().collect();
+        assert_eq!(ids.len(), once.len(), "the run named a request twice");
     }
 }
