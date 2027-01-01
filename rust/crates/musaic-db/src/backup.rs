@@ -664,15 +664,17 @@ impl<'a> Aside<'a> {
             };
             let aside = Aside { live, suffix };
             let main = aside.path("");
-            // The handle is closed before the name is looked at again: on
-            // Windows a file removed while it is open stays, pending, and
-            // another claim of that name is then denied instead of told it
-            // exists.
-            match std::fs::File::create_new(&main).map(drop) {
-                Ok(()) if aside.has_leftovers() => std::fs::remove_file(&main)?,
-                Ok(()) => return Ok(aside),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(e),
+            // Leftovers are looked for first, so that a name which has them is
+            // never created and then removed: on Windows a file being removed
+            // stays for a moment, pending, and another claim of that name is
+            // then denied instead of told that it exists. Nothing adds a
+            // leftover to a name nobody holds, so the look stays true.
+            if !aside.has_leftovers() {
+                match std::fs::File::create_new(&main).map(drop) {
+                    Ok(()) => return Ok(aside),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(e),
+                }
             }
             clash += 1;
         }
