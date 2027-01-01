@@ -101,6 +101,9 @@ Security.
   progress" until an assistant holds it.
 - The database schema is now version 32. An older library is copied first and upgraded in
   place; nothing stored is lost. An older Musaic does not open an upgraded library.
+- Connections to MusicBrainz, AcoustID and the Cover Art Archive use a key exchange that is
+  also safe against a later quantum computer, where the server supports it. Building from
+  source needs no new tool; the app is a little larger.
 - The automatic checks take about half the time to find that nothing has changed (0.15 s
   instead of 0.3 s on 10,000 albums). No check runs again because of the upgrade.
 - Activity tells research that waits for checks still to run ("some checks have not

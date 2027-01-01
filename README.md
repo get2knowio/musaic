@@ -178,7 +178,12 @@ You need:
     librsvg2-dev patchelf
   ```
 
+- on macOS, the Xcode command line tools (`xcode-select --install`);
 - on Windows, the MSVC build tools and the WebView2 runtime.
+
+The platform's C compiler (`build-essential`, the Xcode tools or MSVC above) also builds
+the bundled SQLite and AWS-LC, the library behind TLS. CMake, NASM, Go and Perl are not
+needed.
 
 Build the UI, then run the app against a scratch config folder:
 

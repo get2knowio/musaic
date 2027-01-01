@@ -12,11 +12,13 @@
 
 mod common;
 
-use common::{pki, serve_tls as serve};
+use common::{pki, serve_tls as serve, serve_tls_with};
 use musaic_net::live::{Trust, trust};
 use musaic_net::{
     ClientError, LiveTransport, MusicBrainzClient, Request, Transport, TransportError,
 };
+use rustls::NamedGroup;
+use rustls::crypto::aws_lc_rs::{DEFAULT_KX_GROUPS, kx_group};
 #[cfg(target_os = "linux")]
 use rustls::pki_types::CertificateDer;
 
@@ -112,6 +114,33 @@ fn a_certificate_for_another_name_is_refused() {
             assert_eq!(host, "asked-for.example");
         }
         other => panic!("expected UntrustedCertificate, got {other:?}"),
+    }
+}
+
+/// The key exchange is the hybrid post-quantum one with a server that knows
+/// it, and the classical one with a server that does not. It is agreed before
+/// the client sees the certificate, so the refusal of that changes nothing and
+/// no trust store is needed: this runs on every platform.
+#[test]
+fn the_key_exchange_is_post_quantum_where_the_server_can() {
+    for (groups, want) in [
+        (DEFAULT_KX_GROUPS, NamedGroup::X25519MLKEM768),
+        (&[kx_group::X25519][..], NamedGroup::X25519),
+        // Offered without a share of its own: the server has to ask for it.
+        (&[kx_group::SECP256R1][..], NamedGroup::secp256r1),
+    ] {
+        let (addr, agreed) = serve_tls_with(&pki(&["untrusted.example"]), groups);
+        let err = LiveTransport::with_static_dns(addr, &[])
+            .send(&keyed("https://untrusted.example"))
+            .unwrap_err();
+        assert!(
+            matches!(err, TransportError::UntrustedCertificate { .. }),
+            "{want:?}: {err:?}"
+        );
+        let group = agreed
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        assert_eq!(group, Some(want));
     }
 }
 

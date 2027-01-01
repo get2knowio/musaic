@@ -14,15 +14,19 @@ musaic-resolve = { path = "../musaic-resolve" }
 serde_json.workspace = true
 sha2 = "0.11"
 thiserror.workspace = true
-# Live HTTPS transport (blocking; rustls + ring, gzip). Certificates are
+# Live HTTPS transport (blocking; rustls + aws-lc-rs, gzip). Certificates are
 # verified by the operating system (`platform-verifier`); the bundled Mozilla
 # roots (`rustls-webpki-roots`) are used only when the system offers none.
-# `rustls-no-provider`, not `rustls`: from ureq 3.6 the latter brings aws-lc-rs,
-# a C library; src/live.rs gives ureq ring instead.
+# `rustls-no-provider`, not `rustls`: ureq may change the provider the latter
+# brings in any minor release, so src/live.rs names it.
 ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip", "platform-verifier"] }
 # Already in the tree through ureq; named to recognise its errors, to ask
 # whether the system has a trust store and to give ureq its crypto provider.
-rustls = { version = "0.23", default-features = false, features = ["ring"] }
+# aws-lc-rs compiles a C library (AWS-LC) with the platform's C compiler; the
+# bindings and, for Windows, the assembled objects come with it, so no CMake,
+# NASM or clang is needed. Never `fips`, which needs CMake and Go.
+# 0.23.48: the hybrid post-quantum key exchange is preferred without a feature.
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs"] }
 rustls-platform-verifier = "0.7"
 
 [dev-dependencies]
@@ -30,7 +34,7 @@ musaic-testdata = { path = "../musaic-testdata" }
 # Only to make the local test server send a TCP reset (SO_LINGER 0).
 socket2 = "0.6"
 # A certificate made at test time for the local TLS server (tests/tls.rs).
-rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "aws_lc_rs"] }
 musaic-scan = { path = "../musaic-scan" }
 
 [lints]

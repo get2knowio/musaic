@@ -1,5 +1,5 @@
-//! The live transport: blocking HTTPS over `ureq` 3 with rustls (ring
-//! provider) and gzip.
+//! The live transport: blocking HTTPS over `ureq` 3 with rustls
+//! (aws-lc-rs provider) and gzip.
 //!
 //! Policy, matching the Python app's `requests` calls unless noted:
 //! - Server certificates are verified by the operating system
@@ -12,6 +12,9 @@
 //!   all ([`trust`]), where nothing would verify otherwise. Verification is
 //!   never turned off. A certificate that fails is
 //!   [`TransportError::UntrustedCertificate`], not an "offline" error.
+//! - The key exchange offered first is X25519MLKEM768 (post-quantum and
+//!   classical together), with X25519 beside it, so a server that knows only
+//!   the classical one answers as before (`crypto_provider`).
 //! - Only HTTPS leaves the machine; plain HTTP is refused before any I/O
 //!   unless the host is loopback (tests). This is a deliberate change for
 //!   AcoustID (the Python app used `http://api.acoustid.org`) and holds for every
@@ -77,7 +80,7 @@ pub const DEFAULT_MAX_BODY: u64 = 32 * 1024 * 1024;
 pub fn trust() -> &'static Trust {
     static TRUST: OnceLock<Trust> = OnceLock::new();
     TRUST.get_or_init(|| {
-        let provider = ring_provider();
+        let provider = crypto_provider();
         match rustls_platform_verifier::Verifier::new(provider) {
             Ok(_) => Trust::System,
             Err(e) => {
@@ -94,12 +97,13 @@ pub fn trust() -> &'static Trust {
     })
 }
 
-/// The TLS crypto provider. rustls marks ring deprecated because it offers no
-/// post-quantum key exchange; its replacement, aws-lc-rs, is a C library and
-/// changes what a build needs, which a dependency update does not decide.
-#[allow(deprecated)]
-fn ring_provider() -> Arc<rustls::crypto::CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+/// The TLS crypto provider: aws-lc-rs as rustls configures it. Its default key
+/// exchange groups are kept on purpose, X25519MLKEM768 first: traffic recorded
+/// today then stays closed to a later quantum computer, for about a kilobyte
+/// more in each handshake. ring has no such group, and rustls deprecates it
+/// for that.
+fn crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
 /// Which roots verify server certificates ([`trust`]).
@@ -326,7 +330,7 @@ impl LiveTransport {
         // on the first handshake if none is named.
         let tls = TlsConfig::builder()
             .root_certs(roots)
-            .unversioned_rustls_crypto_provider(ring_provider())
+            .unversioned_rustls_crypto_provider(crypto_provider())
             .build();
         let mut config = ureq::Agent::config_builder()
             .tls_config(tls)

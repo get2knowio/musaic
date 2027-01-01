@@ -8,12 +8,15 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use base64::Engine as _;
 use musaic_net::{Clock, Request, Response, Transport, TransportError};
 use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
+use rustls::NamedGroup;
+use rustls::crypto::{CryptoProvider, SupportedKxGroup, aws_lc_rs};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use serde_json::Value;
 
@@ -311,26 +314,38 @@ pub fn pki(names: &[&str]) -> TestPki {
 
 /// A TLS server on 127.0.0.1 that presents `pki`'s certificate and answers
 /// every request with a 200 and a small JSON body.
-// ring, as the transport under test (src/live.rs says why).
-#[allow(deprecated)]
 pub fn serve_tls(pki: &TestPki) -> SocketAddr {
-    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .unwrap()
-    .with_no_client_auth()
-    .with_single_cert(
-        vec![pki.leaf_der.clone(), pki.ca_der.clone()],
-        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pki.leaf_key.clone())),
-    )
-    .unwrap();
+    serve_tls_with(pki, aws_lc_rs::DEFAULT_KX_GROUPS).0
+}
+
+/// [`serve_tls`], accepting only the key exchange `groups`. The receiver gets
+/// the group each connection agreed on (`None`: none), also when the client
+/// then refuses the certificate.
+pub fn serve_tls_with(
+    pki: &TestPki,
+    groups: &[&'static dyn SupportedKxGroup],
+) -> (SocketAddr, Receiver<Option<NamedGroup>>) {
+    let provider = CryptoProvider {
+        kx_groups: groups.to_vec(),
+        ..aws_lc_rs::default_provider()
+    };
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![pki.leaf_der.clone(), pki.ca_der.clone()],
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pki.leaf_key.clone())),
+        )
+        .unwrap();
     let config = Arc::new(config);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
+    let (agreed, groups) = channel();
     std::thread::spawn(move || {
         for sock in listener.incoming().flatten() {
             let config = Arc::clone(&config);
+            let agreed = agreed.clone();
             std::thread::spawn(move || {
                 let Ok(conn) = rustls::ServerConnection::new(config) else {
                     return;
@@ -338,6 +353,12 @@ pub fn serve_tls(pki: &TestPki) -> SocketAddr {
                 let mut tls = rustls::StreamOwned::new(conn, sock);
                 // The client aborts the handshake when it refuses the
                 // certificate; that ends here as an error.
+                let handshake = tls.conn.complete_io(&mut tls.sock);
+                let group = tls.conn.negotiated_key_exchange_group();
+                let _ = agreed.send(group.map(|g| g.name()));
+                if handshake.is_err() {
+                    return;
+                }
                 let mut buf = [0u8; 4096];
                 let mut head = Vec::new();
                 while !head.windows(4).any(|w| w == b"\r\n\r\n") {
@@ -359,5 +380,5 @@ pub fn serve_tls(pki: &TestPki) -> SocketAddr {
             });
         }
     });
-    addr
+    (addr, groups)
 }

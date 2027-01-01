@@ -113,7 +113,9 @@ your library and propose changes, through the bundled `musaic-cli`. The rules, i
 
 ### Outbound requests
 
-Musaic talks to MusicBrainz, AcoustID and the Cover Art Archive over HTTPS (rustls).
+Musaic talks to MusicBrainz, AcoustID and the Cover Art Archive over HTTPS (rustls, with
+aws-lc-rs for the cryptography). A server that supports it gets a key exchange that is also
+safe against a later quantum computer (X25519MLKEM768); any other gets a classical one.
 Server certificates are verified by the operating system (`rustls-platform-verifier`:
 the Security framework on macOS, the certificate store on Windows, the system CA bundle
 on Linux), so the system's trust decisions, including roots an administrator added or
