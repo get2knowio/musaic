@@ -11,6 +11,12 @@ updates:
         update-types:
           - "minor"
           - "patch"
+        # Pinned exactly (`=`): a new version can change what an MCP host
+        # sees or the bytes of the generated archives, so each gets a pull
+        # request of its own and its own comparison.
+        exclude-patterns:
+          - "rmcp"
+          - "zip"
     # Uncomment if the 7-day cooldown is adopted for all ecosystems.
     # cooldown:
     #   default-days: 7
