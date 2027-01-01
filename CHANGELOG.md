@@ -183,6 +183,8 @@ Security.
 - **A power loss while settings are saved no longer leaves an empty `config.json`,** with
   which Musaic started without its library folder. The same goes for an assistant's own
   configuration file when `musaic-cli setup` changes it.
+- The backup `musaic-cli setup` makes of an assistant's configuration file is on the disk
+  before that file is changed, and a setup that fails part-way puts each file back whole.
 - An undo that fails while it puts cover files back now refreshes the cover shown, when it had
   already changed one.
 - What a crash left of an assistant change's saved copies, when the change itself was never
